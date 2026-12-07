@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -1082,7 +1083,17 @@ def test_convoy_gate_matches_the_cli_envelope(tmp_path: Path) -> None:
         cli.app, ['gate', str(series_file), '--workspace', str(tmp_path), '--json']
     )
     mcp_result = asyncio.run(srv.convoy_gate(str(tmp_path), str(series_file)))
-    assert json.loads(cli_result.stdout) == mcp_result
+    cli_envelope = json.loads(cli_result.stdout)
+    # The two surfaces run the gate separately, so the per-run fields differ by design: when
+    # the run started and finished and how long each check took. Those are asserted by type
+    # on both sides; every other key, ``head`` and each check's ``output_tail`` included,
+    # is compared whole.
+    for envelope in (cli_envelope, mcp_result):
+        assert isinstance(datetime.fromisoformat(envelope.pop('started_at')), datetime)
+        assert isinstance(datetime.fromisoformat(envelope.pop('finished_at')), datetime)
+        for check in envelope['checks']:
+            assert isinstance(check.pop('duration_s'), float)
+    assert cli_envelope == mcp_result
     assert cli_result.exit_code == mcp_result['exit_code']
 
 

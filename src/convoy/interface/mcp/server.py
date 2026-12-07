@@ -460,13 +460,17 @@ async def convoy_gate(
 
     Returns the gate envelope: ``ok``, ``outcome`` (``completed`` | ``blocked`` |
     ``usage``), ``series_id``, ``workspace``, ``phases``, per-check verdicts with a
-    failure ``detail`` a repair can be briefed with, ``blocking_red`` /
-    ``independent_red``, ``repair_brief`` (the ready-to-append failing-checks section,
-    the same text convoy briefs its own fix spawn with; ``''`` when green), ``counts``,
+    failure ``detail`` a repair can be briefed with and a record of what ran (``command``,
+    ``duration_s``, and ``output_tail``, the labelled tail of the output kept on a pass as
+    on a red), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
+    failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when
+    green), ``counts``,
     ``environment`` (``{shell, bash, lang}``: the shell the checks ran under and the host's
     ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; on
     Windows ``shell`` advisories for a ``bash`` that is the WSL launcher and for a check
-    opening with ``sh ``, ``bash `` or ``env ``), the CLI-equivalent ``exit_code`` (0 green —
+    opening with ``sh ``, ``bash `` or ``env ``), ``started_at`` and ``finished_at`` (ISO 8601,
+    UTC) and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not
+    a claim that the working tree was clean), the CLI-equivalent ``exit_code`` (0 green —
     a non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
     ``ok``, ``outcome``, ``repair_brief`` and ``convoy_version`` come back. With no

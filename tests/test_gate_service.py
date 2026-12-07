@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,7 @@ from convoy.interface.gate_service import (
     gate_spec_env,
     gate_usage_envelope,
     gated_tree,
+    head_commit,
     host_facts,
     is_trusted,
     main_checkout_of,
@@ -196,9 +198,12 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     the envelope back is true by construction, so it would pin the key's presence while
     letting any value regression through. The pop still fails loudly if the key is gone.
     The host facts are pinned, so ``environment`` and ``advisories`` do not depend on the
-    machine the suite runs on.
+    machine the suite runs on. The run record is pinned the same way: ``command`` and
+    ``output_tail`` exactly, ``duration_s`` and the two timestamps by type and order (a
+    clock is not a value to pin), and ``head`` through a monkeypatched probe.
     """
     _pin_host(monkeypatch)
+    monkeypatch.setattr(gate_service, 'head_commit', lambda workspace: 'f' * 40)
     spec = _spec(
         _check('a', _OK),
         _check('bad', _RED, phases=('core',)),
@@ -207,6 +212,13 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     outcome = run_gate(spec, tmp_path, phases=('core',))
     envelope = gate_envelope(spec, tmp_path, outcome)
     brief = envelope.pop('repair_brief')
+    durations = [check.pop('duration_s') for check in envelope['checks']]
+    assert all(isinstance(duration, float) and duration >= 0.0 for duration in durations)
+    started = datetime.fromisoformat(envelope.pop('started_at'))
+    finished = datetime.fromisoformat(envelope.pop('finished_at'))
+    assert started.utcoffset() == UTC.utcoffset(None)
+    assert finished.utcoffset() == UTC.utcoffset(None)
+    assert started <= finished
     assert envelope == {
         'ok': False,
         'outcome': 'blocked',
@@ -223,6 +235,8 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'exit_code': 0,
                 'timed_out': False,
                 'detail': '',
+                'command': _OK,
+                'output_tail': '',
             },
             {
                 'name': 'bad',
@@ -233,6 +247,8 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'exit_code': 1,
                 'timed_out': False,
                 'detail': envelope['checks'][1]['detail'],
+                'command': _RED,
+                'output_tail': 'stderr:\nboom-marker',
             },
         ],
         'blocking_red': True,
@@ -241,6 +257,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'environment': {'shell': '/bin/sh', 'bash': '/usr/bin/bash', 'lang': 'C.UTF-8'},
         'advisories': [],
         'truncated': {'any': False, 'checks': 0},
+        'head': 'f' * 40,
         'exit_code': EXIT_BLOCKED,
         'convoy_version': __version__,
     }
@@ -288,6 +305,86 @@ def test_envelope_advisories_are_empty_off_windows(
     _pin_host(monkeypatch, windows=False)
     spec = _spec(_check('a', _OK), _check('probe', f'env CONVOY_PROBE=1 {_OK}', blocking=False))
     assert gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))['advisories'] == []
+
+
+# --- the run record: when, on which commit, and what each check said -----------------------
+
+
+def _rev_parse_head(repo: Path) -> str:
+    return subprocess.run(
+        ['git', 'rev-parse', 'HEAD'], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def _commit_one_file(repo: Path) -> None:
+    _git(repo, 'init', '-q')
+    (repo / 'a.txt').write_text('a\n', encoding='utf-8')
+    _git(repo, 'add', 'a.txt')
+    _git(repo, 'commit', '-q', '-m', 'init')
+
+
+def _inside_a_work_tree(path: Path) -> bool:
+    probe = subprocess.run(
+        ['git', 'rev-parse', '--is-inside-work-tree'], cwd=path, capture_output=True, text=True
+    )
+    return probe.returncode == 0
+
+
+def test_run_gate_records_when_it_ran_in_utc(tmp_path: Path) -> None:
+    outcome = run_gate(_spec(_check('a', _OK)), tmp_path)
+    assert outcome.started_at is not None
+    assert outcome.finished_at is not None
+    started = datetime.fromisoformat(outcome.started_at)
+    finished = datetime.fromisoformat(outcome.finished_at)
+    assert started.utcoffset() == UTC.utcoffset(None)
+    assert finished.utcoffset() == UTC.utcoffset(None)
+    assert started <= finished
+
+
+def test_head_commit_is_the_workspace_head(tmp_path: Path) -> None:
+    _commit_one_file(tmp_path)
+    assert head_commit(tmp_path) == _rev_parse_head(tmp_path)
+    spec = _spec(_check('a', _OK))
+    assert gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))['head'] == head_commit(tmp_path)
+
+
+def test_head_commit_is_null_for_a_repository_with_no_commit(tmp_path: Path) -> None:
+    _git(tmp_path, 'init', '-q')
+    assert head_commit(tmp_path) is None
+
+
+def test_head_commit_is_null_outside_a_work_tree(tmp_path: Path) -> None:
+    if _inside_a_work_tree(tmp_path):
+        pytest.skip('tmp_path lies inside a git work tree')
+    assert head_commit(tmp_path) is None
+    spec = _spec(_check('a', _OK))
+    assert gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))['head'] is None
+
+
+def test_head_commit_is_null_when_git_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing ``git`` is an ``OSError`` at spawn; both surfaces call the envelope unguarded."""
+    _commit_one_file(tmp_path)
+    empty = tmp_path / 'empty-path'
+    empty.mkdir()
+    monkeypatch.setenv('PATH', str(empty))
+    assert shutil.which('git') is None
+    assert head_commit(tmp_path) is None
+    spec = _spec(_check('a', f'"{_PY}" -c "exit(0)"'))
+    outcome = run_gate(spec, tmp_path)
+    assert outcome.head is None
+    assert gate_envelope(spec, tmp_path, outcome)['head'] is None
+
+
+def test_head_commit_is_null_when_git_hangs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def hang(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd='git', timeout=1)
+
+    monkeypatch.setattr(gate_service.subprocess, 'run', hang)
+    assert head_commit(tmp_path) is None
 
 
 def test_host_facts_read_the_real_host() -> None:

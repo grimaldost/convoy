@@ -26,9 +26,11 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -50,6 +52,7 @@ from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
+from convoy.interface.proc import GIT_HERMETIC_FLAGS, TEXT_ENCODING, TEXT_ERRORS
 
 # Cap the per-check list projected inline, the same bound and report shape as the run
 # envelope's per-PR list (`run_summary._PR_CAP`). Unlike a run there is no on-disk
@@ -707,6 +710,48 @@ class GateOutcome:
     selected: tuple[Check, ...]
     phases: tuple[str, ...]
     exit_code: int
+    # The run record the envelope reports and cannot recompute from the verdict: when the
+    # checks ran (ISO 8601, UTC) and the workspace's ``HEAD`` commit at that time. Defaulted
+    # so a directly constructed outcome stays valid.
+    started_at: str | None = None
+    finished_at: str | None = None
+    head: str | None = None
+
+
+# How long the head probe waits for git. A probe that hangs must not hang the envelope.
+_HEAD_PROBE_TIMEOUT_SECONDS = 30
+
+
+def head_commit(workspace: Path) -> str | None:
+    """The workspace's ``HEAD`` commit sha, or ``None`` when git cannot say.
+
+    ``None`` outside a git work tree, in a repository with no commit, when ``git`` is not
+    on ``PATH``, and when git fails to answer in time. The probe never raises: both
+    surfaces build the envelope outside any handler, and a record field must not turn a
+    finished gate into an exception. It names the commit the work stands on, not whether
+    the tree is clean; a gate usually judges uncommitted work.
+    """
+    try:
+        result = subprocess.run(
+            ['git', *GIT_HERMETIC_FLAGS, 'rev-parse', 'HEAD'],
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding=TEXT_ENCODING,
+            errors=TEXT_ERRORS,
+            timeout=_HEAD_PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except OSError, subprocess.SubprocessError:
+        return None
+    sha = result.stdout.strip()
+    return sha if result.returncode == 0 and sha else None
+
+
+def _utc_now() -> str:
+    """The current time as ISO 8601 in UTC, with its offset."""
+    return datetime.now(UTC).isoformat(timespec='milliseconds')
 
 
 def run_gate(
@@ -766,9 +811,20 @@ def run_gate(
                 f"red; fix the check's asset, or drop independent"
             )
     gate_runner = runner if runner is not None else SubprocessGateRunner(spec.timeout_seconds)
+    head = head_commit(workspace)
+    started_at = _utc_now()
     verdict = decide(gate_runner.run(workspace, selected))
+    finished_at = _utc_now()
     exit_code = EXIT_BLOCKED if verdict.blocking_red else EXIT_OK
-    return GateOutcome(verdict=verdict, selected=selected, phases=phases, exit_code=exit_code)
+    return GateOutcome(
+        verdict=verdict,
+        selected=selected,
+        phases=phases,
+        exit_code=exit_code,
+        started_at=started_at,
+        finished_at=finished_at,
+        head=head,
+    )
 
 
 @dataclass(frozen=True)
@@ -810,7 +866,14 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     words. Every selected check appears (capped at ``_CHECK_CAP`` with the run
     envelope's ``truncated`` report shape) with its verdict, the structured failure
     facts (``exit_code``, ``timed_out``) and the prose ``detail`` a repair can be
-    briefed with. ``workspace`` is resolved so the envelope means the same thing
+    briefed with, and with a record of what ran: ``command`` (the check's ``run``),
+    ``duration_s`` (wall time in seconds; ``null`` for a check that never ran) and
+    ``output_tail`` (the labelled, bounded tails of its output, kept on a pass as on a
+    red). The envelope itself records ``started_at`` and ``finished_at`` (ISO 8601, UTC,
+    around the checks' execution) and ``head``, the workspace's ``HEAD`` commit sha at
+    gate time (``null`` outside a git work tree or when git is absent): the commit the
+    work stands on, not a claim that the working tree was clean, since a gate usually
+    judges uncommitted work. ``workspace`` is resolved so the envelope means the same thing
     outside the invoking shell. ``environment`` is ``{shell, bash, lang}``, the shell the
     checks ran under and the ``bash`` and ``LANG`` of the host (:func:`host_facts`), so a
     red that is a Windows shell trap is recognisable from the envelope alone.
@@ -853,6 +916,9 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
                 'exit_code': result.exit_code,
                 'timed_out': result.timed_out,
                 'detail': result.detail,
+                'command': result.check.run,
+                'duration_s': result.duration_s,
+                'output_tail': result.output_tail,
             }
             for result in listed
         ],
@@ -870,6 +936,9 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
             asdict(advisory)
             for advisory in shell_advisories(outcome.selected, windows=host.windows, bash=host.bash)
         ],
+        'started_at': outcome.started_at,
+        'finished_at': outcome.finished_at,
+        'head': outcome.head,
         'truncated': {
             'any': len(results) > _CHECK_CAP,
             'checks': max(0, len(results) - _CHECK_CAP),

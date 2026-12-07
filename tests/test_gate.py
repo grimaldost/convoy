@@ -395,3 +395,10 @@ def test_advisory_is_one_type_whichever_module_names_it() -> None:
     from convoy.core.preflight import Advisory as FromPreflight
 
     assert FromPreflight is Advisory
+
+
+def test_a_check_result_carries_the_record_fields_as_defaults() -> None:
+    """``duration_s`` and ``output_tail`` are defaulted, so existing constructors still work."""
+    result = CheckResult(check=_check('a', blocking=True), passed=True, detail='')
+    assert result.duration_s is None
+    assert result.output_tail == ''

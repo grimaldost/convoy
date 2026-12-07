@@ -71,6 +71,13 @@ class CheckResult:
     # timeout fired. Defaulted so existing constructors and telemetry are unchanged.
     exit_code: int | None = None
     timed_out: bool = False
+    # The record half, for a consumer that wants what the command did rather than only
+    # whether it passed: its wall time in seconds (``None`` when it never ran, as for an
+    # isolation-refused synthetic result) and the labelled tails of its output, kept on a
+    # pass as on a red. Defaulted like the two fields above, and not serialized into run
+    # telemetry, which reads ``CheckResult`` field by field.
+    duration_s: float | None = None
+    output_tail: str = ''
 
 
 @dataclass(frozen=True)
