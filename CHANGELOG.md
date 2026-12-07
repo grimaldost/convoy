@@ -13,6 +13,14 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-07
+
+**Minor**, by the test in `docs/design/02-formats.md`: the gate envelope entries below carry
+**(consumer-affecting)**, since the `convoy_gate` envelope and `convoy gate --json` gain fields a
+consumer may key on. The round corrects two false statements in shipped text (the red-detail sentences
+in the gate runner, the skill's Setup section), records the check shell and Windows shell advisories,
+and turns the gate envelope into a run record.
+
 ### Added
 
 - **(consumer-affecting) The gate envelope is a run record (T102a).** A green check carried an
