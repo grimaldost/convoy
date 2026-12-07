@@ -495,3 +495,17 @@ def test_the_convoy_gate_section_names_the_per_check_timeout_key() -> None:
 def test_the_changelog_states_what_trust_pins_in_a_linked_worktree() -> None:
     flat = ' '.join(_text('CHANGELOG.md').split())
     assert any('linked worktree' in s and 'judge.lock.' in s for s in flat.split('. '))
+
+
+def test_the_setup_section_names_both_cli_forms_and_the_server_form() -> None:
+    """A plugin install puts no ``convoy`` on PATH; Setup must say how to reach the CLI.
+
+    The skill tells its reader to run ``convoy validate`` and ``convoy gate``, and Setup
+    used to name only the server's launch form, so sessions found ``uvx --from <cache>``
+    by trying.
+    """
+    body = _text('skills', 'convoy', 'SKILL.md')
+    section = body.split('## Setup (first run)', 1)[1].split('\n## ', 1)[0]
+    assert 'uv tool install git+https://github.com/grimaldost/convoy' in section
+    assert 'uvx --from ${CLAUDE_PLUGIN_ROOT} convoy' in section
+    assert 'python -m convoy.interface.mcp' in section
