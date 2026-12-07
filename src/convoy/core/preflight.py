@@ -9,7 +9,8 @@ before mutating anything. The filesystem checks (prompt files, paths, independen
 asset isolation) live in the shell counterpart ``interface/preflight_probe.py`` and append
 more Problems of the same shape.
 
-Alongside the blocking problems, pre-flight also collects :class:`Advisory` items — things
+Alongside the blocking problems, pre-flight also collects :class:`Advisory` items (defined in
+:mod:`convoy.core.advisory` and re-exported here) — things
 worth saying that do not make the series unrunnable, such as a PR that phase scoping leaves
 with no blocking check. :class:`PreflightReport` carries both, and only ``problems`` gates
 the run.
@@ -17,6 +18,9 @@ the run.
 
 from dataclasses import dataclass
 
+from convoy.core.advisory import (
+    Advisory as Advisory,
+)  # re-exported: the type lives in a leaf module
 from convoy.core.dag import DagError, order
 from convoy.core.gate import checks_for
 from convoy.core.governance import (
@@ -36,24 +40,6 @@ class Problem:
     ``kind`` is a coarse category (``governance`` | ``dag`` | ``prompt`` | ``paths`` |
     ``isolation`` | ``phases``); ``where`` names the offending section; ``message``
     explains it.
-    """
-
-    kind: str
-    where: str
-    message: str
-
-
-@dataclass(frozen=True)
-class Advisory:
-    """Something worth telling the operator that does **not** stop the run.
-
-    Same located shape as :class:`Problem` and deliberately a distinct type: an advisory
-    can never reach the list that decides runnability, so no surface can turn advice into
-    a failure (or lose a failure among advice) by accident. The type is shared with the
-    post-run external-write advisory (:mod:`convoy.core.external_writes`). ``kind`` is a
-    coarse category: ``gate`` from pre-flight, ``external_write`` after a spawn; ``where``
-    names the section it concerns (for an external write, the PR and the spawn role);
-    ``message`` explains it.
     """
 
     kind: str

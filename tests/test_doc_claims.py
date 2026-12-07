@@ -509,3 +509,56 @@ def test_the_setup_section_names_both_cli_forms_and_the_server_form() -> None:
     assert 'uv tool install git+https://github.com/grimaldost/convoy' in section
     assert 'uvx --from ${CLAUDE_PLUGIN_ROOT} convoy' in section
     assert 'python -m convoy.interface.mcp' in section
+
+
+def test_the_skill_says_which_shell_runs_a_check_on_each_platform() -> None:
+    """A check runs through ``shell=True``: ``cmd.exe`` on Windows, ``/bin/sh`` elsewhere."""
+    body = _text('skills', 'convoy', 'SKILL.md')
+    after = body.split('- **Checks** run as shell commands', 1)[1]
+    bullet = ' '.join(after.split('\n- **')[0].split())
+    assert 'COMSPEC' in bullet
+    assert 'cmd.exe' in bullet
+    assert '/bin/sh' in bullet
+    assert 'interpreter' in bullet
+    # sh and env are found when Git's usr/bin is on PATH: the bullet hedges.
+    assert 'does not find' not in bullet
+    assert "Git's `usr/bin`" in bullet
+
+
+@pytest.mark.parametrize(
+    'parts', [('skills', 'convoy', 'SKILL.md'), ('docs', 'design', '03-serving.md')]
+)
+def test_the_gate_envelope_docs_name_the_environment_and_the_shell_advisories(
+    parts: tuple[str, ...],
+) -> None:
+    flat = ' '.join(_text(*parts).split())
+    assert '`environment`' in flat
+    assert '`shell`' in flat
+
+
+def test_the_convoy_gate_tool_docstring_names_the_environment_and_the_shell_advisories() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    text = tools['convoy_gate'].description or ''
+    assert 'environment' in text
+    assert 'shell' in text
+
+
+def test_no_shipped_text_calls_the_envelope_advisories_always_empty() -> None:
+    """The slot carries the shell advisories now; the docstring wraps after "currently always"."""
+    offenders = [
+        f'{path}:{number}: {line.strip()}'
+        for path in (
+            *Path(_ROOT, 'src').rglob('*.py'),
+            Path(_ROOT, 'skills', 'convoy', 'SKILL.md'),
+        )
+        for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1)
+        if 'currently always' in line
+    ]
+    assert offenders == []
+
+
+def test_the_run_tool_docstring_says_per_role_budget() -> None:
+    """The budgets are keyed by the governance role, not by phase."""
+    server = _text('src', 'convoy', 'interface', 'mcp', 'server.py')
+    assert 'per-phase budget' not in server
+    assert 'per-role budget' in server

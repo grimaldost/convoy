@@ -8,6 +8,7 @@ the same way the gate runner's own tests do.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,11 +24,13 @@ from convoy.core.gate import (
     repair_brief,
 )
 from convoy.core.spec import Check, GateSpec, SpecError
+from convoy.interface import gate_service
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_runner import SubprocessGateRunner
 from convoy.interface.gate_service import (
     GateSpecNotFoundError,
     GateTarget,
+    HostFacts,
     TrustDecision,
     anchor_of,
     convoy_home,
@@ -39,6 +42,7 @@ from convoy.interface.gate_service import (
     gate_spec_env,
     gate_usage_envelope,
     gated_tree,
+    host_facts,
     is_trusted,
     main_checkout_of,
     oracles_dir_for,
@@ -170,14 +174,31 @@ def test_the_spec_timeout_governs_the_run(tmp_path: Path) -> None:
 # --- gate_envelope ------------------------------------------------------------------------
 
 
-def test_envelope_shape_is_stable(tmp_path: Path) -> None:
+def _pin_host(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    windows: bool = False,
+    shell: str | None = '/bin/sh',
+    bash: str | None = '/usr/bin/bash',
+    lang: str | None = 'C.UTF-8',
+) -> HostFacts:
+    """Replace the one helper the envelope reads the host through, so a test names its host."""
+    facts = HostFacts(windows=windows, shell=shell, bash=bash, lang=lang)
+    monkeypatch.setattr(gate_service, 'host_facts', lambda: facts)
+    return facts
+
+
+def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every key and its value, except the two a machine's own output decides.
 
     ``repair_brief`` is popped rather than compared against itself: its value belongs to
     ``test_envelope_repair_brief_is_the_run_s_own_fix_section``, and an entry that reads
     the envelope back is true by construction, so it would pin the key's presence while
     letting any value regression through. The pop still fails loudly if the key is gone.
+    The host facts are pinned, so ``environment`` and ``advisories`` do not depend on the
+    machine the suite runs on.
     """
+    _pin_host(monkeypatch)
     spec = _spec(
         _check('a', _OK),
         _check('bad', _RED, phases=('core',)),
@@ -217,6 +238,7 @@ def test_envelope_shape_is_stable(tmp_path: Path) -> None:
         'blocking_red': True,
         'independent_red': False,
         'counts': {'total': 3, 'selected': 2, 'passed': 1, 'failed': 1},
+        'environment': {'shell': '/bin/sh', 'bash': '/usr/bin/bash', 'lang': 'C.UTF-8'},
         'advisories': [],
         'truncated': {'any': False, 'checks': 0},
         'exit_code': EXIT_BLOCKED,
@@ -225,6 +247,61 @@ def test_envelope_shape_is_stable(tmp_path: Path) -> None:
     assert 'boom-marker' in envelope['checks'][1]['detail']
     assert brief.startswith('## Failing checks to repair')
     assert 'bad' in brief
+
+
+def test_envelope_environment_is_the_hosts_shell_facts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``environment`` says which shell ran the checks; an unset ``LANG`` or no bash is null."""
+    _pin_host(monkeypatch, windows=True, shell=r'C:\Windows\System32\cmd.exe', bash=None, lang=None)
+    spec = _spec(_check('a', _OK))
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    assert envelope['environment'] == {
+        'shell': r'C:\Windows\System32\cmd.exe',
+        'bash': None,
+        'lang': None,
+    }
+
+
+def test_envelope_advisories_carry_the_shell_advisories_of_the_selected_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows a selected check opening with ``env `` is advised; an unselected one is not."""
+    _pin_host(monkeypatch, windows=True, bash='D:/Apps/Microsoft/WindowsApps/bash.exe')
+    spec = _spec(
+        _check('a', _OK),
+        _check('probe', f'env CONVOY_PROBE=1 {_OK}', blocking=False, phases=('core',)),
+        _check('later-env', f'env X=1 {_OK}', blocking=False, phases=('later',)),
+    )
+    outcome = run_gate(spec, tmp_path, phases=('core',))
+    envelope = gate_envelope(spec, tmp_path, outcome)
+    assert [(a['kind'], a['where']) for a in envelope['advisories']] == [
+        ('shell', 'bash'),
+        ('shell', "[[checks]] 'probe'"),
+    ]
+    assert set(envelope['advisories'][0]) == {'kind', 'where', 'message'}
+
+
+def test_envelope_advisories_are_empty_off_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin_host(monkeypatch, windows=False)
+    spec = _spec(_check('a', _OK), _check('probe', f'env CONVOY_PROBE=1 {_OK}', blocking=False))
+    assert gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))['advisories'] == []
+
+
+def test_host_facts_read_the_real_host() -> None:
+    facts = host_facts()
+    assert facts.windows == (os.name == 'nt')
+    assert facts.shell == (os.environ.get('COMSPEC') if os.name == 'nt' else '/bin/sh')
+    assert facts.bash == shutil.which('bash')
+    assert facts.lang == os.environ.get('LANG')
+
+
+def test_brief_envelope_does_not_carry_the_environment(tmp_path: Path) -> None:
+    spec = _spec(_check('a', _OK))
+    brief = gate_brief_envelope(run_gate(spec, tmp_path))
+    assert set(brief) == {'ok', 'outcome', 'repair_brief', 'convoy_version'}
 
 
 def test_envelope_repair_brief_is_empty_on_a_green_gate(tmp_path: Path) -> None:
@@ -270,8 +347,6 @@ def test_a_timed_out_check_reports_structured_fields(tmp_path: Path) -> None:
 
 def test_the_check_list_is_capped_with_a_truncation_report(tmp_path: Path) -> None:
     """No silent drop: past the cap the count of omitted checks is reported."""
-    from convoy.interface import gate_service
-
     checks = tuple(_check(f'c{i}', _OK) for i in range(gate_service._CHECK_CAP + 3))
     spec = GateSpec(id='many', checks=checks, timeout_seconds=60)
     envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
