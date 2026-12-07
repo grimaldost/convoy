@@ -110,6 +110,7 @@ convoy/
   pyproject.toml            # dist: convoy-engine · import: convoy · scripts: convoy, cvy
   src/convoy/
     core/                   # pure — no I/O, fully unit-testable
+      advisory.py           # the Advisory value, a leaf module (core.preflight re-exports it)
       spec.py               # C1 series model + validation + TOML round-trip
       dag.py                # C1 depends_on ordering (stable toposort, cycle detection)
       external_writes.py    # scan a spawn's stream for pushes and PRs it made outside the workspace

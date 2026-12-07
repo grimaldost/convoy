@@ -13,6 +13,22 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+### Added
+
+- **(consumer-affecting) The gate envelope records the check shell and advises on Windows shell
+  traps (T95a).** Checks run through `shell=True`, which is `cmd.exe` on Windows and `/bin/sh`
+  elsewhere, and on Windows `sh` and `env` are found only when Git's `usr/bin` is on PATH while
+  `bash` often resolves to the WSL launcher under `System32`; five reports lost gate runs to
+  it. The `convoy_gate` envelope (and `convoy gate --json`) gains `environment`,
+  `{shell, bash, lang}`, and its `advisories`, always empty until now, carry `shell` advisories
+  from the new `core.gate.shell_advisories`: one when `bash` is the WSL launcher (the
+  `System32` one or the `WindowsApps` alias) and one per check whose command opens with `sh `,
+  `bash ` or `env `, none off Windows. The brief envelope is unchanged. `Advisory` moves to the
+  leaf module `core/advisory.py` and `core.preflight` re-exports it, so existing imports keep
+  working. The skill and the serving design name the new field and the advisory kind and say
+  which shell runs a check on each platform. The `convoy_run` tool docstring now says
+  "per-role budget" where it said "per-phase budget" (T84b's remainder, wording only).
+
 ### Fixed
 
 - **The skill's Setup section names both CLI forms (T118a).** The skill tells its reader to run

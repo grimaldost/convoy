@@ -309,7 +309,7 @@ async def convoy_run(
     """Run a governed multi-PR series to an integrated branch; return an economy + gate summary.
 
     Drives a coding agent (subprocess ``claude -p``) through each PR in the series'
-    dependency order: implement under a per-phase budget, gate the result against the
+    dependency order: implement under a per-role budget, gate the result against the
     series' ``[[checks]]``, repair on a blocking-red gate (bounded by ``max_fix_attempts``),
     and merge a green PR onto the integration branch before the next PR branches from it. A
     blocking red that is never repaired halts the series; later PRs are skipped, not run.
@@ -463,11 +463,14 @@ async def convoy_gate(
     failure ``detail`` a repair can be briefed with, ``blocking_red`` /
     ``independent_red``, ``repair_brief`` (the ready-to-append failing-checks section,
     the same text convoy briefs its own fix spawn with; ``''`` when green), ``counts``,
-    the CLI-equivalent ``exit_code`` (0 green — a non-blocking red advises without
-    blocking — 1 blocking red), and ``convoy_version``. The CLI twin is ``convoy gate``;
-    both emit this same envelope. With ``brief=true`` only ``ok``, ``outcome``,
-    ``repair_brief`` and ``convoy_version`` come back. With no ``series_file`` the
-    project's ``.convoy/gate.toml`` is discovered from the workspace.
+    ``environment`` (``{shell, bash, lang}``: the shell the checks ran under and the host's
+    ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; on
+    Windows ``shell`` advisories for a ``bash`` that is the WSL launcher and for a check
+    opening with ``sh ``, ``bash `` or ``env ``), the CLI-equivalent ``exit_code`` (0 green —
+    a non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.
+    The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
+    ``ok``, ``outcome``, ``repair_brief`` and ``convoy_version`` come back. With no
+    ``series_file`` the project's ``.convoy/gate.toml`` is discovered from the workspace.
     """
     return await asyncio.to_thread(_gate_impl, workspace, series_file, phases or [], brief)
 

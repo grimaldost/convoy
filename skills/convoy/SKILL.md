@@ -305,12 +305,16 @@ selected check — the structured fields for branching, `detail` carrying the fa
 tail a repair can be briefed with; capped at 50 with a `truncated` report), `blocking_red`,
 `independent_red`, `repair_brief` (the failing-checks section ready to append to an
 implementer's brief — the same text convoy briefs its own fix spawn with, `''` when the
-gate is green), `counts` (`{total, selected, passed, failed}`), `advisories` (always
-present, currently always empty), the CLI-equivalent `exit_code` (0 green — a
-non-blocking red advises without blocking — 1 blocking red), and `convoy_version` (the
-engine that produced the envelope). A refused invocation
-returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind, error,
-exit_code: 3, series_id?}`. The CLI twin `convoy gate --json` prints these same
+gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
+(`{shell, bash, lang}`: the shell the checks run under — `COMSPEC` on Windows, `/bin/sh`
+elsewhere — and the host's `bash` and `LANG`, `null` when absent or unset), `advisories`
+(always present, empty when there is nothing to say; on Windows it carries `shell`
+advisories, located `{kind, where, message}` items, for a `bash` that resolves to the WSL
+launcher and for a check whose command opens with `sh `, `bash ` or `env `), the
+CLI-equivalent `exit_code` (0 green — a non-blocking red advises without blocking — 1
+blocking red), and `convoy_version` (the engine that produced the envelope). A refused
+invocation returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind,
+error, exit_code: 3, series_id?}`. The CLI twin `convoy gate --json` prints these same
 objects, usage paths included. `brief=true` (CLI `--brief`) returns only `{ok, outcome,
 repair_brief, convoy_version}` — for reading the verdict inside a model turn with nothing
 else in it. `series_file` is optional: omitted, the project spec is used and must be
@@ -589,8 +593,13 @@ least one entry.
 - **`timeout_seconds`** bounds each agent spawn and each gate check; a spawn that times
   out is classified as an `infrastructure` halt.
 - **Checks** run as shell commands with the **workspace as their working directory**; a
-  non-zero exit code is a red. The same `[[checks]]` run after every PR. A check may
-  declare `repair_hint = "..."` — a one-line repair recipe (e.g. the project's
+  non-zero exit code is a red. The shell is the platform's: `cmd.exe` (through `COMSPEC`) on
+  Windows, `/bin/sh` elsewhere, so a POSIX script is called through an explicit interpreter
+  path (Git's `bash.exe` by its full path on Windows), not as `sh x`, `env x` or a bare
+  `bash`: `cmd.exe` finds `sh` and `env` only when Git's `usr/bin` is on PATH, and may
+  resolve `bash` to the WSL launcher. The `convoy_gate` envelope's `environment` and `shell`
+  advisories say which shell ran and flag these. The same `[[checks]]` run after every PR. A
+  check may declare `repair_hint = "..."` — a one-line repair recipe (e.g. the project's
   regeneration command for a generated-artifact freshness check) appended verbatim to
   the fix spawn's brief when that check fails, so the repair does not depend on the
   agent inferring the recipe from the failure text.

@@ -25,9 +25,10 @@ standalone invocation does not have.
 import hashlib
 import os
 import re
+import shutil
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -43,6 +44,7 @@ from convoy.core.gate import (
     checks_for_phases,
     decide,
     repair_brief,
+    shell_advisories,
 )
 from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
@@ -769,6 +771,37 @@ def run_gate(
     return GateOutcome(verdict=verdict, selected=selected, phases=phases, exit_code=exit_code)
 
 
+@dataclass(frozen=True)
+class HostFacts:
+    """What the host says about the shell a check runs under.
+
+    ``windows`` is whether checks run under ``cmd.exe``; ``shell`` is the shell program the
+    checks run through (``COMSPEC`` on Windows, ``/bin/sh`` elsewhere; ``None`` when Windows
+    sets no ``COMSPEC``); ``bash`` is ``bash`` as the host PATH resolves it (``None`` when
+    absent); ``lang`` is ``LANG`` (``None`` when unset).
+    """
+
+    windows: bool
+    shell: str | None
+    bash: str | None
+    lang: str | None
+
+
+def host_facts() -> HostFacts:
+    """Read the host once, for the envelope's ``environment`` and its shell advisories.
+
+    The single place the gate envelope reads the host, so a test pins the whole host by
+    replacing this one function.
+    """
+    windows = os.name == 'nt'
+    return HostFacts(
+        windows=windows,
+        shell=os.environ.get('COMSPEC') if windows else '/bin/sh',
+        bash=shutil.which('bash'),
+        lang=os.environ.get('LANG'),
+    )
+
+
 def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict[str, Any]:
     """The one result envelope both surfaces emit for a gate-only invocation.
 
@@ -778,9 +811,13 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     envelope's ``truncated`` report shape) with its verdict, the structured failure
     facts (``exit_code``, ``timed_out``) and the prose ``detail`` a repair can be
     briefed with. ``workspace`` is resolved so the envelope means the same thing
-    outside the invoking shell. ``advisories`` is always present and currently always
-    empty — the same read-unconditionally guarantee every other convoy envelope gives,
-    reserved so a future non-fatal remark is an addition, not a shape change.
+    outside the invoking shell. ``environment`` is ``{shell, bash, lang}``, the shell the
+    checks ran under and the ``bash`` and ``LANG`` of the host (:func:`host_facts`), so a
+    red that is a Windows shell trap is recognisable from the envelope alone.
+    ``advisories`` is always present, empty when there is nothing to say — the same
+    read-unconditionally guarantee every other convoy envelope gives — and carries
+    :func:`~convoy.core.gate.shell_advisories` over the selected checks as located
+    ``{kind, where, message}`` items of kind ``shell``.
 
     Two fields serve a caller that orchestrates its own repairs. ``repair_brief`` is the
     ready-to-append failing-checks section — :func:`convoy.core.gate.repair_brief`, the
@@ -799,6 +836,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     results = outcome.verdict.results
     passed = sum(1 for result in results if result.passed)
     listed = results[:_CHECK_CAP]
+    host = host_facts()
     return {
         'ok': outcome.exit_code == EXIT_OK,
         'outcome': 'blocked' if outcome.verdict.blocking_red else 'completed',
@@ -827,7 +865,11 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
             'passed': passed,
             'failed': len(results) - passed,
         },
-        'advisories': [],
+        'environment': {'shell': host.shell, 'bash': host.bash, 'lang': host.lang},
+        'advisories': [
+            asdict(advisory)
+            for advisory in shell_advisories(outcome.selected, windows=host.windows, bash=host.bash)
+        ],
         'truncated': {
             'any': len(results) > _CHECK_CAP,
             'checks': max(0, len(results) - _CHECK_CAP),

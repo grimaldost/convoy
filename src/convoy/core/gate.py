@@ -12,6 +12,7 @@ red is still a red. All command execution lives in the shell runner
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from convoy.core.advisory import Advisory
 from convoy.core.spec import PR, Check
 
 
@@ -159,3 +160,72 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
         for check in checks
         if not check.phases or any(phase in check.phases for phase in phases)
     )
+
+
+# The launchers whose use under ``cmd.exe`` can fail in a way that costs a whole gate run: ``sh``
+# and ``env`` are on a Windows PATH only when Git's ``usr/bin`` is, and ``bash`` there is often
+# the WSL launcher.
+_POSIX_LAUNCHERS = ('sh ', 'bash ', 'env ')
+
+
+def _wsl_bash_folder(path: str) -> str | None:
+    """The folder that makes ``path`` the WSL launcher: ``'System32'`` or ``'WindowsApps'``.
+
+    ``None`` when ``path`` is neither the System32 ``bash.exe`` nor the WindowsApps alias.
+    """
+    normal = path.replace('\\', '/').lower()
+    if normal.endswith('/windows/system32/bash.exe'):
+        return 'System32'
+    if '/microsoft/windowsapps/' in normal and normal.endswith('/bash.exe'):
+        return 'WindowsApps'
+    return None
+
+
+def shell_advisories(
+    checks: Sequence[Check], *, windows: bool, bash: str | None
+) -> tuple[Advisory, ...]:
+    """Located ``shell`` advisories for the Windows traps a check command meets (pure).
+
+    A check runs through the platform's shell, which is ``cmd.exe`` on Windows and ``/bin/sh``
+    elsewhere. Off Windows there is nothing to say. On Windows:
+
+    - one advisory, ``where = 'bash'``, when ``bash`` (the host PATH's resolution, ``None``
+      when absent) is the WSL launcher: a ``bash.exe`` in the ``Windows`` ``System32`` folder
+      on any drive, or one under a ``Microsoft`` ``WindowsApps`` folder (the WSL app alias),
+      compared in any case and with either slash. A check that calls ``bash`` then runs a
+      Linux shell with a different filesystem, not Git's bash;
+    - one advisory per check whose ``run``, with leading whitespace stripped, opens with
+      ``sh ``, ``bash `` or ``env ``: ``cmd.exe`` finds ``sh`` and ``env`` only when Git's
+      ``usr/bin`` is on PATH, and a ``bash`` resolved this way may be the launcher above.
+    """
+    if not windows:
+        return ()
+    found: list[Advisory] = []
+    folder = None if bash is None else _wsl_bash_folder(bash)
+    if folder is not None:
+        found.append(
+            Advisory(
+                kind='shell',
+                where='bash',
+                message=(
+                    f'bash on PATH resolves to {bash}, the WSL launcher in {folder}, not '
+                    "Git's bash; a check that runs bash runs it under WSL. Put Git's bash "
+                    'first on PATH or call it by its full path.'
+                ),
+            )
+        )
+    for check in checks:
+        if check.run.lstrip().startswith(_POSIX_LAUNCHERS):
+            found.append(
+                Advisory(
+                    kind='shell',
+                    where=f'[[checks]] {check.name!r}',
+                    message=(
+                        'this command runs under cmd.exe on Windows, which finds sh and env '
+                        "only when Git's usr/bin is on PATH and may resolve bash to the WSL "
+                        "launcher; call the interpreter by its full path (Git's bash) or use a "
+                        'command cmd.exe runs.'
+                    ),
+                )
+            )
+    return tuple(found)

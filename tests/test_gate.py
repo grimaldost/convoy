@@ -13,6 +13,10 @@ fine — the parse-time guard against that combination lives in ``load_series``,
 on the dataclass.
 """
 
+import subprocess
+import sys
+
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -23,6 +27,7 @@ from convoy.core.gate import (
     checks_for_phases,
     decide,
     repair_brief,
+    shell_advisories,
 )
 from convoy.core.spec import PR, Check
 
@@ -281,3 +286,112 @@ def test_repair_brief_marks_an_independent_red_as_trustworthy() -> None:
     check = Check(name='oracle', run='true', blocking=True, independent=True)
     verdict = decide([CheckResult(check=check, passed=False, detail='exited 1')])
     assert 'independent' in repair_brief(verdict)
+
+
+# --- shell_advisories ---------------------------------------------------------------------
+
+# A WSL launcher path, and the app alias, both outside any home directory.
+_SYSTEM32_BASH = r'C:\Windows\System32\bash.exe'
+_ALIAS_BASH = r'D:\Apps\Microsoft\WindowsApps\bash.exe'
+_GIT_BASH = 'C:/Program Files/Git/bin/bash.exe'
+
+
+def _run_check(name: str, run: str) -> Check:
+    return Check(name=name, run=run, blocking=True)
+
+
+@pytest.mark.parametrize(
+    'bash',
+    [
+        _SYSTEM32_BASH,
+        'c:/windows/system32/BASH.EXE',
+        'D:/Windows/System32/bash.exe',
+        _ALIAS_BASH,
+        'd:/apps/microsoft/windowsapps/BASH.exe',
+    ],
+)
+def test_a_wsl_bash_on_windows_is_one_advisory_naming_the_trap(bash: str) -> None:
+    found = shell_advisories([_run_check('suite', 'uv run pytest')], windows=True, bash=bash)
+    assert len(found) == 1
+    assert found[0].kind == 'shell'
+    assert found[0].where == 'bash'
+    assert bash in found[0].message
+    assert 'System32' in found[0].message or 'WindowsApps' in found[0].message
+    assert 'WSL' in found[0].message
+    assert "Git's bash" in found[0].message
+
+
+def test_the_alias_advisory_names_windowsapps() -> None:
+    (found,) = shell_advisories([], windows=True, bash=_ALIAS_BASH)
+    assert 'WindowsApps' in found.message
+
+
+def test_the_system32_advisory_names_system32() -> None:
+    (found,) = shell_advisories([], windows=True, bash=_SYSTEM32_BASH)
+    assert 'System32' in found.message
+
+
+def test_the_label_comes_from_the_rule_that_matched() -> None:
+    # An alias whose folder name happens to contain 'System32' is still the WindowsApps alias.
+    bash = r'D:\System32Tools\Microsoft\WindowsApps\bash.exe'
+    (found,) = shell_advisories([], windows=True, bash=bash)
+    assert 'launcher in WindowsApps' in found.message
+
+
+@pytest.mark.parametrize('run', ['sh scripts/check.sh', 'bash -lc "make"', 'env FOO=1 make'])
+def test_a_check_opening_with_a_posix_launcher_is_advised_on_windows(run: str) -> None:
+    found = shell_advisories([_run_check('probe', run)], windows=True, bash=_GIT_BASH)
+    assert len(found) == 1
+    assert found[0].kind == 'shell'
+    assert found[0].where == "[[checks]] 'probe'"
+    assert 'cmd.exe' in found[0].message
+    # Git's usr/bin puts sh.exe and env.exe on PATH on many hosts: the message hedges, it does
+    # not claim cmd.exe never finds them.
+    assert 'neither' not in found[0].message
+    assert "Git's usr/bin" in found[0].message
+
+
+def test_leading_whitespace_does_not_hide_a_posix_launcher() -> None:
+    found = shell_advisories([_run_check('probe', '  	sh run.sh')], windows=True, bash=None)
+    assert [a.where for a in found] == ["[[checks]] 'probe'"]
+
+
+@pytest.mark.parametrize('run', ['uv run pytest', 'shellcheck x.sh', 'bashful go', 'sh'])
+def test_other_commands_are_not_advised(run: str) -> None:
+    assert shell_advisories([_run_check('d', run)], windows=True, bash=_GIT_BASH) == ()
+
+
+def test_each_trap_gets_its_own_advisory_in_order() -> None:
+    checks = [
+        _run_check('a', 'sh a.sh'),
+        _run_check('b', 'uv run pytest'),
+        _run_check('c', 'env X=1 y'),
+    ]
+    found = shell_advisories(checks, windows=True, bash=_SYSTEM32_BASH)
+    assert [a.where for a in found] == ['bash', "[[checks]] 'a'", "[[checks]] 'c'"]
+
+
+def test_nothing_is_advised_off_windows() -> None:
+    checks = [_run_check('a', 'sh a.sh'), _run_check('c', 'env X=1 y')]
+    assert shell_advisories(checks, windows=False, bash=_SYSTEM32_BASH) == ()
+
+
+def test_git_bash_and_a_missing_bash_are_silent() -> None:
+    checks = [_run_check('d', 'uv run pytest')]
+    assert shell_advisories(checks, windows=True, bash=_GIT_BASH) == ()
+    assert shell_advisories(checks, windows=True, bash=None) == ()
+
+
+def test_importing_core_gate_alone_succeeds() -> None:
+    """``core.preflight`` imports ``core.gate``, so ``Advisory`` must live in a leaf module."""
+    done = subprocess.run(
+        [sys.executable, '-c', 'import convoy.core.gate'], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_advisory_is_one_type_whichever_module_names_it() -> None:
+    from convoy.core.advisory import Advisory
+    from convoy.core.preflight import Advisory as FromPreflight
+
+    assert FromPreflight is Advisory
