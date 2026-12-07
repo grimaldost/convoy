@@ -847,6 +847,10 @@ If the `convoy_run` / `convoy_init` tools aren't available yet, install the plug
    `claude plugin install convoy@convoy`. The plugin runs from its own cache clone;
    local edits never perturb it. It launches the server with
    `uv run --project ${CLAUDE_PLUGIN_ROOT} python -m convoy.interface.mcp`.
+   A plugin install does not put `convoy` on PATH, so the CLI verbs this skill names
+   (`convoy validate`, `convoy gate`, ...) need one of two forms:
+   `uv tool install git+https://github.com/grimaldost/convoy` (on PATH, at the tool's own
+   pin) or `uvx --from ${CLAUDE_PLUGIN_ROOT} convoy ...` (the copy the MCP server runs).
 2. **Co-located `claude` seat** — `convoy_run` spawns `claude -p` per PR, so run on a
    machine with an authenticated Claude Code seat (`claude --version`).
 3. **A series to run** — a git workspace plus a series.toml whose `[paths]` are

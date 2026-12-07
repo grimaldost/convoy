@@ -13,6 +13,14 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The skill's Setup section names both CLI forms (T118a).** The skill tells its reader to run
+  `convoy validate` and `convoy gate`, but a plugin install puts no `convoy` on PATH and Setup named only
+  the MCP server's launch form, so three sessions found `uvx --from <plugin cache> convoy` by trying.
+  Item 1 now gives `uv tool install git+https://github.com/grimaldost/convoy` and
+  `uvx --from ${CLAUDE_PLUGIN_ROOT} convoy ...` beside the server form.
+
 ## [0.18.2] - 2026-11-17
 
 **Patch**, by the test in `docs/design/02-formats.md`: no entry below carries
