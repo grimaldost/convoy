@@ -562,3 +562,32 @@ def test_the_run_tool_docstring_says_per_role_budget() -> None:
     server = _text('src', 'convoy', 'interface', 'mcp', 'server.py')
     assert 'per-phase budget' not in server
     assert 'per-role budget' in server
+
+
+_RUN_RECORD_FIELDS = (
+    '`duration_s`',
+    '`command`',
+    '`output_tail`',
+    '`started_at`',
+    '`finished_at`',
+    '`head`',
+)
+
+
+@pytest.mark.parametrize(
+    'parts', [('skills', 'convoy', 'SKILL.md'), ('docs', 'design', '03-serving.md')]
+)
+def test_the_gate_envelope_docs_name_the_run_record_fields(parts: tuple[str, ...]) -> None:
+    flat = ' '.join(_text(*parts).split())
+    for field in _RUN_RECORD_FIELDS:
+        assert field in flat, field
+    # head names the commit the work stands on; a gate usually judges uncommitted work.
+    assert 'not a claim that the working tree was clean' in flat
+
+
+def test_the_convoy_gate_tool_docstring_names_the_run_record_fields() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    text = ' '.join((tools['convoy_gate'].description or '').split())
+    for field in _RUN_RECORD_FIELDS:
+        assert field.strip('`') in text, field
+    assert 'not a claim that the working tree was clean' in text

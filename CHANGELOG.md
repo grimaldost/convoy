@@ -15,6 +15,18 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) The gate envelope is a run record (T102a).** A green check carried an
+  empty `detail`, and nothing said how long a check took, what it ran, or when and on which
+  commit the gate ran; eight reports re-ran pipelines by hand with the output redirected to
+  recover it. Each `checks` entry of the `convoy_gate` envelope (and `convoy gate --json`) gains
+  `duration_s` (wall time in seconds, `null` for a check that never ran), `command` (the check's
+  `run`) and `output_tail` (the labelled tails of both streams under the same 2,000-character
+  budget as a red's `detail`, kept on a pass as on a red), and the envelope gains `started_at`
+  and `finished_at` (ISO 8601, UTC) and `head`, the workspace's `HEAD` commit at gate time
+  (`null` outside a git work tree or without `git`), which is the commit the work stands on and
+  no claim that the tree was clean. `detail` and `repair_brief` are unchanged, the brief envelope
+  keeps its four fields, and `CheckResult` gains only defaulted fields, so run telemetry is
+  unchanged. The skill, the serving design, the README and the tool docstring name the fields.
 - **(consumer-affecting) The gate envelope records the check shell and advises on Windows shell
   traps (T95a).** Checks run through `shell=True`, which is `cmd.exe` on Windows and `/bin/sh`
   elsewhere, and on Windows `sh` and `env` are found only when Git's `usr/bin` is on PATH while

@@ -328,3 +328,75 @@ def test_a_short_stream_donates_its_share_to_the_long_one(tmp_path: Path) -> Non
     alone_lines = alone.count('\n')
     together_lines = together.count('\n')
     assert together_lines >= alone_lines - 2
+
+
+# --- the run record: duration and output tail, kept on green as on red ---------------------
+
+
+def _one(tmp_path: Path, command: str, *, timeout: float = 300.0) -> CheckResult:
+    (result,) = SubprocessGateRunner(timeout_seconds=timeout).run(tmp_path, [_check('c', command)])
+    return result
+
+
+def test_a_green_check_keeps_its_output_and_its_duration(tmp_path: Path) -> None:
+    result = _one(tmp_path, f'"{_PY}" -c "print(\'hello-green\')"')
+    assert result.passed is True
+    assert result.detail == ''
+    assert result.output_tail == 'stdout:\nhello-green'
+    assert isinstance(result.duration_s, float)
+    assert result.duration_s >= 0.0
+
+
+def test_a_red_check_keeps_detail_and_adds_the_same_tail_without_the_exit_line(
+    tmp_path: Path,
+) -> None:
+    command = (
+        f'"{_PY}" -c "import sys; print(\'out-marker\'); '
+        "sys.stderr.write('err-marker'); sys.exit(3)\""
+    )
+    result = _one(tmp_path, command)
+    assert result.detail.startswith('exited 3:\n')
+    assert result.output_tail == 'stdout:\nout-marker\nstderr:\nerr-marker'
+    assert result.detail == f'exited 3:\n{result.output_tail}'
+    assert isinstance(result.duration_s, float)
+
+
+def test_a_silent_check_has_an_empty_tail(tmp_path: Path) -> None:
+    assert _one(tmp_path, f'"{_PY}" -c "exit(0)"').output_tail == ''
+
+
+def test_the_output_tail_is_bounded_like_the_detail(tmp_path: Path) -> None:
+    command = (
+        f'"{_PY}" -c "import sys; '
+        "sys.stdout.write('o' * 40000 + chr(10) + 'OUT-END'); "
+        "sys.stderr.write('e' * 40000 + chr(10) + 'ERR-END')\""
+    )
+    result = _one(tmp_path, command)
+    assert result.passed is True
+    assert 'OUT-END' in result.output_tail
+    assert 'ERR-END' in result.output_tail
+    assert len(result.output_tail) < 2100
+
+
+def test_a_timed_out_check_still_records_its_duration(tmp_path: Path) -> None:
+    result = _one(tmp_path, f'"{_PY}" -c "import time; time.sleep(30)"', timeout=1.0)
+    assert result.timed_out is True
+    assert 'timed out' in result.detail.lower()
+    assert isinstance(result.duration_s, float)
+    assert result.duration_s >= 0.5
+
+
+def test_an_isolation_refused_result_has_no_duration_and_no_tail(tmp_path: Path) -> None:
+    in_tree_asset = tmp_path / 'oracle.py'
+    in_tree_asset.write_text('# reachable by the implementer\n', encoding='utf-8')
+    check = Check(
+        name='oracle',
+        run=f'"{_PY}" -c "exit(0)"',
+        blocking=True,
+        independent=True,
+        asset=str(in_tree_asset),
+    )
+    (result,) = SubprocessGateRunner().run(tmp_path, [check])
+    assert result.passed is False
+    assert result.duration_s is None
+    assert result.output_tail == ''

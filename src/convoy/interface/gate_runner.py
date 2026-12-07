@@ -14,6 +14,7 @@ otherwise add a launcher warning to the stderr tail in ``detail``.
 """
 
 import os
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
@@ -77,7 +78,10 @@ class SubprocessGateRunner:
         of the check's own output.
         ``passed`` is true only when the command neither timed out nor exited
         nonzero. On a red the ``detail`` is a short, useful note (the timeout, or
-        the tail of stderr/stdout); on a pass it is empty. Returns one
+        the tail of stderr/stdout); on a pass it is empty. Every command that ran also
+        records its wall time in ``duration_s`` and the labelled tails of its output in
+        ``output_tail``, on a pass as on a red; an isolation-refused result keeps
+        ``duration_s`` ``None`` and an empty ``output_tail``. Returns one
         ``CheckResult`` per check, in the given order.
         """
         results: list[CheckResult] = []
@@ -87,7 +91,9 @@ class SubprocessGateRunner:
                 # Fail-closed: never run a check whose independence isn't backed.
                 results.append(isolation)
                 continue
+            started = time.monotonic()
             result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=gate_env())
+            duration_s = time.monotonic() - started
             passed = not result.timed_out and result.exit_code == 0
             detail = '' if passed else _red_detail(result, self._timeout_seconds)
             results.append(
@@ -99,6 +105,8 @@ class SubprocessGateRunner:
                     # of its own, so the code is None exactly when ``timed_out`` says why.
                     exit_code=None if result.timed_out else result.exit_code,
                     timed_out=result.timed_out,
+                    duration_s=duration_s,
+                    output_tail=_output_tail(result),
                 )
             )
         return tuple(results)
@@ -164,16 +172,27 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     """
     if result.timed_out:
         return f'timed out after {timeout_seconds:g}s'
+    tail = _output_tail(result)
+    if not tail:
+        return f'exited {result.exit_code}: (no output)'
+    return f'exited {result.exit_code}:\n{tail}'
+
+
+def _output_tail(result: ProcResult) -> str:
+    """The labelled, bounded tail of each stream that said anything; ``''`` when neither did.
+
+    The text a red's ``detail`` puts after its ``exited N:`` line, and what a check's
+    ``output_tail`` records on a pass as on a red: one rule, so the two never disagree about
+    what a command said. Bounded per stream by :func:`_split_budget` inside one
+    ``_DETAIL_TAIL_CHARS`` budget.
+    """
     stdout, stderr = result.stdout.strip(), result.stderr.strip()
     out_budget, err_budget = _split_budget(len(stdout), len(stderr), _DETAIL_TAIL_CHARS)
-    sections = [
+    return '\n'.join(
         f'{label}:\n{tail}'
         for label, tail in (
             ('stdout', _line_tail(stdout, out_budget)),
             ('stderr', _line_tail(stderr, err_budget)),
         )
         if tail
-    ]
-    if not sections:
-        return f'exited {result.exit_code}: (no output)'
-    return f'exited {result.exit_code}:\n' + '\n'.join(sections)
+    )

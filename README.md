@@ -159,8 +159,9 @@ gate standalone — without shelling out:
   paths.
 - **`convoy_gate(workspace, series_file=None, phases=[], brief=false)`** — run the series'
   `[[checks]]` against a workspace once and return the gate envelope: per-check
-  verdicts with structured failure facts (`exit_code`, `timed_out`) and details,
-  `blocking_red` / `independent_red`, a `repair_brief` ready to append to an
+  verdicts with structured failure facts (`exit_code`, `timed_out`), details, and a
+  record of what ran (`command`, `duration_s`, `output_tail`, plus the run's
+  `started_at`, `finished_at` and `head`), `blocking_red` / `independent_red`, a `repair_brief` ready to append to an
   implementer's brief (the same section convoy briefs its own fix spawn with),
   `convoy_version`, and the CLI-equivalent exit code. The gate
   standalone, for verifying work produced outside convoy; no spawn, no git
