@@ -1853,6 +1853,19 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 
 ## Shipped
 
+### Built in the 2026-12-06 round (served by 0.19.0)
+
+Built from the triage rows of the 2026-10-19, 2026-11-17 and 2026-11-28 passes, one branch per
+concern. CONV-B77 and CONV-B78 correct false statements in shipped text; CONV-B79 and CONV-B80 are
+**(consumer-affecting)**, so the cut is minor.
+
+| Row | Promotion | Shipped by |
+|---|---|---|
+| CONV-B77 (T117a) | The stale red-detail sentences in `interface/gate_runner.py` are corrected. Cause: the module docstring said a red check's detail fell back to stdout and used stderr's first line, and a comment said the function "prefers stderr", although `_red_detail` reports both streams. Change: the docstring and the comment name each or both streams, and the sibling comment in `tests/test_gate_runner.py` is corrected, so `git grep -n "prefers stderr" -- src/convoy/interface tests` prints nothing. Comments only; no behaviour change and no CHANGELOG entry. | 0.19.0 |
+| CONV-B78 (T118a) | The skill's Setup section names both CLI forms. Cause: the skill tells its reader to run `convoy validate` and `convoy gate`, but a plugin install puts no `convoy` on PATH and Setup named only the server's launch form, so three sessions found `uvx --from <plugin cache> convoy` by trying. Change: item 1 gives `uv tool install git+https://github.com/grimaldost/convoy` and `uvx --from ${CLAUDE_PLUGIN_ROOT} convoy ...` beside the server form; `tests/test_doc_claims.py` holds both strings. | 0.19.0 |
+| CONV-B79 (T95a, with T84b's remainder) | The gate envelope records the check shell and advises on Windows shell traps. Cause: checks run through `shell=True`, which is `cmd.exe` on Windows, where `sh` and `env` resolve only if Git's `usr/bin` is on PATH and `bash` often resolves to the WSL launcher; five reports lost gate runs to it. Change: `convoy_gate` and `convoy gate --json` gain `environment` (`{shell, bash, lang}`) and carry `shell` advisories from `core.gate.shell_advisories` (a WSL `bash`, or a check opening with `sh `, `bash ` or `env `; none off Windows); `Advisory` moves to the leaf module `core/advisory.py`, re-exported by `core.preflight`; the skill and the serving design say which shell runs a check. The `convoy_run` docstring says "per-role budget" in place of "per-phase budget" (T84b's remainder, wording only). **(consumer-affecting: a new envelope field and a new advisory kind)** | 0.19.0 |
+| CONV-B80 (T102a) | The gate envelope is a run record. Cause: a green check carried an empty `detail`, and nothing said how long a check took, what it ran, or when and on which commit the gate ran; eight reports re-ran pipelines by hand to recover it. Change: each `checks` entry gains `duration_s`, `command` and `output_tail` (bounded to about 2,000 characters, kept on a pass as on a red); the envelope gains `started_at`, `finished_at` and `head` (the `HEAD` commit at gate time, `null` outside git; not a claim that the tree was clean). `detail` and `repair_brief` are unchanged, the brief envelope keeps its four fields, and `CheckResult` gains only defaulted fields. **(consumer-affecting: new envelope fields)** | 0.19.0 |
+
 ### Built in the 2026-10-08 follow-up (served by 0.17.1)
 
 Built from the owner's written decisions of 2026-10-08, on one branch per concern.
@@ -2213,6 +2226,11 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T70a | CONV-B71 (this reconciliation) |
 | T71a | CONV-B09 (a) (shipped 0.16.0; supersedes T34a's wording) |
 | T67a | CONV-B73 (shipped 0.17.0) |
+| T117a | CONV-B77 (shipped 0.19.0) |
+| T118a | CONV-B78 (shipped 0.19.0) |
+| T95a | CONV-B79 (shipped 0.19.0) |
+| T84b | CONV-B79 (remainder shipped 0.19.0: the `convoy_run` wording) |
+| T102a | CONV-B80 (shipped 0.19.0) |
 | T58c, T59c, T60b, T61b, T62b, T64a, T64b, T65a, T66b, T68a | watch table |
 
 Rows received from the 2026-08-11 cross-project pass resolve as **KEEL-B16 → CONV-B36**
