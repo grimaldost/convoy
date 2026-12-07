@@ -5,12 +5,12 @@ is where the commands actually run. ``SubprocessGateRunner`` executes each
 check's ``run`` command in the workspace under a bounded timeout via
 ``convoy.interface.proc.run_with_timeout``. A check passes only when it neither
 timed out nor exited nonzero; on a red it carries a short, useful ``detail`` — a
-timeout note, or the tail of stderr (falling back to stdout) — so a fix loop has
-something to re-brief with.
+timeout note, or a labelled, bounded tail of each stream that said anything (stdout,
+stderr, or both) — so a fix loop has something to re-brief with.
 
 Checks run under a sanitized environment (:func:`gate_env`): the host env minus the
 variables that make a Python launcher print an environment-mismatch warning, which would
-otherwise take stderr's first line and therefore ``detail``'s.
+otherwise add a launcher warning to the stderr tail in ``detail``.
 """
 
 import os
@@ -33,9 +33,10 @@ _DETAIL_TAIL_CHARS = 2000
 # pointing elsewhere is *expected* — and a warning about it is noise convoy provoked, not a
 # signal from the check.
 #
-# It is not harmless noise. ``_red_detail`` prefers stderr, so that warning becomes the
-# FIRST thing in ``detail``, displacing the real failure — and ``detail`` is what the fix
-# spawn is re-briefed with, so the repair agent is pointed at a non-problem. Stripping the
+# It is not harmless noise. ``_red_detail`` reports the tail of each stream, so that warning
+# lands in the stderr tail of ``detail`` and competes with the real failure for its budget —
+# and ``detail`` is what the fix spawn is re-briefed with, so the repair agent is pointed at
+# a non-problem. Stripping the
 # variables removes the warning at its source rather than filtering it downstream, where a
 # pattern match would rot with every launcher release.
 #

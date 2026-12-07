@@ -151,9 +151,9 @@ def test_blocking_independent_valid_out_of_tree_asset_runs(tmp_path: Path) -> No
 #
 # A check runs in the scored workspace, not in the environment convoy was launched from,
 # so an inherited VIRTUAL_ENV pointing elsewhere makes a Python launcher announce a
-# mismatch on stderr. _red_detail prefers stderr, so that warning becomes the first thing
-# in `detail` -- and `detail` is what the fix spawn is re-briefed with, so the repair agent
-# gets pointed at a non-problem convoy itself provoked.
+# mismatch on stderr. _red_detail reports the tail of each stream, so that warning lands in
+# the stderr tail of `detail` -- and `detail` is what the fix spawn is re-briefed with, so
+# the repair agent gets pointed at a non-problem convoy itself provoked.
 
 
 def test_gate_env_strips_the_mismatch_variables() -> None:
