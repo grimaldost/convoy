@@ -305,8 +305,8 @@ duration_s, output_tail}` per selected check — the structured fields for branc
 `detail` carrying the failure tail a repair can be briefed with, and the record of what
 ran: `command` (the check's `run`), `duration_s` (wall seconds, `null` for a check that
 never ran) and `output_tail` (the labelled, bounded tails of its output, kept on a pass as
-on a red, so a green run's output need not be re-run to be read; capped at 50 with a
-`truncated` report), `blocking_red`,
+on a red, so a green run's output need not be re-run to be read); the list is capped at
+50 with a `truncated` report), `blocking_red`,
 `independent_red`, `repair_brief` (the failing-checks section ready to append to an
 implementer's brief — the same text convoy briefs its own fix spawn with, `''` when the
 gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
@@ -316,8 +316,8 @@ elsewhere — and the host's `bash` and `LANG`, `null` when absent or unset), `a
 advisories, located `{kind, where, message}` items, for a `bash` that resolves to the WSL
 launcher and for a check whose command opens with `sh `, `bash ` or `env `),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution) and `head`
-(the workspace's `HEAD` commit at gate time, `null` outside a git work tree; it names the
-commit the work stands on, not a claim that the working tree was clean, since a gate
+(the workspace's `HEAD` commit at gate time, `null` when there is no git work tree, no
+commit, no `git` or the probe times out; it names the commit the work stands on, not a claim that the working tree was clean, since a gate
 usually judges uncommitted work), the CLI-equivalent `exit_code` (0 green — a non-blocking red advises without blocking — 1
 blocking red), and `convoy_version` (the engine that produced the envelope). A refused
 invocation returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind,
