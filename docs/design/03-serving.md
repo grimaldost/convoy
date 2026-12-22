@@ -338,9 +338,10 @@ session project. What a host that runs no Claude Code hooks and exports no sessi
 - **The session project from `CONVOY_PROJECT_DIR`.** One absolute path of an existing folder, read
   ahead of `CLAUDE_PROJECT_DIR` by discovery, by the trust decision and by the hook's guard
   (`gate_service.session_project`). It adds a candidate spec and a candidate anchor, and grants no
-  trust. A relative value, or one that names no folder, is a usage refusal naming the variable
-  (`error_kind: spec`, exit 3; exit 2 from the hook) wherever the project spec is discovered; an
-  explicit series file needs no session project and does not read it.
+  trust: `convoy_gate` and the hook still require it, while `convoy gate` runs the spec it discovers
+  as the operator's own act. A relative value, or one that names no folder, is a usage refusal
+  naming the variable (`error_kind: spec`, exit 3; exit 2 from the hook) wherever the project spec
+  is discovered; an explicit series file needs no session project and does not read it.
 
 Both variables belong in the environment convoy is started with. For `convoy gate` that is the shell
 or the job that runs it. For the MCP server it depends on the host: one that passes its environment
@@ -348,8 +349,9 @@ to its MCP servers sets the variables in its own process environment, and one th
 in the server's entry in its configuration. The server's environment is fixed when it starts, so one
 server process has one session project.
 
-With no session project, most layouts are judged as they would be with one. The differences: a
-linked worktree whose trusted sibling is the project, under an untrusted main checkout, is refused;
+With no session project, most layouts are judged as they would be with one. The differences, on
+`convoy_gate` (`convoy gate` runs an untrusted spec it discovers, with a note on stderr): a linked
+worktree whose trusted sibling is the project, under an untrusted main checkout, is refused;
 so is a nested spec nobody trusted inside a trusted project; a workspace outside the project and
 outside any repository finds no spec; and a linked worktree with no spec of its own is judged by its
 main checkout's trusted spec, not by the session worktree's. No layout runs an untrusted spec through

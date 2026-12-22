@@ -16,7 +16,7 @@ not vouched for.
 Until now the only way to name it was `CLAUDE_PROJECT_DIR`, which Claude Code exports to hooks and
 to MCP servers. On any other host, and in a CI job, the gate therefore had no session project. The
 common layouts do not need one: a spec at or above the workspace, or in the main checkout of a
-linked worktree, is found and trusted without it. Four layouts do:
+linked worktree, is found and trusted without it. Four layouts do, on `convoy_gate` and the hook:
 
 | Layout | With no session project |
 |---|---|
@@ -25,7 +25,9 @@ linked worktree, is found and trusted without it. Four layouts do:
 | A workspace outside the project and outside any repository | no spec found |
 | A linked worktree with no spec, where the session worktree's spec and the main checkout's differ | judged by the main checkout's trusted spec |
 
-None of these runs an untrusted spec through `convoy_gate` or the hook. The variable was read in
+None of these runs an untrusted spec through `convoy_gate` or the hook. `convoy gate` differs in the
+first two: it runs the spec it discovers whatever its trust, because the operator's command is the
+act, and notes on stderr that the hook is not armed for it. The variable was read in
 four places in `interface/gate_service.py` and two in the hook's guard, so a second name added at
 each read could miss one, and the discovery path and the trust path would then disagree about
 which project the session is in.
@@ -51,8 +53,10 @@ host that set the variable and got another project's gate would never learn of i
 did, so with `CONVOY_PROJECT_DIR` unset every envelope, exit code, message and hook decision is what
 it was.
 
-**The variable grants nothing.** It adds a candidate spec and a candidate anchor, and each must
-still be on the machine's trust list or vouched for in `CONVOY_TRUSTED_ROOTS`.
+**The variable grants nothing.** It adds a candidate spec and a candidate anchor. `convoy_gate` and
+the hook use either only when this machine trusts it, while `convoy gate` runs a spec it discovers
+this way as it runs any other, as the operator's own act, with a note on stderr when the hook would
+not.
 
 ## Consequences
 
@@ -62,6 +66,10 @@ still be on the machine's trust list or vouched for in `CONVOY_TRUSTED_ROOTS`.
   surfaces, so a change to them is a decision and not an accident.
 - An MCP server's environment is fixed when the host starts it, so its session project cannot
   change within one server process.
+- A valid `CONVOY_PROJECT_DIR` left over from earlier work wins over the `CLAUDE_PROJECT_DIR` a
+  session sets, so the gate uses the leftover project wherever it would have used the session's.
+- A `CONVOY_PROJECT_DIR` that points at a deleted folder makes every firing of the hook a usage
+  refusal (exit 2), so the variable is set per process, never machine-wide.
 - The not-found message names the variable that was taken. The envelopes gain no field.
 - The gate still does not check that the session project is related to the workspace, under either
   name. A stale value that names another trusted project can supply the spec; adding that check would
