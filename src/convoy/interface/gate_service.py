@@ -29,7 +29,7 @@ import shutil
 import subprocess
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -64,8 +64,10 @@ _CHECK_CAP = 50
 # root, so ``convoy gate`` and ``convoy hook`` need no argument to find it — and its
 # presence is the per-project switch that arms the hook.
 GATE_SPEC_RELPATH = Path('.convoy') / 'gate.toml'
-# Claude Code exports the project root to hooks and MCP servers under this name.
-PROJECT_DIR_ENV = 'CLAUDE_PROJECT_DIR'
+# The names of the session project, the folder the session was started in, strongest first:
+# the one any host can set, then the one Claude Code exports to hooks and MCP servers. Only
+# :func:`session_project` and its mirror in ``hook_guard.py`` read them (ADR-0012).
+SESSION_PROJECT_ENVS = ('CONVOY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR')
 # An explicit spec path from the launching process — a harness or CI job that keeps the
 # gate outside the tree it stages. Wins over discovery; a missing file is refused.
 GATE_SPEC_ENV = 'CONVOY_GATE_SPEC'
@@ -107,6 +109,46 @@ class GateSpecNotFoundError(SpecError):
     """No series file was given and no project gate spec could be found."""
 
 
+class SessionProjectError(SpecError):
+    """``$CONVOY_PROJECT_DIR`` is set and is not the absolute path of an existing folder."""
+
+
+@dataclass(frozen=True)
+class SessionProject:
+    """The folder the session was started in, and the variable that named it.
+
+    *path* is the value as given, not resolved. *value* is its spelling, for messages.
+    """
+
+    path: Path
+    source: str
+    value: str = field(default='', compare=False)
+
+
+def session_project(env: Mapping[str, str]) -> SessionProject | None:
+    """The session project *env* names, or ``None``: the one reader of its variables.
+
+    ``$CONVOY_PROJECT_DIR`` first, for any host; then ``$CLAUDE_PROJECT_DIR``, which Claude
+    Code sets. An empty value is an unset one. A ``$CONVOY_PROJECT_DIR`` that is relative or
+    names no folder is refused (:class:`SessionProjectError`), as a missing
+    ``$CONVOY_GATE_SPEC`` is; ``$CLAUDE_PROJECT_DIR`` is taken as it stands, and each caller
+    resolves it or not. Naming a project trusts nothing: ``convoy_gate`` and the hook use a
+    spec or an anchor found through it only when this machine trusts it, while ``convoy gate``
+    runs the spec it discovers, as the operator's own act.
+    """
+    for source in SESSION_PROJECT_ENVS:
+        value = env.get(source)
+        if not value:
+            continue
+        path = Path(value)
+        if source == 'CONVOY_PROJECT_DIR' and not (path.is_absolute() and path.is_dir()):
+            raise SessionProjectError(
+                f'${source}={value} is not the absolute path of an existing folder'
+            )
+        return SessionProject(path, source, value)
+    return None
+
+
 def find_gate_spec(start: Path, env: Mapping[str, str]) -> Path | None:
     """Locate the project gate spec, or ``None``.
 
@@ -117,12 +159,16 @@ def find_gate_spec(start: Path, env: Mapping[str, str]) -> Path | None:
     gate invoked from a subdirectory finds the project's spec the way git finds ``.git``,
     and a subagent working in a worktree of the project (Claude Code puts an isolated
     agent's under ``<project>/.claude/worktrees/<id>``) finds the worktree's own spec, not
-    the main checkout's. Only when the walk finds none,
-    ``$CLAUDE_PROJECT_DIR/.convoy/gate.toml`` — the root Claude Code hands a hook or an
-    MCP server, which may lie outside *start*'s ancestry — and last, when *start* lies in a
-    linked git worktree, its main checkout's spec: a worktree made beside the project, or
-    from a project whose spec is not committed, has none of its own.
+    the main checkout's. Only when the walk finds none, the :func:`session_project`'s
+    (``$CONVOY_PROJECT_DIR``, else ``$CLAUDE_PROJECT_DIR``), which may lie outside *start*'s
+    ancestry — and last, when *start* lies in a linked git worktree, its main checkout's
+    spec: a worktree made beside the project, or from a project whose spec is not
+    committed, has none of its own.
+
+    An invalid session project is refused first, whatever the walk would find: the trust
+    decision that follows reads it too, and must not be where the mistake surfaces.
     """
+    session = session_project(env)
     explicit = env.get(GATE_SPEC_ENV)
     if explicit:
         named = Path(explicit)
@@ -131,9 +177,8 @@ def find_gate_spec(start: Path, env: Mapping[str, str]) -> Path | None:
         return named
     resolved = Path(start).resolve()
     candidates = [directory / GATE_SPEC_RELPATH for directory in (resolved, *resolved.parents)]
-    project_dir = env.get(PROJECT_DIR_ENV)
-    if project_dir:
-        candidates.append(Path(project_dir) / GATE_SPEC_RELPATH)
+    if session is not None:
+        candidates.append(session.path / GATE_SPEC_RELPATH)
     for candidate in candidates:
         if candidate.is_file():
             return candidate
@@ -160,11 +205,14 @@ def resolve_gate_spec(series_file: Path | None, start: Path, env: Mapping[str, s
         return series_file
     found = find_gate_spec(start, env)
     if found is None:
-        project_dir = env.get(PROJECT_DIR_ENV) or 'unset'
+        session = session_project(env)
+        # With none, the name reported is the last one looked for.
+        source = session.source if session is not None else SESSION_PROJECT_ENVS[-1]
+        value = session.value if session is not None else 'unset'
         raise GateSpecNotFoundError(
             f'no series file given and no {GATE_SPEC_RELPATH.as_posix()} found — searched '
-            f'{Path(start).resolve()} and its parents, then ${PROJECT_DIR_ENV} '
-            f'({project_dir}); pass a series file, or create the project spec'
+            f'{Path(start).resolve()} and its parents, then ${source} '
+            f'({value}); pass a series file, or create the project spec'
         )
     return found
 
@@ -373,7 +421,7 @@ def has_own_entry(root: Path, env: Mapping[str, str]) -> bool:
 def trust_anchor(root: Path, env: Mapping[str, str]) -> Path | None:
     """The tree the linked git worktree at *root* takes its trust from; ``None`` when there is none.
 
-    ``$CLAUDE_PROJECT_DIR`` first, when *root* lies inside it or belongs to the same
+    The :func:`session_project` first, when *root* lies inside it or belongs to the same
     repository (it was made from it: an agent's worktree under a session that is itself a
     worktree) and this machine trusts it (listed or vouched for); otherwise git's main
     checkout. A *root* that is not a linked worktree has no anchor: it is its own tree.
@@ -382,9 +430,9 @@ def trust_anchor(root: Path, env: Mapping[str, str]) -> Path | None:
     if layout is None or not layout.linked:
         return None
     resolved = Path(root).resolve()
-    project_dir = env.get(PROJECT_DIR_ENV)
-    if project_dir:
-        project = Path(project_dir).resolve()
+    session = session_project(env)
+    if session is not None:
+        project = session.path.resolve()
         project_layout = git_layout(project)
         related = resolved.is_relative_to(project) or (
             project_layout is not None and same_path(str(project_layout.common), str(layout.common))
@@ -460,7 +508,7 @@ def fallback_gate(
 ) -> tuple[Path, Path, TrustDecision] | None:
     """The spec to judge by instead of an untrusted nearest one, so no gated tree goes ungated.
 
-    Before CONV-B75 the hook tried ``$CLAUDE_PROJECT_DIR``'s spec first and judged that
+    Before CONV-B75 the hook tried the :func:`session_project`'s spec first and judged that
     tree. When the nearest spec is untrusted, the anchor's spec and then that one are
     tried, and the first whose tree the machine trusts (or refuses loudly) is returned
     with its root and decision: the agent is judged in that tree, which the caller says.
@@ -469,9 +517,9 @@ def fallback_gate(
     candidates: list[Path] = []
     if anchor is not None:
         candidates.append(anchor / GATE_SPEC_RELPATH)
-    project_dir = env.get(PROJECT_DIR_ENV)
-    if project_dir:
-        candidates.append(Path(project_dir).resolve() / GATE_SPEC_RELPATH)
+    session = session_project(env)
+    if session is not None:
+        candidates.append(session.path.resolve() / GATE_SPEC_RELPATH)
     nearest = Path(spec_path).resolve()
     for candidate in candidates:
         if not candidate.is_file() or candidate.resolve() == nearest:

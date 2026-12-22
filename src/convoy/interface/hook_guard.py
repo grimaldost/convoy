@@ -11,18 +11,19 @@ the event and decides:
   certainly be silent and write nothing: no gate spec can be found, or one is found in a
   project that is neither vouched for in ``CONVOY_TRUSTED_ROOTS`` nor listed in the trust
   file (or there is no trust file at all), and neither the linked git worktree's main checkout
-  nor ``$CLAUDE_PROJECT_DIR`` nor that project's own main checkout is listed or vouched for (a
-  worktree inherits from them, and the full hook falls back to judging the project when the
-  nearest spec is not vouched for);
+  nor the session project (``$CONVOY_PROJECT_DIR``, else ``$CLAUDE_PROJECT_DIR``) nor that
+  project's own main checkout is listed or vouched for (a worktree inherits from them, and
+  the full hook falls back to judging the project when the nearest spec is not vouched for);
 - **delegate** otherwise: ``uv run --project <plugin root> convoy hook`` with the same stdin
   bytes, its stdout and stderr inherited, a SIGTERM or SIGINT the guard receives passed on
   to it, its exit code returned.
 
 The decision mirrors the full hook's discovery and trust (``gate_service.find_gate_spec``,
 ``gate_service.trust_status``, ``hook.decide``, ``hook.run_hook``) and errs one way only:
-anything it does not fully understand — an explicit ``CONVOY_GATE_SPEC``, stdin that is not
-a UTF-8 JSON object, a trust file it cannot read or whose shape is unexpected, any exception
-of its own — is delegated, so the full hook gives its answer. A listed root, or a
+anything it does not fully understand — an explicit ``CONVOY_GATE_SPEC``, a
+``CONVOY_PROJECT_DIR`` the full hook refuses, stdin that is not a UTF-8 JSON object,
+a trust file it cannot read or whose shape is unexpected, any exception of its own — is
+delegated, so the full hook gives its answer. A listed root, or a
 root one of those trees vouches for, is delegated whatever its spec hash: a changed or
 differing spec is a loud refusal only the full hook gives.
 ``tests/test_hook_guard.py`` holds the skip side against the full hook's own ``decide``.
@@ -47,7 +48,7 @@ if TYPE_CHECKING:
 # Mirrors of the names ``gate_service`` defines; this module cannot import them.
 _GATE_SPEC = ('.convoy', 'gate.toml')
 _GATE_SPEC_ENV = 'CONVOY_GATE_SPEC'
-_PROJECT_DIR_ENV = 'CLAUDE_PROJECT_DIR'
+_SESSION_PROJECT_ENVS = ('CONVOY_PROJECT_DIR', 'CLAUDE_PROJECT_DIR')
 _HOME_ENV = 'CONVOY_HOME'
 _TRUST_FILE = 'hook-trust.toml'
 _TRUSTED_ROOTS_ENV = 'CONVOY_TRUSTED_ROOTS'
@@ -66,21 +67,37 @@ _FORWARDED_SIGNALS = (15, 2)
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 
 
+def _session_project(env: Mapping[str, str]) -> str | None:
+    """Mirror of ``gate_service.session_project``: the project's path as given, ``None`` for none.
+
+    ``ValueError`` for a ``CONVOY_PROJECT_DIR`` that is not the absolute path of an existing
+    folder, which the full hook refuses loudly.
+    """
+    for source in _SESSION_PROJECT_ENVS:
+        value = env.get(source)
+        if not value:
+            continue
+        path = Path(value)
+        if source == 'CONVOY_PROJECT_DIR' and not (path.is_absolute() and path.is_dir()):
+            raise ValueError(f'{source} names no folder')
+        return value
+    return None
+
+
 def _spec_candidates(
-    payload: Mapping[str, object], env: Mapping[str, str], cwd: Path
+    payload: Mapping[str, object], project_dir: str | None, cwd: Path
 ) -> Iterator[Path]:
     """Where the full hook looks for a gate spec, in its order.
 
-    The payload's ``cwd`` (``.`` when absent or empty) and each of its parents, then
-    ``$CLAUDE_PROJECT_DIR``, then the main checkout of the linked git worktree the ``cwd``
+    The payload's ``cwd`` (``.`` when absent or empty) and each of its parents, then the
+    session project *project_dir*, then the main checkout of the linked git worktree the ``cwd``
     lies in. Relative paths resolve against *cwd*, the process directory.
     """
     raw_cwd = payload.get('cwd')
     start = (cwd / (raw_cwd if isinstance(raw_cwd, str) and raw_cwd else '.')).resolve()
     for directory in (start, *start.parents):
         yield directory.joinpath(*_GATE_SPEC)
-    project_dir = env.get(_PROJECT_DIR_ENV)
-    if project_dir:
+    if project_dir is not None:
         yield cwd.joinpath(project_dir, *_GATE_SPEC)
     tree = next((d for d in (start, *start.parents) if (d / '.git').exists()), None)
     main = _main_checkout_of(tree) if tree is not None else None
@@ -148,20 +165,24 @@ def should_delegate(raw: bytes, env: Mapping[str, str], cwd: Path) -> bool:
     if env.get(_GATE_SPEC_ENV):
         return True
     try:
+        project_dir = _session_project(env)
+    except ValueError:
+        return True
+    try:
         payload = json.loads(raw.decode('utf-8'))
     except UnicodeDecodeError, ValueError:
         return True
     if not isinstance(payload, dict):
         return True
-    spec = next((path for path in _spec_candidates(payload, env, cwd) if path.is_file()), None)
+    candidates = _spec_candidates(payload, project_dir, cwd)
+    spec = next((path for path in candidates if path.is_file()), None)
     if spec is None:
         return False
     root = spec.parent.parent.resolve()
     # The trees whose trust can arm this firing: the spec's own root, and the two a worktree
     # inherits from or the full hook falls back to. Delegating for more than the full hook
     # acts on costs a start-up; skipping for one it acts on would lose a gate.
-    project_dir = env.get(_PROJECT_DIR_ENV)
-    project = (cwd / project_dir).resolve() if project_dir else None
+    project = (cwd / project_dir).resolve() if project_dir is not None else None
     # The session project inherits from its own main checkout when it is a linked worktree
     # nobody listed, and the full hook may fall back to it.
     trees = {

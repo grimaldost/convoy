@@ -328,7 +328,9 @@ else in it. `series_file` is optional: omitted, the project spec is used and mus
 trusted on this machine (`convoy gate --trust`), the same standard the hook holds —
 `$CONVOY_GATE_SPEC` when the launching process set it (a missing file is refused, never
 walked past), then `.convoy/gate.toml` in the workspace and its parents, nearest first,
-then `$CLAUDE_PROJECT_DIR/.convoy/gate.toml`, then a linked worktree's main checkout's —
+then the session project's (`$CONVOY_PROJECT_DIR`, which any host can set, else
+`$CLAUDE_PROJECT_DIR`; a `$CONVOY_PROJECT_DIR` that is relative or names no folder is refused
+too), then a linked worktree's main checkout's —
 and a project spec loads with `CONVOY_ORACLES` defaulted to
 `~/.convoy/oracles/<project dir name>`; none found is a usage result naming where it looked.
 
@@ -397,7 +399,8 @@ read as silence.
 
 Three switches, all before anything executes. The project spec is the per-project
 switch — `$CONVOY_GATE_SPEC`, then `.convoy/gate.toml` from the event's `cwd` upward,
-nearest first, then `$CLAUDE_PROJECT_DIR/.convoy/gate.toml`, then a linked worktree's main
+nearest first, then the session project's (`$CONVOY_PROJECT_DIR`, else
+`$CLAUDE_PROJECT_DIR`), then a linked worktree's main
 checkout's — and with none found the hook exits 0
 silently, so installing the plugin arms nothing until a project opts in. The plugin's
 handler runs a standard-library guard (`src/convoy/interface/hook_guard.py`) before

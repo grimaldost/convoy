@@ -67,9 +67,9 @@ A full series.toml works unchanged — the same file that drives `run` gates
 standalone, so a repo that has a series keeps one set of checks, not two. A repo
 that has no series keeps its gate at `.convoy/gate.toml` — the minimal shape — and
 `convoy gate` / `convoy_gate` find it there with no argument, from the workspace or
-any directory under it (the nearest spec wins; `$CLAUDE_PROJECT_DIR` is the fallback
-when Claude Code sets it and the walk finds none, then a linked worktree's main
-checkout's).
+any directory under it (the nearest spec wins; when the walk finds none, the session
+project's is the fallback — `$CONVOY_PROJECT_DIR`, which any host can set, else the
+`$CLAUDE_PROJECT_DIR` Claude Code sets — then a linked worktree's main checkout's).
 
 What the gate framework adds over running the same commands by hand:
 

@@ -370,8 +370,9 @@ def gate(
                 'The file holding the [[checks]] to run: a full series.toml, or a minimal '
                 '[series] id + [[checks]] file. Omitted, the project gate spec is used: '
                 '.convoy/gate.toml in the workspace and its parents, nearest first, then '
-                "$CLAUDE_PROJECT_DIR/.convoy/gate.toml, then the main checkout's when "
-                'the workspace is a linked git worktree; none found is a usage failure.'
+                "the session project's ($CONVOY_PROJECT_DIR, else $CLAUDE_PROJECT_DIR), then "
+                "the main checkout's when the workspace is a linked git worktree; none found is a "
+                'usage failure.'
             ),
             show_default=False,
         ),
@@ -998,8 +999,8 @@ def hook() -> None:
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
     shown to the orchestrator, its cue to dispatch a fix subagent. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
-    upward, nearest first, then ``$CLAUDE_PROJECT_DIR/.convoy/gate.toml``, then a linked
-    worktree's main checkout's — and this
+    upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
+    ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this
     machine trusts the project (``convoy gate --init`` / ``--trust``); a linked git
     worktree runs on its session project's or main checkout's entry while its spec
     matches the trusted one. Green: exit 0 and no output, except one stderr line naming

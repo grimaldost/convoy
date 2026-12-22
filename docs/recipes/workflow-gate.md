@@ -33,10 +33,10 @@ named in that section pin it.
 - `uv`, which the plugin's hook runs through, and the `convoy` command for the setup commands
   below (`uv tool install git+https://github.com/grimaldost/convoy`).
 - A git repository that is the session's project root, where the session was started. The hook
-  uses the nearest `.convoy/gate.toml` above the agent's `cwd`, then
-  `$CLAUDE_PROJECT_DIR/.convoy/gate.toml`, then, for an agent in a linked git worktree, the main
-  checkout's (`gate_service.find_gate_spec`). An agent in the project checkout therefore runs
-  the project's spec, and an agent in a worktree is judged in its worktree (see
+  uses the nearest `.convoy/gate.toml` above the agent's `cwd`, then the session project's
+  (`$CONVOY_PROJECT_DIR` when it is set, else the `$CLAUDE_PROJECT_DIR` Claude Code sets), then,
+  for an agent in a linked git worktree, the main checkout's (`gate_service.find_gate_spec`). An
+  agent in the project checkout therefore runs the project's spec, and an agent in a worktree is judged in its worktree (see
   [Worktree-isolated agents](#worktree-isolated-agents)).
 
 ## Step 1: write the gate

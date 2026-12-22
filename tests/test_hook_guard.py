@@ -15,7 +15,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -90,11 +90,11 @@ def _guard(raw: bytes, env: Mapping[str, str], cwd: Path, delegate: Callable[[by
 
 
 def test_no_spec_anywhere_exits_silently_and_starts_nothing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], session_project_env: str
 ) -> None:
     work = tmp_path / 'bare' / 'sub'
     work.mkdir(parents=True)
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(tmp_path / 'bare')}
+    env = {**_home(tmp_path), session_project_env: str(tmp_path / 'bare')}
     delegate = _Recorder()
     assert _guard(_raw(_stop(work)), env, work, delegate) == 0
     assert delegate.calls == []  # no convoy process was started
@@ -236,38 +236,42 @@ def test_an_unexpected_error_delegates_rather_than_skipping(
 # --- discovery: the full hook's order ---------------------------------------------------------
 
 
-def test_the_project_dir_spec_is_the_fallback_when_the_walk_finds_none(tmp_path: Path) -> None:
+def test_the_project_dir_spec_is_the_fallback_when_the_walk_finds_none(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project = tmp_path / 'project'
     _spec(project)
     elsewhere = tmp_path / 'elsewhere'
     elsewhere.mkdir()
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     trust_project(project, env)
     delegate = _Recorder()
     _guard(_raw(_stop(elsewhere)), env, elsewhere, delegate)
     assert len(delegate.calls) == 1
 
 
-def test_the_walk_wins_over_the_project_dir(tmp_path: Path) -> None:
+def test_the_walk_wins_over_the_project_dir(tmp_path: Path, session_project_env: str) -> None:
     """A spec on the walk from the payload cwd is found first: trusted here, it delegates."""
     project = tmp_path / 'project'
     _spec(project)
     nearer = tmp_path / 'nearer'
     _spec(nearer)
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     trust_project(nearer, env)
     delegate = _Recorder()
     _guard(_raw(_stop(nearer)), env, nearer, delegate)
     assert len(delegate.calls) == 1
 
 
-def test_an_untrusted_nearer_spec_delegates_when_the_project_is_trusted(tmp_path: Path) -> None:
+def test_an_untrusted_nearer_spec_delegates_when_the_project_is_trusted(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """The full hook falls back to the trusted project's spec; the guard must not skip it."""
     project = tmp_path / 'project'
     _spec(project)
     nearer = tmp_path / 'nearer'
     _spec(nearer)
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     trust_project(project, env)
     delegate = _Recorder()
     _guard(_raw(_stop(nearer)), env, nearer, delegate)
@@ -320,10 +324,12 @@ def _worktree_of(project: Path, run: str = _OK) -> Path:
     return worktree
 
 
-def test_a_worktree_whose_main_checkout_is_listed_delegates(tmp_path: Path) -> None:
+def test_a_worktree_whose_main_checkout_is_listed_delegates(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project = tmp_path / 'project'
     worktree = _worktree_of(project)
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     delegate = _Recorder()
     _guard(_raw(_stop(worktree)), env, worktree, delegate)
     assert delegate.calls == []
@@ -334,11 +340,11 @@ def test_a_worktree_whose_main_checkout_is_listed_delegates(tmp_path: Path) -> N
 
 @pytest.mark.parametrize('trust', ['none', 'listed', 'vouched', 'unpinned', 'changed'])
 def test_a_skipped_worktree_firing_is_one_the_full_hook_is_silent_on(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust: str, session_project_env: str
 ) -> None:
     project = tmp_path / 'project'
     worktree = _worktree_of(project, _SIDE_EFFECT)
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     match trust:
         case 'listed':
             trust_project(project, env)
@@ -367,7 +373,9 @@ def test_a_skipped_worktree_firing_is_one_the_full_hook_is_silent_on(
     assert not (worktree / 'side-effect.txt').exists()
 
 
-def test_a_session_in_a_linked_worktree_delegates_its_agents_firings(tmp_path: Path) -> None:
+def test_a_session_in_a_linked_worktree_delegates_its_agents_firings(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """Probe A: the session project is a worktree of M and trusted; M is not listed."""
     main = tmp_path / 'main'
     _worktree_of(main)
@@ -375,7 +383,7 @@ def test_a_session_in_a_linked_worktree_delegates_its_agents_firings(tmp_path: P
     _git(main, 'worktree', 'add', '-q', '-b', 'session', str(session))
     agent = session / '.claude' / 'worktrees' / 'a'
     _git(session, 'worktree', 'add', '-q', '-b', 'a', str(agent))
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(session)}
+    env = {**_home(tmp_path), session_project_env: str(session)}
     trust_project(session, env)
     delegate = _Recorder()
     _guard(_raw(_stop(agent)), env, agent, delegate)
@@ -394,7 +402,7 @@ def test_a_nul_byte_in_a_git_pointer_does_not_skip_a_trusted_firing(tmp_path: Pa
 
 
 def test_a_session_inheriting_from_its_main_checkout_delegates_a_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_project_env: str
 ) -> None:
     """Probe P8: S is an unlisted worktree of listed M; the agent's own spec is untrusted.
 
@@ -407,7 +415,7 @@ def test_a_session_inheriting_from_its_main_checkout_delegates_a_fallback(
     _git(main, 'worktree', 'add', '-q', '-b', 'session', str(session))
     sub = session / 'sub'
     _spec(sub)  # its own spec, which nobody trusted
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(session)}
+    env = {**_home(tmp_path), session_project_env: str(session)}
     trust_project(main, env)
     monkeypatch.chdir(sub)
     raw = _raw(_stop(sub))
@@ -463,7 +471,8 @@ def test_a_sibling_worktree_finds_its_main_checkouts_spec(
 class _Layout:
     """One arrangement of spec, trust and payload, built under a fresh ``tmp_path``.
 
-    *relative* spells every path the hook reads from its input — ``CLAUDE_PROJECT_DIR``, the
+    *project_env* is the variable a ``project_dir`` layout names the session project with.
+    *relative* spells every path the hook reads from its input — *project_env*, the
     payload's ``cwd``, ``CONVOY_HOME``, ``CONVOY_TRUSTED_ROOTS``, ``CONVOY_GATE_SPEC`` —
     relative to a process cwd that is not the payload's ``cwd``, so a guard resolving them
     against any other base than the full hook does disagrees with it.
@@ -474,6 +483,7 @@ class _Layout:
     trust: str  # see _arrange
     payload: str = 'stop'  # 'stop' | 'dispatch' | 'not-json' | 'not-object'
     relative: bool = False
+    project_env: str = 'CLAUDE_PROJECT_DIR'
 
 
 _SPEC_PLACES = ('none', 'cwd', 'parent', 'project_dir')
@@ -502,6 +512,11 @@ _LAYOUTS += [
     for layout in _LAYOUTS
     if layout.payload in ('stop', 'dispatch')
 ]
+_PROJECT_DIR_LAYOUTS = [layout for layout in _LAYOUTS if layout.spec_at == 'project_dir']
+_LAYOUTS += [
+    replace(layout, name=f'convoy-{layout.name}', project_env='CONVOY_PROJECT_DIR')
+    for layout in _PROJECT_DIR_LAYOUTS
+]
 
 
 def _arrange(tmp_path: Path, layout: _Layout) -> tuple[bytes, dict[str, str], Path]:
@@ -522,7 +537,7 @@ def _arrange(tmp_path: Path, layout: _Layout) -> tuple[bytes, dict[str, str], Pa
     }[layout.spec_at]
     env = _home(tmp_path)
     if layout.spec_at == 'project_dir':
-        env['CLAUDE_PROJECT_DIR'] = str(base / 'claimed')
+        env[layout.project_env] = str(base / 'claimed')
     if spec_root is not None:
         _spec(spec_root, _SIDE_EFFECT)
     root = spec_root or project
@@ -562,7 +577,7 @@ def _arrange(tmp_path: Path, layout: _Layout) -> tuple[bytes, dict[str, str], Pa
         # test's own cwd); respelled now, relative to the base the hook will run in.
         process_cwd = base
         payload_cwd = os.path.relpath(cwd, base)
-        for key in ('CLAUDE_PROJECT_DIR', 'CONVOY_HOME', 'CONVOY_GATE_SPEC'):
+        for key in (layout.project_env, 'CONVOY_HOME', 'CONVOY_GATE_SPEC'):
             if key in env:
                 env[key] = os.path.relpath(env[key], base)
         if 'CONVOY_TRUSTED_ROOTS' in env:
@@ -630,6 +645,54 @@ def test_the_parity_table_exercises_both_answers(tmp_path: Path) -> None:
         _guard(raw, env, cwd, delegate)
         answers.add((layout.relative, bool(delegate.calls)))
     assert answers == {(False, True), (False, False), (True, True), (True, False)}
+
+
+@pytest.mark.parametrize(
+    'layout',
+    [layout for layout in _PROJECT_DIR_LAYOUTS if not layout.relative],
+    ids=lambda layout: layout.name,
+)
+def test_the_guard_answers_alike_under_either_name(tmp_path: Path, layout: _Layout) -> None:
+    raw, env, cwd = _arrange(tmp_path, layout)
+    renamed = {
+        'CONVOY_PROJECT_DIR' if key == 'CLAUDE_PROJECT_DIR' else key: value
+        for key, value in env.items()
+    }
+    assert 'CONVOY_PROJECT_DIR' in renamed
+    assert hook_guard.should_delegate(raw, renamed, cwd) == hook_guard.should_delegate(
+        raw, env, cwd
+    )
+
+
+def test_the_guard_takes_the_neutral_name_first(tmp_path: Path) -> None:
+    """The full hook judges the project ``CONVOY_PROJECT_DIR`` names; trust in the other is moot."""
+    neutral, host, work = tmp_path / 'neutral', tmp_path / 'host', tmp_path / 'work'
+    _spec(neutral)
+    _spec(host)
+    work.mkdir()
+    env = _home(tmp_path)
+    trust_project(neutral, env)
+    both = {**env, 'CONVOY_PROJECT_DIR': str(neutral), 'CLAUDE_PROJECT_DIR': str(host)}
+    swapped = {**env, 'CONVOY_PROJECT_DIR': str(host), 'CLAUDE_PROJECT_DIR': str(neutral)}
+    assert hook_guard.should_delegate(_raw(_stop(work)), both, work) is True
+    assert hook_guard.should_delegate(_raw(_stop(work)), swapped, work) is False
+
+
+@pytest.mark.parametrize('value', ['here', 'absent', 'file'])
+def test_a_neutral_name_that_names_no_folder_delegates(tmp_path: Path, value: str) -> None:
+    """The full hook refuses it loudly (exit 2), so no firing may be skipped over it.
+
+    ``here`` exists and is relative; the other two are absolute and are no folder.
+    """
+    (tmp_path / 'here').mkdir()
+    (tmp_path / 'file').write_text('', encoding='utf-8')
+    named = value if value == 'here' else str(tmp_path / value)
+    raw = _raw(_stop(tmp_path))
+    env = _home(tmp_path)
+    assert hook_guard.should_delegate(raw, env, tmp_path) is False
+    assert hook_guard.should_delegate(raw, {**env, 'CONVOY_PROJECT_DIR': named}, tmp_path) is True
+    lenient = {**env, 'CLAUDE_PROJECT_DIR': named}
+    assert hook_guard.should_delegate(raw, lenient, tmp_path) is False
 
 
 # --- the module itself ------------------------------------------------------------------------
@@ -741,20 +804,24 @@ def _run_guard(raw: bytes, env: Mapping[str, str], cwd: Path) -> subprocess.Comp
     )
 
 
-def test_the_script_exits_silently_on_an_unarmed_payload(tmp_path: Path) -> None:
+def test_the_script_exits_silently_on_an_unarmed_payload(
+    tmp_path: Path, session_project_env: str
+) -> None:
     work = tmp_path / 'bare'
     work.mkdir()
-    env = {**os.environ, 'CLAUDE_PROJECT_DIR': str(work)}
+    env = {**os.environ, session_project_env: str(work)}
     done = _run_guard(_raw(_stop(work)), env, work)
     assert done.returncode == 0
     assert done.stdout == b''
     assert done.stderr == b''
 
 
-def test_the_script_delegates_an_armed_trusted_gate_to_convoy_hook(tmp_path: Path) -> None:
+def test_the_script_delegates_an_armed_trusted_gate_to_convoy_hook(
+    tmp_path: Path, session_project_env: str
+) -> None:
     root = tmp_path / 'proj'
     _spec(root, _OK)
-    env = {**os.environ, 'CLAUDE_PROJECT_DIR': str(root)}
+    env = {**os.environ, session_project_env: str(root)}
     trust_project(root, env)
     transcript = tmp_path / 'agent.jsonl'
     transcript.write_text(

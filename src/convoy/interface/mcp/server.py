@@ -421,8 +421,9 @@ async def convoy_gate(
                 'convoy series.toml, or a minimal file carrying only [series] id and '
                 '[[checks]]. Omitted, the project gate spec is used — '
                 '.convoy/gate.toml in the workspace and its parents, nearest first, then '
-                "$CLAUDE_PROJECT_DIR/.convoy/gate.toml, then the main checkout's when the "
-                'workspace is a linked git worktree; none found is a usage result. A '
+                "the session project's ($CONVOY_PROJECT_DIR, else $CLAUDE_PROJECT_DIR), then "
+                "the main checkout's when the workspace is a linked git worktree; none found is a "
+                'usage result. A '
                 'relative path resolves against the server working directory, so prefer '
                 'absolute.'
             )

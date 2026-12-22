@@ -2055,11 +2055,11 @@ def test_gate_discovery_starts_from_the_workspace_not_the_cwd(
 
 
 def test_gate_discovery_honours_claude_project_dir(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_project_env: str
 ) -> None:
     project = tmp_path / 'proj'
     _project_spec(project, _gate_check('ok', _GATE_OK))
-    monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(project))
+    monkeypatch.setenv(session_project_env, str(project))
     workspace = tmp_path / 'tree'
     workspace.mkdir()
     result = runner.invoke(cli.app, ['gate', '--workspace', str(workspace)])

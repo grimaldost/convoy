@@ -152,8 +152,10 @@ operator act between the clone and the execution, and without the pin the implem
 could rewrite the gate it is judged by. An explicit `convoy gate` is unaffected — the
 operator's command is the act. The claim is only as strong as the environment the
 hook runs in: a project's own `.claude/settings.json` can set `CONVOY_HOME`,
-`CONVOY_TRUSTED_ROOTS` or `CLAUDE_PROJECT_DIR`, which is Claude Code's project-trust
-model to enforce, not this guardrail's.
+`CONVOY_TRUSTED_ROOTS`, `CONVOY_PROJECT_DIR` or `CLAUDE_PROJECT_DIR`, which is Claude
+Code's project-trust model to enforce, not this guardrail's. The last two only name
+the session project: `convoy_gate` and the hook still require trust of a spec or an
+anchor found through them, while `convoy gate` runs the spec it discovers, as above.
 
 *Enforced by:* `interface/hook.py` (`trust_status` before any load or run) +
 `tests/test_hook.py` (an untrusted spec with a side-effecting check leaves no trace and

@@ -3,8 +3,9 @@
 No unit test may reach a real agent spawn or a real credential. Four autouse guards hold this.
 Two keep a test off the developer's real state, one per path to it:
 
-- **The convoy home** is pinned to a per-test directory under ``tmp_path``, and the trusted-roots
-  and gate-spec overrides are cleared, so no test reads or writes the real trust list or oracles.
+- **The convoy home** is pinned to a per-test directory under ``tmp_path``, and the trusted-roots,
+  gate-spec and session-project variables are cleared, so no test reads or writes the real trust
+  list or oracles, and a run started inside a session sees no project of that session's.
 - **The Claude config dir** (``CLAUDE_CONFIG_DIR``) is pinned to an empty per-test directory, so
   the seat probe's free credential check never reads the developer's real one.
 
@@ -52,11 +53,20 @@ def _no_real_convoy_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
 
     Three scaffold tests once wrote pytest temp paths into the developer's real
     ``~/.convoy/hook-trust.toml`` — live trust entries at re-creatable paths. The home is
-    pinned suite-wide so no test can reach the real one again.
+    pinned suite-wide so no test can reach the real one again. A host that sets no session
+    project is the suite's default on every machine: a test that wants one sets it.
     """
     monkeypatch.setenv('CONVOY_HOME', str(tmp_path / '.convoy-home'))
     monkeypatch.delenv('CONVOY_TRUSTED_ROOTS', raising=False)
     monkeypatch.delenv('CONVOY_GATE_SPEC', raising=False)
+    monkeypatch.delenv('CONVOY_PROJECT_DIR', raising=False)
+    monkeypatch.delenv('CLAUDE_PROJECT_DIR', raising=False)
+
+
+@pytest.fixture(params=['CLAUDE_PROJECT_DIR', 'CONVOY_PROJECT_DIR'])
+def session_project_env(request: pytest.FixtureRequest) -> str:
+    """The variable a scenario names its session project with: each runs under both names."""
+    return request.param
 
 
 @pytest.fixture(autouse=True)

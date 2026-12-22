@@ -498,20 +498,24 @@ def _project_with_spec(root: Path) -> Path:
     return spec
 
 
-def test_find_gate_spec_prefers_the_walk_over_the_project_dir(tmp_path: Path) -> None:
+def test_find_gate_spec_prefers_the_walk_over_the_project_dir(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """The nearest spec wins: a worktree's own, not the main checkout's (CONV-B75)."""
     _project_with_spec(tmp_path / 'project')
     worktree_spec = _project_with_spec(tmp_path / 'project' / '.claude' / 'worktrees' / 'a')
-    env = {'CLAUDE_PROJECT_DIR': str(tmp_path / 'project')}
+    env = {session_project_env: str(tmp_path / 'project')}
     assert find_gate_spec(tmp_path / 'project' / '.claude' / 'worktrees' / 'a', env) == (
         worktree_spec
     )
 
 
-def test_find_gate_spec_falls_back_to_the_project_dir(tmp_path: Path) -> None:
+def test_find_gate_spec_falls_back_to_the_project_dir(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project_spec = _project_with_spec(tmp_path / 'project')
     (tmp_path / 'elsewhere').mkdir()
-    env = {'CLAUDE_PROJECT_DIR': str(tmp_path / 'project')}
+    env = {session_project_env: str(tmp_path / 'project')}
     assert find_gate_spec(tmp_path / 'elsewhere', env) == project_spec
 
 
@@ -522,10 +526,12 @@ def test_find_gate_spec_walks_up_from_the_start_directory(tmp_path: Path) -> Non
     assert find_gate_spec(nested, {}) == spec
 
 
-def test_find_gate_spec_falls_through_a_project_dir_without_a_spec(tmp_path: Path) -> None:
+def test_find_gate_spec_falls_through_a_project_dir_without_a_spec(
+    tmp_path: Path, session_project_env: str
+) -> None:
     spec = _project_with_spec(tmp_path / 'repo')
     (tmp_path / 'bare').mkdir()
-    env = {'CLAUDE_PROJECT_DIR': str(tmp_path / 'bare')}
+    env = {session_project_env: str(tmp_path / 'bare')}
     assert find_gate_spec(tmp_path / 'repo', env) == spec
 
 
@@ -850,7 +856,9 @@ def test_a_worktree_whose_commondir_is_missing_is_no_worktree(tmp_path: Path) ->
     assert main_checkout_of(worktree) is None
 
 
-def test_a_bare_repositorys_worktree_anchors_on_the_session_project(tmp_path: Path) -> None:
+def test_a_bare_repositorys_worktree_anchors_on_the_session_project(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """Bare repository plus worktrees: no main checkout, so the session project is the anchor."""
     project, _worktree = _repo_with_worktree(tmp_path)
     bare = tmp_path / 'repo.git'
@@ -860,7 +868,7 @@ def test_a_bare_repositorys_worktree_anchors_on_the_session_project(tmp_path: Pa
     agent = session / '.claude' / 'worktrees' / 'a'
     _git(session, 'worktree', 'add', '-q', '-b', 'a', str(agent))
     assert main_checkout_of(agent) is None
-    env = {'CONVOY_HOME': str(tmp_path / 'home'), 'CLAUDE_PROJECT_DIR': str(session)}
+    env = {'CONVOY_HOME': str(tmp_path / 'home'), session_project_env: str(session)}
     spec = agent / '.convoy' / 'gate.toml'
     assert trust_decision(agent, spec, env).status == 'untrusted'
     trust_project(session, env)
@@ -868,20 +876,22 @@ def test_a_bare_repositorys_worktree_anchors_on_the_session_project(tmp_path: Pa
     assert (decision.status, decision.anchor) == ('trusted', session.resolve())
 
 
-def test_a_session_in_a_linked_worktree_anchors_its_agents_worktrees(tmp_path: Path) -> None:
+def test_a_session_in_a_linked_worktree_anchors_its_agents_worktrees(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """The session project is a worktree of M; an agent worktree made from it anchors there."""
     project, _worktree = _repo_with_worktree(tmp_path)
     session = tmp_path / 'session'
     _git(project, 'worktree', 'add', '-q', '-b', 'session', str(session))
     agent = session / '.claude' / 'worktrees' / 'a'
     _git(session, 'worktree', 'add', '-q', '-b', 'a', str(agent))
-    env = {'CONVOY_HOME': str(tmp_path / 'home'), 'CLAUDE_PROJECT_DIR': str(session)}
+    env = {'CONVOY_HOME': str(tmp_path / 'home'), session_project_env: str(session)}
     trust_project(session, env)
     assert trust_anchor(agent, env) == session.resolve()
     decision = trust_decision(agent, agent / '.convoy' / 'gate.toml', env)
     assert (decision.status, decision.anchor) == ('trusted', session.resolve())
     # A session project nobody trusted is no anchor: git's main checkout is the next one.
-    untrusting = {'CONVOY_HOME': str(tmp_path / 'other-home'), 'CLAUDE_PROJECT_DIR': str(session)}
+    untrusting = {'CONVOY_HOME': str(tmp_path / 'other-home'), session_project_env: str(session)}
     assert trust_anchor(agent, untrusting) == project.resolve()
 
 
@@ -1003,12 +1013,12 @@ def test_the_launching_process_can_vouch_for_roots(tmp_path: Path) -> None:
 # --- $CONVOY_GATE_SPEC: an explicit spec, rooted at the workspace ---------------------------
 
 
-def test_convoy_gate_spec_wins_over_discovery(tmp_path: Path) -> None:
+def test_convoy_gate_spec_wins_over_discovery(tmp_path: Path, session_project_env: str) -> None:
     project_spec = _project_with_spec(tmp_path / 'repo')
     named = tmp_path / 'elsewhere' / 'gate.toml'
     named.parent.mkdir()
     named.write_text('', encoding='utf-8')
-    env = {'CONVOY_GATE_SPEC': str(named), 'CLAUDE_PROJECT_DIR': str(tmp_path / 'repo')}
+    env = {'CONVOY_GATE_SPEC': str(named), session_project_env: str(tmp_path / 'repo')}
     assert find_gate_spec(tmp_path / 'repo', env) == named
     assert find_gate_spec(tmp_path / 'repo', {}) == project_spec
 
