@@ -29,9 +29,10 @@ The vocabulary is the hook protocol's, not convoy's: exit 0 means nothing to say
 2 means stderr is feedback. Nothing enters a model's context on a green gate.
 
 Which spec, which tree. The nearest ``.convoy/gate.toml`` above the event's ``cwd`` is
-judged (then ``$CLAUDE_PROJECT_DIR``'s, then a linked worktree's main checkout's), and an
-agent working in a linked git worktree is judged in that worktree. A worktree that
-carries the spec runs on its anchor's trust (``gate_service.trust_anchor``: the session
+judged (then the session project's: ``$CONVOY_PROJECT_DIR``, else ``$CLAUDE_PROJECT_DIR``;
+then a linked worktree's main checkout's), and an agent working in a linked git worktree is
+judged in that worktree. A worktree that carries the
+spec runs on its anchor's trust (``gate_service.trust_anchor``: the session
 project, else git's main checkout) while its spec matches the anchor's trusted one. A
 worktree with no spec of its own, or one whose copy cannot be vouched for (an anchor
 trusted without a pin), is judged by the anchor's trusted spec, run in the worktree
@@ -728,8 +729,9 @@ def decide(payload: Mapping[str, Any], env: Mapping[str, str], hold: Hold = _unh
     try:
         spec_path = find_gate_spec(cwd, env)
     except SpecError as exc:
-        # $CONVOY_GATE_SPEC names a file that is not there: the launcher asked for a
-        # gate it cannot get, which must not read as a green one.
+        # $CONVOY_GATE_SPEC names a file that is not there, or $CONVOY_PROJECT_DIR no
+        # folder: the launcher asked for a gate it cannot get, which must not read as a
+        # green one.
         return _finish(
             HookResult(
                 HOOK_EXIT_FEEDBACK,

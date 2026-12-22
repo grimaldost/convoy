@@ -264,12 +264,14 @@ def test_the_task_alias_is_gated_too(tmp_path: Path) -> None:
     assert result.exit_code == HOOK_EXIT_FEEDBACK
 
 
-def test_claude_project_dir_wins_over_the_payload_cwd(tmp_path: Path) -> None:
+def test_claude_project_dir_wins_over_the_payload_cwd(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project = tmp_path / 'project'
     _project(project, _check('bad', _RED))
     elsewhere = tmp_path / 'elsewhere'
     elsewhere.mkdir()
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     result = decide(_payload(elsewhere), env)
     assert result.exit_code == HOOK_EXIT_FEEDBACK
 
@@ -1192,14 +1194,16 @@ def _project_with_worktree(tmp_path: Path, *checks: str) -> tuple[Path, Path]:
     return project, worktree
 
 
-def test_a_worktree_agent_is_judged_in_its_own_worktree(tmp_path: Path) -> None:
+def test_a_worktree_agent_is_judged_in_its_own_worktree(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """The probe's case: payload cwd is the worktree, ``$CLAUDE_PROJECT_DIR`` the project.
 
     The only red is in the worktree, so a gate run in the main checkout passes it.
     """
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(worktree, transcript), env)
     assert result.record is not None
@@ -1212,10 +1216,12 @@ def test_a_worktree_agent_is_judged_in_its_own_worktree(tmp_path: Path) -> None:
     assert str(worktree.resolve() / '.convoy' / 'gate.toml') in result.stderr
 
 
-def test_the_main_checkout_agent_is_still_judged_in_the_main_checkout(tmp_path: Path) -> None:
+def test_the_main_checkout_agent_is_still_judged_in_the_main_checkout(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(project, transcript), env)
     assert result.exit_code == HOOK_EXIT_SILENT
@@ -1223,10 +1229,12 @@ def test_the_main_checkout_agent_is_still_judged_in_the_main_checkout(tmp_path: 
     assert result.record['workspace'] == str(project.resolve())
 
 
-def test_a_worktree_that_rewrote_its_gate_is_refused_loudly(tmp_path: Path) -> None:
+def test_a_worktree_that_rewrote_its_gate_is_refused_loudly(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """A worktree inherits its main checkout's trust only for the spec hash that was pinned."""
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     spec = worktree / '.convoy' / 'gate.toml'
     spec.write_text(spec.read_text(encoding='utf-8').replace('"clean"', '"lax"'), encoding='utf-8')
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
@@ -1236,9 +1244,11 @@ def test_a_worktree_that_rewrote_its_gate_is_refused_loudly(tmp_path: Path) -> N
     assert result.record is not None and result.record['outcome'] == 'spec_changed'
 
 
-def test_a_worktree_of_an_untrusted_project_is_not_judged(tmp_path: Path) -> None:
+def test_a_worktree_of_an_untrusted_project_is_not_judged(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(worktree, transcript), env)
     assert result.exit_code == HOOK_EXIT_SILENT
@@ -1246,12 +1256,12 @@ def test_a_worktree_of_an_untrusted_project_is_not_judged(tmp_path: Path) -> Non
 
 
 def test_run_hook_logs_a_worktree_verdict_in_its_anchors_log(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], session_project_env: str
 ) -> None:
     """The worktree is deleted when its agent is done; the anchor's log outlives it."""
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     raw = json.dumps(_stop_payload(worktree, transcript)).encode()
     assert run_hook(raw, env) == HOOK_EXIT_FEEDBACK
@@ -1281,10 +1291,12 @@ _ORACLE_CHECK = (
 )
 
 
-def test_an_oracle_check_in_a_worktree_runs_the_projects_oracle(tmp_path: Path) -> None:
+def test_an_oracle_check_in_a_worktree_runs_the_projects_oracle(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """MAJOR 1: the default oracles dir keys on the anchor, not on the worktree's name."""
     project, worktree = _project_with_worktree(tmp_path, _ORACLE_CHECK)
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     oracles = Path(env['CONVOY_HOME']) / 'oracles' / 'project'
     oracles.mkdir(parents=True)
     (oracles / 'oracle1.py').write_text('raise SystemExit(0)\n', encoding='utf-8')
@@ -1298,23 +1310,25 @@ def test_an_oracle_check_in_a_worktree_runs_the_projects_oracle(tmp_path: Path) 
 
 @pytest.mark.parametrize('eol', [b'\r\n', b'\r'], ids=['crlf', 'cr'])
 def test_a_worktree_spec_differing_only_in_line_endings_is_judged(
-    tmp_path: Path, eol: bytes
+    tmp_path: Path, eol: bytes, session_project_env: str
 ) -> None:
     """MAJOR 2 (i): git's eol conversion is no difference in the gate."""
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
     spec = worktree / '.convoy' / 'gate.toml'
     spec.write_bytes(spec.read_bytes().replace(b'\r\n', b'\n').replace(b'\n', eol))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(worktree, transcript), env)
     assert result.record is not None and result.record['outcome'] == 'blocked'
 
 
-def test_a_differing_worktree_spec_is_refused_once_then_let_through(tmp_path: Path) -> None:
+def test_a_differing_worktree_spec_is_refused_once_then_let_through(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """MAJOR 2 (ii, iii): loud once, addressed to the operator; the retry stops, recorded."""
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     spec = worktree / '.convoy' / 'gate.toml'
     spec.write_text(spec.read_text(encoding='utf-8').replace('"clean"', '"lax"'), encoding='utf-8')
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
@@ -1342,9 +1356,11 @@ def test_a_differing_worktree_spec_is_refused_once_then_let_through(tmp_path: Pa
     assert 'REFUSED' in messenger.stderr and 'differs from the spec trusted for' in messenger.stderr
 
 
-def test_the_refusal_message_never_tells_the_subagent_to_trust(tmp_path: Path) -> None:
+def test_the_refusal_message_never_tells_the_subagent_to_trust(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     spec = worktree / '.convoy' / 'gate.toml'
     spec.write_text(spec.read_text(encoding='utf-8') + '\n# edited\n', encoding='utf-8')
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
@@ -1355,7 +1371,9 @@ def test_the_refusal_message_never_tells_the_subagent_to_trust(tmp_path: Path) -
     assert 'changed since this machine trusted it' not in result.stderr
 
 
-def test_a_session_in_a_linked_worktree_still_gates_its_agents_worktrees(tmp_path: Path) -> None:
+def test_a_session_in_a_linked_worktree_still_gates_its_agents_worktrees(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """MAJOR 3, probe A: the session project S is a worktree of M; the agent's is made from S."""
     main, _worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
     session = tmp_path / 'session'
@@ -1363,7 +1381,7 @@ def test_a_session_in_a_linked_worktree_still_gates_its_agents_worktrees(tmp_pat
     agent = session / '.claude' / 'worktrees' / 'agent-2'
     _git(session, 'worktree', 'add', '-q', '-b', 'agent-2', str(agent))
     (agent / 'broken.txt').write_text('red\n', encoding='utf-8')
-    env = {**_env_trusting(tmp_path, session), 'CLAUDE_PROJECT_DIR': str(session)}
+    env = {**_env_trusting(tmp_path, session), session_project_env: str(session)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(agent, transcript), env)
     assert result.record is not None
@@ -1391,10 +1409,14 @@ def _env_vouching(tmp_path: Path, project: Path, trust: str) -> dict[str, str]:
     return env
 
 
-@pytest.mark.parametrize('project_dir', [True, False], ids=['project-dir', 'no-project-dir'])
+@pytest.mark.parametrize(
+    'project_dir',
+    ['CLAUDE_PROJECT_DIR', 'CONVOY_PROJECT_DIR', None],
+    ids=['claude-project-dir', 'convoy-project-dir', 'no-project-dir'],
+)
 @pytest.mark.parametrize('trust', ['vouched', 'unpinned'])
 def test_a_project_that_cannot_vouch_for_a_worktree_spec_judges_the_worktree(
-    tmp_path: Path, trust: str, project_dir: bool
+    tmp_path: Path, trust: str, project_dir: str | None
 ) -> None:
     """Third review, MAJOR (S8, S8b): the project's own spec runs in the agent's worktree.
 
@@ -1405,8 +1427,8 @@ def test_a_project_that_cannot_vouch_for_a_worktree_spec_judges_the_worktree(
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
     env = _env_vouching(tmp_path, project, trust)
-    if project_dir:
-        env['CLAUDE_PROJECT_DIR'] = str(project)
+    if project_dir is not None:
+        env[project_dir] = str(project)
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(worktree, transcript), env)
     assert result.record is not None
@@ -1441,10 +1463,14 @@ def _project_with_untracked_spec(
     return project, worktree
 
 
-@pytest.mark.parametrize('project_dir', [True, False], ids=['project-dir', 'no-project-dir'])
+@pytest.mark.parametrize(
+    'project_dir',
+    ['CLAUDE_PROJECT_DIR', 'CONVOY_PROJECT_DIR', None],
+    ids=['claude-project-dir', 'convoy-project-dir', 'no-project-dir'],
+)
 @pytest.mark.parametrize('sibling', [False, True], ids=['nested', 'sibling'])
 def test_an_untracked_project_spec_judges_the_agents_worktree(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], sibling: bool, project_dir: bool
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], sibling: bool, project_dir: str | None
 ) -> None:
     """Third review, MAJOR (S3, S3b, S6) and MINOR (S6b).
 
@@ -1457,8 +1483,8 @@ def test_an_untracked_project_spec_judges_the_agents_worktree(
     )
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
     env = _env_trusting(tmp_path, project)
-    if project_dir:
-        env['CLAUDE_PROJECT_DIR'] = str(project)
+    if project_dir is not None:
+        env[project_dir] = str(project)
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     raw = json.dumps(_stop_payload(worktree, transcript)).encode()
     assert run_hook(raw, env) == HOOK_EXIT_FEEDBACK
@@ -1475,11 +1501,11 @@ def test_an_untracked_project_spec_judges_the_agents_worktree(
 
 
 def test_a_worktree_judged_by_the_projects_spec_does_not_wait_for_the_projects_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_project_env: str
 ) -> None:
     """Two trees, two judge locks: a gate running in the project does not hold the worktree's."""
     project, worktree = _project_with_untracked_spec(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     monkeypatch.setattr(hook_module, 'JUDGE_WAIT_SECONDS', 0.05)
     monkeypatch.setattr(hook_module, 'JUDGE_POLL_SECONDS', 0.01)
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
@@ -1492,7 +1518,9 @@ def test_a_worktree_judged_by_the_projects_spec_does_not_wait_for_the_projects_g
     assert line['workspace'] == str(worktree.resolve())
 
 
-def test_a_nested_repository_is_judged_in_the_project_and_says_so(tmp_path: Path) -> None:
+def test_a_nested_repository_is_judged_in_the_project_and_says_so(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """A separate repository under the project is no worktree of it: the project is judged.
 
     A green there says which tree it judged, on stderr and in `tree_mismatch`.
@@ -1504,7 +1532,7 @@ def test_a_nested_repository_is_judged_in_the_project_and_says_so(tmp_path: Path
     nested.mkdir(parents=True)
     _git(nested, 'init', '-q', '-b', 'main')
     (nested / 'broken.txt').write_text('red\n', encoding='utf-8')
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(nested, transcript), env)
     assert result.exit_code == HOOK_EXIT_SILENT
@@ -1522,7 +1550,7 @@ _TOUCH = f"{_PY_QUOTED} -c \"open('side-effect.txt', 'w').close()\""
 
 @pytest.mark.parametrize('trust', ['vouched', 'unpinned'])
 def test_a_worktree_spec_nothing_trusted_can_vouch_for_leaves_a_trace(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], trust: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], trust: str, session_project_env: str
 ) -> None:
     """Third review, MINOR (S4): the project is trusted, has no spec, the worktree has one.
 
@@ -1538,7 +1566,7 @@ def test_a_worktree_spec_nothing_trusted_can_vouch_for_leaves_a_trace(
     worktree = project / '.claude' / 'worktrees' / 'agent-4'
     _git(project, 'worktree', 'add', '-q', '-b', 'agent-4', str(worktree))
     _project(worktree, _check('touch', _TOUCH))
-    env = {**_env_vouching(tmp_path, project, trust), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_vouching(tmp_path, project, trust), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     raw = json.dumps(_stop_payload(worktree, transcript)).encode()
     assert run_hook(raw, env) == HOOK_EXIT_SILENT
@@ -1552,10 +1580,12 @@ def test_a_worktree_spec_nothing_trusted_can_vouch_for_leaves_a_trace(
     assert not (worktree / '.convoy' / 'hook.log').exists()
 
 
-def test_a_worktree_of_an_untrusted_project_leaves_no_file(tmp_path: Path) -> None:
+def test_a_worktree_of_an_untrusted_project_leaves_no_file(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """The per-machine switch is unchanged: an untrusted project gets nothing written."""
     project, worktree = _project_with_untracked_spec(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     raw = json.dumps(_stop_payload(worktree, transcript)).encode()
     assert run_hook(raw, env) == HOOK_EXIT_SILENT
@@ -1605,20 +1635,24 @@ def test_convoy_gate_in_a_worktree_says_what_the_hook_judges(
     assert f'the hook judges {worktree.resolve()} with {spec}' in result.stderr
 
 
-def test_a_green_in_the_agents_own_tree_says_nothing(tmp_path: Path) -> None:
+def test_a_green_in_the_agents_own_tree_says_nothing(
+    tmp_path: Path, session_project_env: str
+) -> None:
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(worktree, transcript), env)
     assert result.exit_code == HOOK_EXIT_SILENT and result.stderr == ''
     assert result.record is not None and result.record['tree_mismatch'] is False
 
 
-def test_the_messenger_reuses_a_worktree_judges_verdict(tmp_path: Path) -> None:
+def test_the_messenger_reuses_a_worktree_judges_verdict(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """MINOR 5: the judge logs in the anchor, where the orchestrator's messenger looks."""
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     stop = _stop_payload(worktree, transcript, stop_hook_active=True)
     assert run_hook(json.dumps(stop).encode(), env) == HOOK_EXIT_SILENT  # residual red, recorded
@@ -1657,7 +1691,7 @@ def _session_worktree(tmp_path: Path, *checks: str) -> tuple[Path, Path]:
 
 @pytest.mark.parametrize('main_listed', [False, True], ids=['main-unlisted', 'main-listed'])
 def test_a_trusted_session_worktree_finds_the_oracles_its_scaffold_wrote(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main_listed: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, main_listed: bool, session_project_env: str
 ) -> None:
     """MAJOR 1: S is a linked worktree with its own entry; init, gate and hook agree on S."""
     monkeypatch.delenv('CONVOY_ORACLES', raising=False)
@@ -1682,14 +1716,16 @@ def test_a_trusted_session_worktree_finds_the_oracles_its_scaffold_wrote(
     gated = runner.invoke(cli.app, ['gate', '--workspace', str(session)])
     assert gated.exit_code == 0, gated.stderr + gated.stdout
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
-    hooked = decide(_stop_payload(session, transcript), {**env, 'CLAUDE_PROJECT_DIR': str(session)})
+    hooked = decide(_stop_payload(session, transcript), {**env, session_project_env: str(session)})
     assert hooked.record is not None and hooked.record['outcome'] == 'completed', hooked.record
 
 
-def test_a_changed_anchor_spec_reached_from_a_worktree_is_refused_once(tmp_path: Path) -> None:
+def test_a_changed_anchor_spec_reached_from_a_worktree_is_refused_once(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """MINOR m2: the fallback judges the main checkout, whose spec changed since it was trusted."""
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     spec = project / '.convoy' / 'gate.toml'
     spec.write_text(spec.read_text(encoding='utf-8') + '\n# edited after trust\n', 'utf-8')
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
@@ -1705,11 +1741,11 @@ def test_a_changed_anchor_spec_reached_from_a_worktree_is_refused_once(tmp_path:
 
 
 def test_a_changed_main_checkout_spec_still_refuses_its_own_agents_every_time(
-    tmp_path: Path,
+    tmp_path: Path, session_project_env: str
 ) -> None:
     """The main checkout's own `changed` behaviour is unchanged."""
     project, _worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_env_trusting(tmp_path, project), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_env_trusting(tmp_path, project), session_project_env: str(project)}
     spec = project / '.convoy' / 'gate.toml'
     spec.write_text(spec.read_text(encoding='utf-8') + '\n# edited after trust\n', 'utf-8')
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
@@ -1718,10 +1754,12 @@ def test_a_changed_main_checkout_spec_still_refuses_its_own_agents_every_time(
     assert 'changed since' in retry.stderr
 
 
-def test_an_untrusted_worktree_is_never_told_to_trust_itself(tmp_path: Path) -> None:
+def test_an_untrusted_worktree_is_never_told_to_trust_itself(
+    tmp_path: Path, session_project_env: str
+) -> None:
     """MAJOR 2: the advice names the checkout the worktree is made from."""
     project, worktree = _project_with_worktree(tmp_path, _check('clean', _RED_IF_BROKEN))
-    env = {**_home(tmp_path), 'CLAUDE_PROJECT_DIR': str(project)}
+    env = {**_home(tmp_path), session_project_env: str(project)}
     transcript = _transcript(tmp_path / 't.jsonl', 'Implement it', 'Write')
     result = decide(_stop_payload(worktree, transcript), env)
     assert result.record is not None and result.record['outcome'] == 'untrusted'

@@ -1259,12 +1259,12 @@ _RED_IF_BROKEN = (
 
 @pytest.mark.parametrize('trust', ['vouched', 'unpinned'])
 def test_convoy_gate_in_a_worktree_falls_back_like_the_hook(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trust: str, session_project_env: str
 ) -> None:
     """CONV-B75 review 2, MAJOR 2: an anchor that cannot vouch still gates the worktree."""
     project, worktree = _worktree_project(tmp_path, _RED_IF_BROKEN)
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
-    monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(project))
+    monkeypatch.setenv(session_project_env, str(project))
     if trust == 'vouched':
         monkeypatch.setenv('CONVOY_TRUSTED_ROOTS', str(project))
     else:
@@ -1279,12 +1279,12 @@ def test_convoy_gate_in_a_worktree_falls_back_like_the_hook(
 
 
 def test_convoy_gate_never_tells_a_worktree_to_trust_itself(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_project_env: str
 ) -> None:
     from convoy.interface.gate_service import trust_project
 
     project, worktree = _worktree_project(tmp_path, _RED_IF_BROKEN)
-    monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(project))
+    monkeypatch.setenv(session_project_env, str(project))
     trust_project(project, dict(os.environ))
     spec = worktree / '.convoy' / 'gate.toml'
     spec.write_text(spec.read_text(encoding='utf-8').replace('"clean"', '"lax"'), 'utf-8')
@@ -1296,10 +1296,14 @@ def test_convoy_gate_never_tells_a_worktree_to_trust_itself(
     assert 'run `convoy gate --trust` there' not in result['error']
 
 
-@pytest.mark.parametrize('project_dir', [True, False], ids=['project-dir', 'no-project-dir'])
+@pytest.mark.parametrize(
+    'project_dir',
+    ['CLAUDE_PROJECT_DIR', 'CONVOY_PROJECT_DIR', None],
+    ids=['claude-project-dir', 'convoy-project-dir', 'no-project-dir'],
+)
 @pytest.mark.parametrize('case', ['untracked-nested', 'untracked-beside', 'vouched', 'unpinned'])
 def test_convoy_gate_and_the_hook_judge_the_same_worktree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, project_dir: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, project_dir: str | None
 ) -> None:
     """CONV-B75 review 3, MAJOR: on the same trees the hook and `convoy_gate` agree.
 
@@ -1344,10 +1348,8 @@ def test_convoy_gate_and_the_hook_judge_the_same_worktree(
                 encoding='utf-8',
             )
     (worktree / 'broken.txt').write_text('red\n', encoding='utf-8')
-    if project_dir:
-        monkeypatch.setenv('CLAUDE_PROJECT_DIR', str(project))
-    else:
-        monkeypatch.delenv('CLAUDE_PROJECT_DIR', raising=False)
+    if project_dir is not None:
+        monkeypatch.setenv(project_dir, str(project))
     tool = asyncio.run(srv.convoy_gate(workspace=str(worktree)))
     transcript = tmp_path / 't.jsonl'
     lines = [

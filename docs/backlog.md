@@ -1853,6 +1853,14 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 
 ## Shipped
 
+### Built in the 2026-12-22 round (unreleased; served by the next tag)
+
+One row, from operator observation rather than from a triage pass.
+
+| Row | Promotion | Shipped by |
+|---|---|---|
+| CONV-B81 | The session project is a host-neutral input. Cause: discovery, the not-found message, a worktree's trust anchor and the fallback for an untrusted spec all read `CLAUDE_PROJECT_DIR`, so on a host that is not Claude Code, and in CI, a workspace outside the project found no spec and a worktree or nested spec under a trusted project was refused. Change: `CONVOY_PROJECT_DIR` is read ahead of it, through one resolver (`gate_service.session_project`) and the guard's mirror; a relative value or one that names no folder is a usage refusal; it grants no trust; with it unset nothing changes. `tests/test_session_project.py` fails on any other read of either name, and the existing scenarios run under both. [ADR-0012](adr/0012-the-session-project-is-a-host-neutral-input.md). **(consumer-affecting: a new input to the discovery order and the trust anchor)** | unreleased |
+
 ### Built in the 2026-12-06 round (served by 0.19.0)
 
 Built from the triage rows of the 2026-10-19, 2026-11-17 and 2026-11-28 passes, one branch per

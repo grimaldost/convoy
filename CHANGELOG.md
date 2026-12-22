@@ -13,6 +13,24 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+### Added
+
+- **(consumer-affecting) The session project is a host-neutral input, `CONVOY_PROJECT_DIR`
+  (CONV-B81).** The gate finds the project spec, and the tree a linked worktree takes its trust from,
+  partly through the session project, and only `CLAUDE_PROJECT_DIR` could name it, so a host that is
+  not Claude Code, or a CI job, had none: a workspace outside the project found no spec, and a
+  worktree or a nested spec under a trusted project was refused. `convoy gate`, `convoy_gate`,
+  `convoy hook` and the plugin's guard now read `CONVOY_PROJECT_DIR` first, then
+  `CLAUDE_PROJECT_DIR`, then go without. The value is the absolute path of one existing folder; a
+  relative value, or one that names no folder, is a usage refusal naming the variable
+  (`error_kind: spec` and exit 3, exit 2 from the hook) wherever the project spec is discovered. It
+  grants no trust: the spec or the anchor it leads to must still be trusted on the machine. When no
+  spec is found, the message names the variable that was taken. With `CONVOY_PROJECT_DIR` unset
+  nothing changes: envelopes, exit codes, messages and hook decisions are what they were, and no
+  envelope field, exit code or `error_kind` value is added. The serving design says what a host that
+  runs no Claude Code hooks gets
+  ([ADR-0012](docs/adr/0012-the-session-project-is-a-host-neutral-input.md)).
+
 ## [0.19.1] - 2026-12-22
 
 **Patch**, by the test in `docs/design/02-formats.md`: no entry below carries
