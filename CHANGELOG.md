@@ -13,6 +13,23 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-22
+
+**Patch**, by the test in `docs/design/02-formats.md`: no entry below carries
+**(consumer-affecting)**; the lock moves to the December Dependabot versions, with no change to engine
+behaviour, to any envelope or to the install requirement.
+
+The December Dependabot round in one change. typer 0.29 adds pydantic to typer's own dependencies,
+and pydantic was already in convoy's runtime closure through mcp, so the closure keeps the same
+packages.
+
+### Changed
+
+- **The lock takes typer 0.29.3** (from 0.27.3) **and filelock 4.3.0** (from 4.2.4), the two runtime
+  packages in the round. `pyproject.toml` keeps its floors.
+- **Development tools: ty 0.0.94 to 0.0.112, hypothesis 6.170.13 to 6.170.23, ruff 0.17.3 to 0.17.6
+  and pytest 9.1.1 to 9.2.0.** The gates pass unchanged.
+
 ## [0.19.0] - 2026-12-07
 
 **Minor**, by the test in `docs/design/02-formats.md`: the gate envelope entries below carry
