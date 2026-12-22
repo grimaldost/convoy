@@ -24,9 +24,10 @@ contract_surfaces = [
 ]
 
 [release]
-# Tags up to v0.17.1 predate adoption and several fail the release check (lightweight tag,
-# release commit outside the release metadata); the check judges the tags from the next one.
-since = "v0.17.2"
+# The check judges the tags from this one on. Tags up to v0.17.1 predate adoption and several fail
+# it (lightweight tag, release commit outside the release metadata). v0.17.2 to v0.18.2 pass it, and
+# v0.19.0's release commit also adds a test, which a published tag cannot take back.
+since = "v0.19.1"
 # A release commit also stamps the backlog ledger (the preset lists no such file).
 metadata_paths = ["pyproject.toml", "uv.lock", "docs/backlog.md"]
 
