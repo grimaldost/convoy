@@ -69,7 +69,8 @@ not.
 - A valid `CONVOY_PROJECT_DIR` left over from earlier work wins over the `CLAUDE_PROJECT_DIR` a
   session sets, so the gate uses the leftover project wherever it would have used the session's.
 - A `CONVOY_PROJECT_DIR` that points at a deleted folder makes every firing of the hook a usage
-  refusal (exit 2), so the variable is set per process, never machine-wide.
+  refusal (exit 2), the judge's retry included, so the variable is set per process, never
+  machine-wide.
 - The not-found message names the variable that was taken. The envelopes gain no field.
 - The gate still does not check that the session project is related to the workspace, under either
   name. A stale value that names another trusted project can supply the spec; adding that check would

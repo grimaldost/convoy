@@ -132,8 +132,9 @@ def session_project(env: Mapping[str, str]) -> SessionProject | None:
     Code sets. An empty value is an unset one. A ``$CONVOY_PROJECT_DIR`` that is relative or
     names no folder is refused (:class:`SessionProjectError`), as a missing
     ``$CONVOY_GATE_SPEC`` is; ``$CLAUDE_PROJECT_DIR`` is taken as it stands, and each caller
-    resolves it or not. Naming a project trusts nothing: a spec or an anchor found through it
-    is held to the trust list like any other.
+    resolves it or not. Naming a project trusts nothing: ``convoy_gate`` and the hook use a
+    spec or an anchor found through it only when this machine trusts it, while ``convoy gate``
+    runs the spec it discovers, as the operator's own act.
     """
     for source in SESSION_PROJECT_ENVS:
         value = env.get(source)
