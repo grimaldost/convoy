@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import pytest
+from clocks import HANG_GUARD_SECONDS, start_timeouts_when
 
 from convoy.interface.headless_spawn import _RESULT_SUBTYPES, HeadlessSpawn
 from convoy.interface.spawn import SpawnRequest, SpawnResult
@@ -409,7 +410,7 @@ def test_timeout_returns_infrastructure_without_hanging(tmp_path: Path) -> None:
     assert elapsed < 60.0
 
 
-def test_timeout_recovers_partial_economy(tmp_path: Path) -> None:
+def test_timeout_recovers_partial_economy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Economy that streamed before a timeout is still recovered on the infrastructure result."""
     a1 = json.dumps(
         {
@@ -417,8 +418,24 @@ def test_timeout_recovers_partial_economy(tmp_path: Path) -> None:
             'message': {'model': 'm', 'usage': {'input_tokens': 42, 'output_tokens': 8}},
         }
     )
-    # Emit one assistant message (flushed), then block past the timeout.
-    body = f'sys.stdout.write({a1!r} + "\\n")\nsys.stdout.flush()\nimport time\ntime.sleep(3600)\n'
+    # Emit one assistant message (flushed), say so, then block past the timeout, which starts
+    # counting only once the message is out.
+    emitted = tmp_path / 'emitted'
+    body = (
+        f'sys.stdout.write({a1!r} + "\\n")\n'
+        'sys.stdout.flush()\n'
+        f'open({str(emitted)!r}, "w", encoding="utf-8").close()\n'
+        'import time\n'
+        'time.sleep(3600)\n'
+    )
+
+    def message_is_out() -> None:
+        guard = time.monotonic() + HANG_GUARD_SECONDS
+        while not emitted.exists():
+            assert time.monotonic() < guard, 'the stub never emitted its message'
+            time.sleep(0.02)
+
+    start_timeouts_when(monkeypatch, message_is_out)
     spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
 
     got = spawn.spawn(_request(timeout_seconds=2), cwd=tmp_path)
