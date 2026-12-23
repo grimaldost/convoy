@@ -13,6 +13,16 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-22
+
+**Minor**, by the test in `docs/design/02-formats.md`: the entry below carries
+**(consumer-affecting)**, since it adds an input to the discovery order and to trust anchoring. No
+envelope field, exit code, telemetry value or `series.toml` key changes.
+
+The session project, which the gate reads to find a project spec and to anchor a linked worktree's
+trust, can now be named by any host or CI job through `CONVOY_PROJECT_DIR`. With it unset, the gate
+behaves as it did in 0.19.1.
+
 ### Added
 
 - **(consumer-affecting) The session project is a host-neutral input, `CONVOY_PROJECT_DIR`
