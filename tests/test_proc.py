@@ -2,17 +2,20 @@
 
 The load-bearing test (``test_timeout_reaps_grandchild_no_orphan``) genuinely spawns a
 process tree three levels deep — the runner's shell, a child ``python``, and a grandchild
-``python`` — on this machine. The grandchild appends to a sentinel file forever; after the
-timeout fires we assert the sentinel stops growing, i.e. the tree-kill reached the
-grandchild and it was not orphaned.
+``python`` — on this machine. The grandchild holds a connection to the test; after the
+timeout fires we speak to it, and the connection must be dead rather than answered, i.e. the
+tree-kill reached the grandchild and it was not orphaned.
 """
 
 import os
 import re
+import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
+
+import pytest
+from clocks import HANG_GUARD_SECONDS, start_timeouts_when
 
 from convoy.interface.proc import ProcResult, process_is_alive, run_with_timeout
 
@@ -82,71 +85,60 @@ def test_utf8_child_output_decodes_as_utf8_not_as_the_locale_default() -> None:
     assert result.stdout == '✓'
 
 
-def test_timeout_reaps_grandchild_no_orphan(tmp_path: Path) -> None:
+def test_timeout_reaps_grandchild_no_orphan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A grandchild that outlives its timeout must be reaped by the whole-tree kill.
 
-    The child launches a detached grandchild that appends a byte to ``sentinel`` roughly
-    every 0.1s in an infinite loop, then the child blocks so the whole tree stays alive
-    until killed. We give the runner a short timeout, confirm it reports ``timed_out``, then
-    watch the sentinel: if the grandchild were orphaned it would keep writing, so a size
-    that stops growing is the proof it was reaped.
+    The child launches a grandchild that connects back to the test, then blocks so the whole
+    tree stays alive until killed. The timeout starts counting once the grandchild has
+    connected. After the kill the test sends it a byte: an orphan answers, while the system
+    closes the connection of a dead process, so one of the two always happens.
     """
-    sentinel = tmp_path / 'sentinel.bin'
     grandchild = tmp_path / 'grandchild.py'
     child = tmp_path / 'child.py'
+    connections: list[socket.socket] = []
 
-    # The grandchild: append to the sentinel forever, ~every 0.1s.
-    grandchild.write_text(
-        'import time\n'
-        f'p = {str(sentinel)!r}\n'
-        'while True:\n'
-        "    with open(p, 'ab') as f:\n"
-        "        f.write(b'x')\n"
-        '    time.sleep(0.1)\n',
-        encoding='utf-8',
-    )
-    # The child: spawn the grandchild as a separate process, then block so the tree lives
-    # until the runner kills it. Not waiting on the grandchild is the point — orphaning it
-    # is exactly the failure this test guards against.
-    child.write_text(
-        'import subprocess, sys, time\n'
-        f'subprocess.Popen([sys.executable, {str(grandchild)!r}])\n'
-        'time.sleep(3600)\n',
-        encoding='utf-8',
-    )
+    with socket.create_server(('127.0.0.1', 0)) as server:
+        server.settimeout(HANG_GUARD_SECONDS)
+        grandchild.write_text(
+            'import socket\n'
+            f'with socket.create_connection({server.getsockname()!r}) as test:\n'
+            '    if test.recv(1):\n'
+            "        test.sendall(b'!')\n",
+            encoding='utf-8',
+        )
+        # Not waiting on the grandchild is the point: orphaning it is the failure this test
+        # guards against. It holds none of the child's pipes, so an orphan cannot keep the
+        # runner waiting for their end.
+        child.write_text(
+            'import subprocess, sys, time\n'
+            f'subprocess.Popen([sys.executable, {str(grandchild)!r}], stdin=subprocess.DEVNULL,\n'
+            '    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n'
+            f'time.sleep({HANG_GUARD_SECONDS})\n',
+            encoding='utf-8',
+        )
 
-    start = time.monotonic()
-    result = run_with_timeout(
-        f'"{_PY}" "{child}"',
-        cwd=tmp_path,
-        timeout_seconds=1.0,
-    )
-    elapsed = time.monotonic() - start
+        def grandchild_connects() -> None:
+            connection, _ = server.accept()
+            connection.settimeout(HANG_GUARD_SECONDS)
+            connections.append(connection)
 
+        start_timeouts_when(monkeypatch, grandchild_connects)
+        result = run_with_timeout(f'"{_PY}" "{child}"', cwd=tmp_path, timeout_seconds=0.5)
+
+    # The timeout, not a natural exit, ended it.
     assert result.timed_out is True
     assert result.exit_code == -1
-    # The timeout, not a natural exit, ended it: the child sleeps for an hour.
-    assert elapsed < 60.0
 
-    # The grandchild needs to have started writing before we judge whether it stopped;
-    # poll for the sentinel to appear (generous margin so this is not flaky).
-    deadline = time.monotonic() + 10.0
-    while not sentinel.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert sentinel.exists(), 'grandchild never created the sentinel — test cannot judge reaping'
-
-    # Give any lingering write in flight a moment to land, then take the reference size.
-    time.sleep(0.5)
-    size_after_kill = sentinel.stat().st_size
-
-    # If the grandchild were orphaned it would append ~15 bytes over the next 1.5s. Reaped,
-    # the size holds. Compare against a fresh read to tolerate at most one in-flight write.
-    time.sleep(1.5)
-    final_size = sentinel.stat().st_size
-    assert final_size <= size_after_kill + 1, (
-        f'sentinel grew from {size_after_kill} to {final_size} after the tree-kill — '
-        'the grandchild was orphaned, not reaped'
-    )
+    (connection,) = connections
+    with connection:
+        try:
+            connection.sendall(b'?')
+            answer = connection.recv(1)
+        except ConnectionError:
+            answer = b''
+    assert answer == b'', 'the grandchild answered after the tree-kill: orphaned, not reaped'
 
 
 # --- process liveness: what tells a killed run apart from a slow one -----------------------

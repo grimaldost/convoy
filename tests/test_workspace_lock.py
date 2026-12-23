@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 
 import pytest
+from clocks import LockClock, script_the_lock_clock
 
 from convoy.interface.workspace_lock import (
     JudgeBusyError,
@@ -148,17 +149,19 @@ def test_judge_lock_is_released_after_an_exception_inside_the_block(tmp_path: Pa
     assert not path.exists()
 
 
-def test_a_second_judge_waits_out_the_bound_then_raises_busy(tmp_path: Path) -> None:
+def test_a_second_judge_waits_out_the_bound_then_raises_busy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / 'judge.lock'
+    clock = script_the_lock_clock(monkeypatch)
 
     with judge_lock(path, wait_seconds=0, poll_seconds=0.01):
-        started = time.monotonic()
         with (
             pytest.raises(JudgeBusyError, match=str(os.getpid())) as caught,
-            judge_lock(path, wait_seconds=0.2, poll_seconds=0.02),
+            judge_lock(path, wait_seconds=600, poll_seconds=1.0),
         ):
             pass
-        assert time.monotonic() - started >= 0.2
+        assert clock.now == 600
         assert path.exists(), 'the waiter removed a lock it never held'
         # The holder is alive: a reader told to delete its lock would gate beside it.
         assert 'by hand' not in str(caught.value)
@@ -201,11 +204,20 @@ def test_a_judge_lock_left_by_a_dead_process_is_taken_over(tmp_path: Path) -> No
     assert not list(tmp_path.iterdir()), 'the takeover left a file behind'
 
 
+def _keep_fresh(path: Path, clock: LockClock) -> None:
+    """Make *path* one second old on the clock the lock reads, however slow the machine is."""
+    written = path.stat().st_mtime
+    clock.wall = lambda: written + 1.0
+
+
 @pytest.mark.parametrize('contents', ['', 'not-a-pid'])
-def test_a_fresh_judge_lock_naming_no_pid_is_not_taken_over(tmp_path: Path, contents: str) -> None:
+def test_a_fresh_judge_lock_naming_no_pid_is_not_taken_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: str
+) -> None:
     """Empty and new is a holder caught between O_CREAT and its write: busy, not stale."""
     path = tmp_path / 'judge.lock'
     path.write_text(contents, encoding='utf-8')
+    _keep_fresh(path, script_the_lock_clock(monkeypatch))
 
     with pytest.raises(JudgeBusyError), judge_lock(path, wait_seconds=0.05, poll_seconds=0.01):
         pass
@@ -245,11 +257,14 @@ def test_a_break_file_left_by_a_killed_waiter_does_not_jam_the_takeover(tmp_path
     assert not list(tmp_path.iterdir()), 'the takeover left a file behind'
 
 
-def test_a_fresh_break_file_means_another_waiter_is_taking_over(tmp_path: Path) -> None:
+def test_a_fresh_break_file_means_another_waiter_is_taking_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / 'judge.lock'
     breaker = tmp_path / 'judge.lock.break'
     path.write_text(str(_dead_pid()), encoding='utf-8')
     breaker.write_text('', encoding='utf-8')
+    _keep_fresh(breaker, script_the_lock_clock(monkeypatch))
 
     with pytest.raises(JudgeBusyError), judge_lock(path, wait_seconds=0.05, poll_seconds=0.01):
         pass
@@ -257,11 +272,15 @@ def test_a_fresh_break_file_means_another_waiter_is_taking_over(tmp_path: Path) 
     assert breaker.exists(), 'a waiter removed the break file of one still at work'
 
 
-def test_the_busy_message_for_a_dead_holder_names_both_files(tmp_path: Path) -> None:
+def test_the_busy_message_for_a_dead_holder_names_both_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """When the takeover cannot proceed, the remedy covers the file the pid does not explain."""
     path = tmp_path / 'judge.lock'
     path.write_text(str(_dead_pid()), encoding='utf-8')
-    (tmp_path / 'judge.lock.break').write_text('', encoding='utf-8')
+    breaker = tmp_path / 'judge.lock.break'
+    breaker.write_text('', encoding='utf-8')
+    _keep_fresh(breaker, script_the_lock_clock(monkeypatch))
 
     with (
         pytest.raises(JudgeBusyError) as caught,

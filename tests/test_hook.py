@@ -12,8 +12,6 @@ import re
 import subprocess
 import sys
 import threading
-import time
-from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -21,12 +19,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from clocks import HANG_GUARD_SECONDS, LockClock, script_the_lock_clock
 from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
 import convoy.interface.gate_scaffold as gate_scaffold
 import convoy.interface.hook as hook_module
-import convoy.interface.workspace_lock as lock_module
 from convoy import __version__
 from convoy.core.spec import DEFAULT_GATE_TIMEOUT_SECONDS, Check
 from convoy.interface.gate_scaffold import Toolchain, scaffold_gate
@@ -856,45 +854,10 @@ def test_no_recorded_fixture_carries_a_user_profile_path() -> None:
 # the lock reads a clock that moves only when it sleeps. So "never at once", "it waited" and
 # "it did not wait" are read from what happened, never from how long it took.
 
-# Ends a test that hangs; no verdict depends on it.
-_HANG_GUARD_SECONDS = 120.0
 
-
-@dataclass
-class _LockClock:
-    """Stands in for the ``time`` module inside ``workspace_lock``, and nowhere else.
-
-    ``on_first_sleep`` is what happens in the world while the first waiter waits.
-    """
-
-    now: float = 0.0
-    sleeps: list[float] = field(default_factory=list)
-    on_first_sleep: Callable[[], object] | None = None
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def time(self) -> float:
-        return time.time()  # compared with a file's modification time, which is real
-
-    def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        self.now += seconds
-        assert self.now < 86_400, 'the wait never ended'
-        event, self.on_first_sleep = self.on_first_sleep, None
-        if event is not None:
-            event()
-
-    @property
-    def judge_polls(self) -> int:
-        """How often a firing waited for the judge lock; the module's other sleeps differ."""
-        return self.sleeps.count(hook_module.JUDGE_POLL_SECONDS)
-
-
-def _script_the_lock_clock(monkeypatch: pytest.MonkeyPatch) -> _LockClock:
-    clock = _LockClock()
-    monkeypatch.setattr(lock_module, 'time', clock)
-    return clock
+def _judge_polls(clock: LockClock) -> int:
+    """How often a firing waited for the judge lock; the lock module's other sleeps differ."""
+    return clock.sleeps.count(hook_module.JUDGE_POLL_SECONDS)
 
 
 @dataclass
@@ -910,7 +873,7 @@ class _GateProbe:
 
     def let_the_holder_finish(self) -> None:
         self.let_go.set()
-        assert self.finished.wait(_HANG_GUARD_SECONDS), 'the holder never finished'
+        assert self.finished.wait(HANG_GUARD_SECONDS), 'the holder never finished'
 
 
 def _probe_the_gate(monkeypatch: pytest.MonkeyPatch) -> _GateProbe:
@@ -925,7 +888,7 @@ def _probe_the_gate(monkeypatch: pytest.MonkeyPatch) -> _GateProbe:
                 probe.let_go.set()
         probe.entered.set()
         try:
-            assert probe.let_go.wait(_HANG_GUARD_SECONDS), 'nothing let the holder go'
+            assert probe.let_go.wait(HANG_GUARD_SECONDS), 'nothing let the holder go'
             return real_run_gate(spec, workspace, phases)
         finally:
             with probe.guard:
@@ -961,7 +924,7 @@ def test_two_judges_in_one_tree_take_turns_and_the_log_stays_whole(
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
     env = _env_trusting(tmp_path, root)
-    clock = _script_the_lock_clock(monkeypatch)
+    clock = script_the_lock_clock(monkeypatch)
     probe = _probe_the_gate(monkeypatch)
     # Whichever firing finds the lock taken lets the other one finish while it waits.
     clock.on_first_sleep = probe.let_the_holder_finish
@@ -971,7 +934,7 @@ def test_two_judges_in_one_tree_take_turns_and_the_log_stays_whole(
         for agent in ('agent-a', 'agent-b')
     ]
     for thread in threads:
-        thread.join(timeout=_HANG_GUARD_SECONDS)
+        thread.join(timeout=HANG_GUARD_SECONDS)
         assert not thread.is_alive()
     assert codes == {'agent-a': HOOK_EXIT_SILENT, 'agent-b': HOOK_EXIT_SILENT}
     assert probe.peak == 1, 'two firings ran the gate in one tree at the same time'
@@ -986,21 +949,21 @@ def test_a_judge_that_waits_out_the_bound_exits_2_and_nothing_interleaves(
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
     env = _env_trusting(tmp_path, root)
-    clock = _script_the_lock_clock(monkeypatch)
+    clock = script_the_lock_clock(monkeypatch)
     probe = _probe_the_gate(monkeypatch)
     codes: dict[str, int] = {}
     holder = _fire_in_thread(_writer_stop(tmp_path, root, 'agent-a'), env, codes, 'agent-a', probe)
-    assert probe.entered.wait(_HANG_GUARD_SECONDS)
+    assert probe.entered.wait(HANG_GUARD_SECONDS)
     try:
         loser = run_hook(_writer_stop(tmp_path, root, 'agent-b'), env)
     finally:
         probe.let_go.set()  # the holder stays in the gate until the loser has given up
-    holder.join(timeout=_HANG_GUARD_SECONDS)
+    holder.join(timeout=HANG_GUARD_SECONDS)
     assert not holder.is_alive()
     assert codes == {'agent-a': HOOK_EXIT_SILENT}
     assert loser == HOOK_EXIT_FEEDBACK
     assert probe.peak == 1, 'the loser ran the gate while the holder was still in it'
-    assert clock.judge_polls * hook_module.JUDGE_POLL_SECONDS == hook_module.JUDGE_WAIT_SECONDS
+    assert _judge_polls(clock) * hook_module.JUDGE_POLL_SECONDS == hook_module.JUDGE_WAIT_SECONDS
     err = capsys.readouterr().err
     assert err.count('\n') == 1 and 'judge.lock' in err
     # The subagent cannot tell whether the holder runs, so it is told only to stop again.
@@ -1020,7 +983,7 @@ def test_an_append_waits_for_the_append_lock(
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
     log = root / '.convoy' / 'hook.log'
-    clock = _script_the_lock_clock(monkeypatch)
+    clock = script_the_lock_clock(monkeypatch)
     written_while_held: list[bool] = []
     with ExitStack() as held:
         held.enter_context(
@@ -1068,12 +1031,12 @@ def test_a_firing_that_runs_no_gate_does_not_wait_for_the_judge_lock(
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
     env = _env_trusting(tmp_path, root)
-    clock = _script_the_lock_clock(monkeypatch)
+    clock = script_the_lock_clock(monkeypatch)
     reader = _transcript(tmp_path / 'reader.jsonl', 'look around', 'Read', 'Grep')
     lock = root / '.convoy' / hook_module.JUDGE_LOCK_NAME
     with judge_lock(lock, wait_seconds=0, poll_seconds=0.01):
         code = run_hook(json.dumps(_stop_payload(root, reader)).encode(), env)
-    assert clock.judge_polls == 0, 'a read-only stop waited for the judge lock'
+    assert _judge_polls(clock) == 0, 'a read-only stop waited for the judge lock'
     assert code == HOOK_EXIT_SILENT
     assert _log_lines(root)[0]['outcome'] == 'skipped'
 
@@ -1141,11 +1104,11 @@ def test_a_gate_that_fills_the_hook_timeout_does_not_wait_for_the_lock(
         encoding='utf-8',
     )
     env = _env_trusting(tmp_path, root)
-    clock = _script_the_lock_clock(monkeypatch)
+    clock = script_the_lock_clock(monkeypatch)
     lock = root / '.convoy' / hook_module.JUDGE_LOCK_NAME
     with judge_lock(lock, wait_seconds=0, poll_seconds=0.01):
         code = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
-    assert clock.judge_polls == 0, 'the firing waited though its gate fills the timeout'
+    assert _judge_polls(clock) == 0, 'the firing waited though its gate fills the timeout'
     assert code == HOOK_EXIT_FEEDBACK
     assert 'judge.lock' in capsys.readouterr().err
     assert _log_lines(root)[0]['outcome'] == 'busy'
@@ -1204,22 +1167,22 @@ def test_two_judges_under_the_six_check_scaffold_take_turns(
     running, let the subagent stop without a gate.
     """
     root, env = _six_check_scaffold(tmp_path, monkeypatch)
-    clock = _script_the_lock_clock(monkeypatch)
+    clock = script_the_lock_clock(monkeypatch)
     probe = _probe_the_gate(monkeypatch)
     clock.on_first_sleep = probe.let_the_holder_finish
     codes: dict[str, int] = {}
     holder = _fire_in_thread(_writer_stop(tmp_path, root, 'agent-a'), env, codes, 'agent-a', probe)
-    assert probe.entered.wait(_HANG_GUARD_SECONDS)
+    assert probe.entered.wait(HANG_GUARD_SECONDS)
     try:
         loser = run_hook(_writer_stop(tmp_path, root, 'agent-b'), env)
     finally:
         probe.let_go.set()
-    holder.join(timeout=_HANG_GUARD_SECONDS)
+    holder.join(timeout=HANG_GUARD_SECONDS)
     assert not holder.is_alive()
     assert codes == {'agent-a': HOOK_EXIT_SILENT}
     assert loser == HOOK_EXIT_SILENT
     assert probe.peak == 1, 'the loser ran the gate while the holder was still in it'
-    assert clock.judge_polls > 0, 'the loser did not wait for the holder'
+    assert _judge_polls(clock) > 0, 'the loser did not wait for the holder'
     by_agent = {line['agent_id']: line for line in _log_lines(root)}
     assert by_agent['agent-a']['outcome'] == by_agent['agent-b']['outcome'] == 'completed'
     assert by_agent['agent-b']['counts'] == {'selected': 6, 'passed': 6, 'failed': 0}
