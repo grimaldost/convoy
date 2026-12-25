@@ -34,7 +34,7 @@ diverge, code wins — and the divergence is a bug to fix in the same change.
 ```
 uv lock --check                                                       # lockfile current
 uv sync                                                               # install deps
-uv run ruff check src tests && uv run ruff format --check src tests   # lint + format
+uv run ruff format --check src tests && uv run ruff check src tests   # format + lint
 uv run ty check src                                                   # type check
 uv run pytest                                                         # tests
 ```
