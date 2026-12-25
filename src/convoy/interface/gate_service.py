@@ -93,6 +93,8 @@ HOOK_TIMEOUT_SECONDS = 1800
 # Held back from the hook timeout for the hook's own start-up and its log append, which are
 # not part of the gate's worst case. On an armed firing the start-up runs uv twice: once for
 # the plugin's guard (``hook_guard.py``), once more for ``convoy hook`` it delegates to.
+# Not counted here nor in the hook's plan: a check that times out may take up to
+# ``proc.KILL_LIMIT_SECONDS`` plus ``proc.DRAIN_LIMIT_SECONDS`` past its own limit.
 HOOK_MARGIN_SECONDS = 30
 
 # How much of the hook timeout a gate's worst case (checks x ``timeout_seconds``) may take:

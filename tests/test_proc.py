@@ -12,12 +12,27 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import IO
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, start_timeouts_when
+from clocks import (
+    HANG_GUARD_SECONDS,
+    let_the_kill_finish,
+    start_check_timeouts_when,
+    start_timeouts_when,
+)
+from survivors import PRINTED, surviving_process, wait_for_file
 
-from convoy.interface.proc import ProcResult, process_is_alive, run_with_timeout
+import convoy.interface.proc as proc_module
+from convoy.interface.gate_service import HOOK_MARGIN_SECONDS
+from convoy.interface.proc import (
+    ProcResult,
+    kill_process_tree,
+    process_is_alive,
+    run_with_timeout,
+)
 
 # ``sys.executable`` (the venv python) is reused for every spawned process so the tree is
 # built from the same interpreter the test itself runs under.
@@ -54,9 +69,8 @@ def test_undecodable_bytes_decode_to_replacement_not_a_crash() -> None:
     """Child output no text encoding accepts degrades to U+FFFD instead of raising.
 
     Byte 0x90 is undefined in cp1252 (the Windows locale default) and invalid as UTF-8,
-    so an implicit locale-default decode raises ``UnicodeDecodeError`` inside
-    ``communicate`` and kills the whole run mid-series. The decode policy must pin
-    UTF-8 with replacement on both pipes.
+    so an implicit locale-default decode raises ``UnicodeDecodeError`` and kills the whole
+    run mid-series. The decode policy must pin UTF-8 with replacement on both pipes.
     """
     result = run_with_timeout(
         f'"{_PY}" -c "import sys; sys.stdout.buffer.write(b\'\\x90ok\'); '
@@ -125,6 +139,7 @@ def test_timeout_reaps_grandchild_no_orphan(
             connections.append(connection)
 
         start_timeouts_when(monkeypatch, grandchild_connects)
+        let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
         result = run_with_timeout(f'"{_PY}" "{child}"', cwd=tmp_path, timeout_seconds=0.5)
 
     # The timeout, not a natural exit, ended it.
@@ -139,6 +154,178 @@ def test_timeout_reaps_grandchild_no_orphan(
         except ConnectionError:
             answer = b''
     assert answer == b'', 'the grandchild answered after the tree-kill: orphaned, not reaped'
+
+
+# --- a timeout ends, whatever is left behind -----------------------------------------------
+
+
+@pytest.mark.parametrize('command', ['hangs', 'exits'])
+def test_a_timeout_ends_while_a_survivor_holds_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """The wait after the kill has a limit, and the output read before it is kept.
+
+    ``exits`` is a command that ends by itself: the output is still open, so it is waited for
+    until the timeout like the one that hangs. The survivor answering afterwards is the proof
+    that nobody waited for it. It first writes a megabyte to the output it still holds, which
+    would block it if the abandoned readers stopped reading, and which they do not keep.
+    """
+    readers: list[proc_module._OutputReader] = []
+
+    class Reader(proc_module._OutputReader):
+        def __init__(self, stream: IO[bytes]) -> None:
+            super().__init__(stream)
+            readers.append(self)
+
+    monkeypatch.setattr(proc_module, '_OutputReader', Reader)
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    with surviving_process(tmp_path) as survivor:
+        start_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
+        result = run_with_timeout(getattr(survivor, command), cwd=tmp_path, timeout_seconds=0.5)
+        assert survivor.answers(after_writing=True), (
+            'the timeout returned only once the survivor was gone'
+        )
+        assert [len(reader.text()) for reader in readers] == [0, 0]
+
+    assert result == ProcResult(
+        exit_code=-1, stdout=f'{PRINTED}\n', stderr='', timed_out=True, survivor=True
+    )
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no process group to kill')
+def test_the_group_kill_reaches_descendants_of_a_command_that_exited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    with surviving_process(tmp_path, leaves_group=False) as descendant:
+        start_timeouts_when(monkeypatch, descendant.wait_until_orphaned)
+        result = run_with_timeout(descendant.exits, cwd=tmp_path, timeout_seconds=0.5)
+        assert not descendant.answers()
+
+    assert result.timed_out is True
+    assert result.survivor is False
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')
+def test_the_kill_command_has_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        assert argv[0] == 'taskkill'
+        stuck = [_PY, '-c', f'import time; time.sleep({HANG_GUARD_SECONDS})']
+        started.append(real_popen(stuck, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(proc_module, 'KILL_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    try:
+        kill_process_tree(2**30)  # no such process, should the stand-in ever be missed
+        assert started[0].poll() is None, 'the kill returned only once its command had ended'
+    finally:
+        for process in started:
+            process.kill()
+            process.wait()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')
+def test_no_kill_command_starts_for_a_command_that_has_exited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It would find nothing, and a slow one could meet the process id in new hands."""
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: str | list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        started.append(real_popen(argv, **kwargs))
+        return started[-1]
+
+    def command_has_exited() -> None:
+        survivor.wait_until_orphaned()
+        guard = time.monotonic() + HANG_GUARD_SECONDS
+        while process_is_alive(started[0].pid):
+            assert time.monotonic() < guard, 'the command never exited'
+
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    with surviving_process(tmp_path) as survivor:
+        start_check_timeouts_when(monkeypatch, command_has_exited)
+        result = run_with_timeout(survivor.exits, cwd=tmp_path, timeout_seconds=0.5)
+
+    assert result.survivor is True
+    assert not [process.args for process in started if process.args[0] == 'taskkill']
+
+
+def test_a_timeout_ends_within_the_margin_the_hook_keeps() -> None:
+    """The hook's plan does not count these limits, so one late check must fit its margin."""
+    late = proc_module.KILL_LIMIT_SECONDS + proc_module.DRAIN_LIMIT_SECONDS
+    assert late < HOOK_MARGIN_SECONDS
+
+
+def test_a_command_that_closes_its_output_is_still_waited_for(tmp_path: Path) -> None:
+    script = tmp_path / 'quiet.py'
+    script.write_text(
+        'import os, sys, time\n'
+        "print('done talking', flush=True)\n"
+        'os.close(1)\n'
+        'os.close(2)\n'
+        'time.sleep(0.5)\n'
+        'os._exit(3)\n',
+        encoding='utf-8',
+    )
+    result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, HANG_GUARD_SECONDS)
+    assert result == ProcResult(exit_code=3, stdout='done talking\n', stderr='', timed_out=False)
+
+
+def test_a_command_that_closes_its_output_and_hangs_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    closed = tmp_path / 'closed'
+    script = tmp_path / 'quiet.py'
+    script.write_text(
+        'import os, time\n'
+        'os.close(1)\n'
+        'os.close(2)\n'
+        f'open({str(closed)!r}, "w", encoding="utf-8").close()\n'
+        f'time.sleep({HANG_GUARD_SECONDS})\n',
+        encoding='utf-8',
+    )
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(closed))
+    result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, timeout_seconds=0.5)
+    assert result == ProcResult(exit_code=-1, stdout='', stderr='', timed_out=True)
+
+
+def test_characters_and_line_endings_split_between_writes_decode_whole(tmp_path: Path) -> None:
+    """The output is read as it arrives, so a piece can end inside either."""
+    script = tmp_path / 'pieces.py'
+    script.write_text(
+        'import sys, time\n'
+        "for piece in (b'a\\r', b'\\nb\\xe2\\x9c', b'\\x93\\rc\\r\\n\\xe2'):\n"
+        '    sys.stdout.buffer.write(piece)\n'
+        '    sys.stdout.buffer.flush()\n'
+        '    time.sleep(0.2)\n',
+        encoding='utf-8',
+    )
+    result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, HANG_GUARD_SECONDS)
+    assert result.stdout == 'a\nb\u2713\nc\n\ufffd'
+
+
+def test_a_command_that_writes_a_lot_on_both_streams_is_captured_whole(tmp_path: Path) -> None:
+    script = tmp_path / 'loud.py'
+    script.write_text(
+        'import sys\n'
+        'for number in range(40):\n'
+        "    sys.stdout.write(f'{number:09}\\n' * 10_000)\n"
+        "    sys.stderr.write(f'{number:09}\\n' * 10_000)\n",
+        encoding='utf-8',
+    )
+    result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, HANG_GUARD_SECONDS)
+    expected = ''.join(f'{number:09}\n' * 10_000 for number in range(40))
+    assert result.exit_code == 0
+    # Compared outside the assert: a failure would print megabytes.
+    both_whole = result.stdout == expected and result.stderr == expected
+    assert both_whole, (len(result.stdout), len(result.stderr), len(expected))
 
 
 # --- process liveness: what tells a killed run apart from a slow one -----------------------

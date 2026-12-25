@@ -11,6 +11,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, start_timeouts_when
+from survivors import PRINTED, surviving_process, wait_for_file
 
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
@@ -50,12 +52,36 @@ def test_stderr_tail_is_in_the_detail(tmp_path: Path) -> None:
     assert 'boom-marker' in result.detail
 
 
-def test_hang_times_out_and_detail_mentions_timeout(tmp_path: Path) -> None:
+def test_a_hang_times_out_and_the_detail_says_only_that(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
     runner = SubprocessGateRunner(timeout_seconds=1.0)
-    command = f'"{_PY}" -c "import time; time.sleep(30)"'
+    command = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
     (result,) = runner.run(tmp_path, [_check('hang', command)])
     assert result.passed is False
-    assert 'timed out' in result.detail.lower()
+    assert result.detail == 'timed out after 1s'
+
+
+def test_a_timeout_with_a_survivor_says_so_and_the_next_check_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    with surviving_process(tmp_path) as survivor:
+        # One per check, in order: the second is waited for until it has run.
+        ready = iter([survivor.wait_until_orphaned, lambda: wait_for_file(tmp_path / 'next-ran')])
+        start_timeouts_when(monkeypatch, lambda: next(ready)())
+        checks = [_check('stuck', survivor.hangs), _check('next', 'echo yes> next-ran')]
+        stuck, following = SubprocessGateRunner(timeout_seconds=2.0).run(tmp_path, checks)
+        assert survivor.answers()
+
+    assert stuck.passed is False
+    assert stuck.timed_out is True
+    assert stuck.exit_code is None
+    assert stuck.detail.startswith('timed out after 2s')
+    assert 'survived' in stuck.detail
+    assert PRINTED in stuck.output_tail
+    assert following.check.name == 'next'
 
 
 def test_results_are_one_per_check_in_order(tmp_path: Path) -> None:

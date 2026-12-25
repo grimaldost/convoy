@@ -8,6 +8,10 @@ Launching matters for that reach: on POSIX the child gets its own session
 (``start_new_session=True``) so a single ``killpg`` reaps the group; on Windows it gets a
 new process group (``CREATE_NEW_PROCESS_GROUP``) and ``taskkill /T`` walks the tree. The
 kill itself is best-effort — a command that has already exited is not an error.
+
+A process can still outlive the kill: on Windows one whose parent has exited, on POSIX one
+that left the group. While it holds the output pipes open they do not end, so nothing here
+waits for their end without a limit. One that holds neither pipe is not noticed at all.
 """
 
 import contextlib
@@ -15,9 +19,12 @@ import os
 import signal
 import subprocess
 import sys
-from collections.abc import Mapping
+import threading
+import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import IO
 
 # Git-for-Windows can spawn background daemons (fsmonitor, auto-maintenance, auto-gc) that
 # outlive the git command and inherit its handles. Under a stdio MCP server that is fatal: a
@@ -43,6 +50,13 @@ GIT_HERMETIC_FLAGS: tuple[str, ...] = (
 TEXT_ENCODING = 'utf-8'
 TEXT_ERRORS = 'replace'
 
+# How long a timeout waits for the kill command, and then for the output to end and the child
+# to be gone. A command that times out returns within its own limit plus these two.
+KILL_LIMIT_SECONDS = 10.0
+DRAIN_LIMIT_SECONDS = 5.0
+
+_READ_BYTES = 65536
+
 
 def kill_process_tree(pid: int) -> None:
     """Kill process ``pid`` and ALL its descendants.
@@ -50,14 +64,20 @@ def kill_process_tree(pid: int) -> None:
     Windows uses ``taskkill /F /T /PID <pid>`` (``/T`` walks the child tree); POSIX kills
     the process group with ``SIGKILL`` via ``os.killpg``. Best-effort — never raises if the
     process (or group) is already gone.
+
+    Waits at most ``KILL_LIMIT_SECONDS`` for ``taskkill``. One that is slower is left to
+    finish: ending it would leave alive the tree it was about to kill. It writes to no pipe,
+    so nobody waits for its output.
     """
     if sys.platform == 'win32':
-        subprocess.run(
+        killer = subprocess.Popen(
             ['taskkill', '/F', '/T', '/PID', str(pid)],
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            killer.wait(timeout=KILL_LIMIT_SECONDS)
         return
     # Already reaped, or the group is gone — best-effort, so a missing process is fine.
     with contextlib.suppress(ProcessLookupError, PermissionError):
@@ -116,6 +136,73 @@ class ProcResult:
     stdout: str
     stderr: str
     timed_out: bool
+    # After the kill, the output was still open or the child still alive when the drain ended.
+    # False does not show that nothing is left: a process that holds no output is not noticed.
+    survivor: bool = False
+
+
+class _OutputReader:
+    """Reads one output pipe as it fills, on a thread of its own, until it ends.
+
+    The standard library's Windows reader hands over nothing before the pipe closes, which a
+    surviving process can put off for as long as it lives; this one can be asked at any time.
+
+    A read that is blocked cannot be interrupted, and closing the pipe under it would block
+    too on Windows. So an abandoned reader is left alone: it is a daemon thread, which never
+    holds up the exit of convoy, on an unbuffered stream, which has no lock the exit could
+    wait for. It throws away what it still reads, so the process on the other end does not
+    block on a full pipe and nothing grows.
+    """
+
+    def __init__(self, stream: IO[bytes]) -> None:
+        self._stream = stream
+        self._data = bytearray()
+        self._abandoned = False
+        self._lock = threading.Lock()
+        self._thread = threading.Thread(target=self._read, daemon=True)
+        self._thread.start()
+
+    def _read(self) -> None:
+        with self._stream as stream:
+            while piece := stream.read(_READ_BYTES):
+                with self._lock:
+                    if not self._abandoned:
+                        self._data += piece
+
+    def ended_by(self, deadline: float) -> bool:
+        """Wait for the end of the output until ``deadline``; whether it came."""
+        self._thread.join(max(0.0, deadline - time.monotonic()))
+        return not self._thread.is_alive()
+
+    def text(self) -> str:
+        """What was read so far, as text; whatever comes later is dropped.
+
+        Decoded whole rather than piece by piece, so a character or a line ending that was
+        split between two reads needs no care.
+        """
+        with self._lock:
+            self._abandoned = True
+            data, self._data = self._data, bytearray()
+        text = data.decode(TEXT_ENCODING, TEXT_ERRORS)
+        return text.replace('\r\n', '\n').replace('\r', '\n')
+
+
+def _ends_within(
+    child: subprocess.Popen[bytes], readers: Sequence[_OutputReader], seconds: float
+) -> bool:
+    """Whether the output ends and the child exits within ``seconds``.
+
+    The output comes first. On POSIX waiting for the child reaps it, which frees its pid, and
+    the group kill needs that pid as long as a descendant may be holding the output.
+    """
+    deadline = time.monotonic() + seconds
+    if not all(reader.ended_by(deadline) for reader in readers):
+        return False
+    try:
+        child.wait(timeout=max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        return False
+    return True
 
 
 def run_with_timeout(
@@ -127,15 +214,20 @@ def run_with_timeout(
     """Run ``command`` as a shell command in ``cwd`` under a bounded timeout.
 
     stdout and stderr are captured as text. The child is launched so its whole tree can be
-    killed — POSIX ``start_new_session=True``, Windows ``CREATE_NEW_PROCESS_GROUP`` — then
-    driven with ``communicate(timeout=...)``. On ``TimeoutExpired`` the process tree is
-    killed via :func:`kill_process_tree`, whatever partial output drained so far is
-    collected, and a result with ``exit_code=-1`` and ``timed_out=True`` is returned.
-    Otherwise the real exit code is returned with ``timed_out=False``.
+    killed — POSIX ``start_new_session=True``, Windows ``CREATE_NEW_PROCESS_GROUP``. The
+    command is over when its output has ended and it has exited, and the real exit code is
+    then returned with ``timed_out=False``. A command that exits while a descendant keeps its
+    output open is therefore waited for like one that hangs.
+
+    When that takes longer than ``timeout_seconds`` the process tree is killed via
+    :func:`kill_process_tree`, the output gets ``DRAIN_LIMIT_SECONDS`` to end, and what was
+    read by then is returned with ``exit_code=-1`` and ``timed_out=True``. ``survivor`` says
+    that the output was still open, or the child still alive, when the drain ended. Nothing
+    is looked for: a process that outlived the kill without holding the output is not noticed.
     """
     # Launch the child detached from convoy's own group/session so the whole tree can be
     # killed on timeout. Both knobs are passed on every platform at their no-op defaults
-    # (0 / False) so ``Popen``'s overloads still resolve to ``Popen[str]`` — the Windows
+    # (0 / False) so ``Popen``'s overloads still resolve to ``Popen[bytes]`` — the Windows
     # flag is only referenced under the ``win32`` guard, where the attribute exists.
     creationflags = 0
     new_session = False
@@ -151,28 +243,29 @@ def run_with_timeout(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
-        encoding=TEXT_ENCODING,
-        errors=TEXT_ERRORS,
+        bufsize=0,
         env=dict(env) if env is not None else None,
         creationflags=creationflags,
         start_new_session=new_session,
     )
-    try:
-        stdout, stderr = child.communicate(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        kill_process_tree(child.pid)
-        # Drain whatever the child already wrote; the pipes are closed by the kill.
-        stdout, stderr = child.communicate()
-        return ProcResult(
-            exit_code=-1,
-            stdout=stdout or '',
-            stderr=stderr or '',
-            timed_out=True,
-        )
+    assert child.stdout is not None
+    assert child.stderr is not None
+    stdout, stderr = _OutputReader(child.stdout), _OutputReader(child.stderr)
+    timed_out = not _ends_within(child, (stdout, stderr), timeout_seconds)
+    survivor = False
+    if timed_out:
+        # On Windows the kill finds nothing below a child that has exited, and a slow one could
+        # meet its pid in new hands. On POSIX the question is not asked: asking reaps the child,
+        # and the group kill still reaches its descendants.
+        if sys.platform != 'win32' or child.poll() is None:
+            kill_process_tree(child.pid)
+        # The kill closes the pipes only when it reached every process that holds them.
+        survivor = not _ends_within(child, (stdout, stderr), DRAIN_LIMIT_SECONDS)
+        child.poll()  # reap a child that is dead while a survivor holds its output
     return ProcResult(
-        exit_code=child.returncode,
-        stdout=stdout or '',
-        stderr=stderr or '',
-        timed_out=False,
+        exit_code=-1 if timed_out else child.returncode,
+        stdout=stdout.text(),
+        stderr=stderr.text(),
+        timed_out=timed_out,
+        survivor=survivor,
     )
