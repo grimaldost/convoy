@@ -921,3 +921,9 @@ def test_an_unread_key_takes_no_part_in_equality() -> None:
     assert told.advisories
     assert told == plain
     assert hash(told) == hash(plain)
+
+
+def test_every_check_table_is_looked_at() -> None:
+    second = '[[checks]]\nname = "second"\nrun = "x"\nblocking = true\nblockng = true'
+    [line] = _told(_gate_file(tail=second), 'blockng')
+    assert line.startswith("[[checks]] 'second': ")

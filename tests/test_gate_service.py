@@ -1068,7 +1068,7 @@ def test_envelope_advisories_tell_the_unread_keys_before_the_shell_ones(
     )
     envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
     kinds = [advisory['kind'] for advisory in envelope['advisories']]
-    assert asdict(told) in envelope['advisories']
+    assert envelope['advisories'].count(asdict(told)) == 1
     assert kinds.index('spec') < kinds.index('shell')
     assert envelope['outcome'] == 'completed'
     assert envelope['exit_code'] == EXIT_OK
