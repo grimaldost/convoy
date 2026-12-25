@@ -157,9 +157,10 @@ def _line_tail(text: str, limit: int) -> str:
 def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     """A short, useful reason a check went red.
 
-    A timeout is reported as such (the command produced no verdict). Otherwise the nonzero
-    exit code is reported with a bounded, labelled tail of **each** stream that said
-    anything.
+    A timeout is reported as such (the command produced no verdict), with a note when a
+    process the check started outlived the kill, since it may still be working in the
+    workspace. Otherwise the nonzero exit code is reported with a bounded, labelled tail of
+    **each** stream that said anything.
 
     Both streams, because the previous rule — stderr, falling back to stdout — chose by
     channel rather than by content, so any content at all on stderr meant stdout was never
@@ -171,7 +172,13 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     repair spawn is aimed with, so an unbounded one would be paid for twice.
     """
     if result.timed_out:
-        return f'timed out after {timeout_seconds:g}s'
+        note = f'timed out after {timeout_seconds:g}s'
+        if result.survivor:
+            note += (
+                '; a process the check started survived the kill, '
+                'and the recorded output stops there'
+            )
+        return note
     tail = _output_tail(result)
     if not tail:
         return f'exited {result.exit_code}: (no output)'

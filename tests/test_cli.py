@@ -19,6 +19,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from clocks import HANG_GUARD_SECONDS
+from survivors import PRINTED, surviving_process
 from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
@@ -1861,6 +1863,54 @@ def test_gate_blocking_red_exits_blocked(tmp_path: Path) -> None:
     result = runner.invoke(cli.app, ['gate', str(series_file), '--workspace', str(tmp_path)])
     assert result.exit_code == EXIT_BLOCKED
     assert 'blocked' in result.stdout
+
+
+# ``convoy gate`` in a process of its own, its timeouts starting once the file is there.
+_GATE_WHOSE_TIMEOUTS_WAIT = """\
+import sys
+from pathlib import Path
+import pytest
+from clocks import start_check_timeouts_when
+from survivors import wait_for_file
+from convoy.interface.cli import main
+ready = Path(sys.argv.pop(1))
+start_check_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
+main()
+"""
+
+
+def test_gate_process_ends_while_a_survivor_holds_a_checks_output(tmp_path: Path) -> None:
+    """The verdict is out and the process is gone, with the abandoned readers still blocked."""
+    orphaned = tmp_path / 'orphaned'
+    series_file = tmp_path / 'gate.toml'
+    with surviving_process(tmp_path) as survivor:
+        series_file.write_text(
+            _gate_toml(_gate_check('stuck', survivor.hangs), _gate_check('next', _GATE_OK))
+            + '\n[governance]\ntimeout_seconds = 1\n',
+            encoding='utf-8',
+        )
+        gate = subprocess.Popen(
+            [sys.executable, '-c', _GATE_WHOSE_TIMEOUTS_WAIT, str(orphaned)]
+            + ['gate', str(series_file), '--workspace', str(tmp_path), '--json'],
+            env={**os.environ, 'PYTHONPATH': str(Path(__file__).parent)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            survivor.wait_until_orphaned()
+            orphaned.touch()
+            stdout, stderr = gate.communicate(timeout=HANG_GUARD_SECONDS)
+        finally:
+            gate.kill()
+        assert survivor.answers(), 'the gate ended only once the survivor was gone'
+
+    assert gate.returncode == EXIT_BLOCKED, stderr
+    stuck, _ = json.loads(stdout)['checks']
+    assert stuck['timed_out'] is True
+    assert stuck['detail'].startswith('timed out after 1s')
+    assert 'survived' in stuck['detail']
+    assert PRINTED in stuck['output_tail']
 
 
 def test_gate_json_prints_exactly_one_object(tmp_path: Path) -> None:

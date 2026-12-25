@@ -156,6 +156,16 @@ line boundary and is marked `...`, because a tail that begins mid-word reads as 
 fragment were the failure — and `detail` is what the fix loop below re-briefs a paid spawn
 with, so a misleading one is expensive.
 
+A check that runs past its limit is killed with its whole process tree, and its `detail` is
+`timed out after <limit>s`. The kill can miss a process: on Windows one whose parent has
+already exited, on POSIX one that left the check's process group. Such a process may keep the
+check's output open for as long as it lives, so the gate does not wait for it. It gives the
+kill command 10 s and the output 5 s more to end, keeps what was printed by then, adds to the
+`detail` that a process survived the kill, and runs the next check. It does not look for the
+survivor and does not end it, so one may still be working in the workspace while the later
+checks run. A command that exits while a process it started holds its output open has not ended:
+it is waited for until the limit and then reported as timed out.
+
 ## Repair — fix-on-red, provenance routes the repair only
 
 - **Green** → integrate.

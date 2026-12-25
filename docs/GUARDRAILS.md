@@ -46,7 +46,8 @@ to ~70 s" this file carried was measured at 0.1.2 and the suite outgrew it, so
 the alarm value fell inside the normal band: the last of those clean runs would
 have tripped it. A leaked spawn is instead a **single** test taking seconds to
 minutes, obvious in `uv run pytest --durations=12` against a suite whose slowest
-cases are the deliberate subprocess-timeout tests at ~1–3 s. Re-measure the band
+cases are the deliberate subprocess-timeout tests at ~1–3 s (the one that runs a whole
+gate past its limit also waits out a real 5 s drain). Re-measure the band
 when quoting it; a bare number here rots as the suite grows.
 
 *Enforced by:* two autouse guards in `tests/conftest.py`. The real seat probe is

@@ -2,11 +2,12 @@
 
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 import pytest
 
+import convoy.interface.proc as proc_module
 import convoy.interface.workspace_lock as lock_module
 
 # Ends a test that hangs; no verdict depends on it.
@@ -48,12 +49,32 @@ def script_the_lock_clock(monkeypatch: pytest.MonkeyPatch) -> LockClock:
     return clock
 
 
-def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
-    """Run *ready* before any ``communicate`` that has a timeout starts counting.
+def start_check_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
+    """Run *ready* before the timeout of each command ``run_with_timeout`` runs starts counting.
 
     The timeout is still a real one that really expires. It just cannot expire before the
-    child has reached the state the test is about, however slowly the child starts.
+    child has reached the state the test is about, however slowly the child starts. The wait
+    after a kill goes through the same function and is left alone.
     """
+    real_ends_within = proc_module._ends_within
+    started: list[object] = []
+
+    def ends_within(
+        child: subprocess.Popen[bytes],
+        readers: Sequence[proc_module._OutputReader],
+        seconds: float,
+    ) -> bool:
+        if child not in started:
+            started.append(child)
+            ready()
+        return real_ends_within(child, readers, seconds)
+
+    monkeypatch.setattr(proc_module, '_ends_within', ends_within)
+
+
+def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
+    """The same for every timeout: those of ``run_with_timeout`` and of any ``communicate``."""
+    start_check_timeouts_when(monkeypatch, ready)
     real_communicate = subprocess.Popen.communicate
 
     def communicate(
@@ -64,3 +85,13 @@ def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], obj
         return real_communicate(self, input, timeout)
 
     monkeypatch.setattr(subprocess.Popen, 'communicate', communicate)
+
+
+def let_the_kill_finish(monkeypatch: pytest.MonkeyPatch, *, drain_seconds: float) -> None:
+    """Give the kill command all the time it needs, and the drain after it *drain_seconds*.
+
+    A test whose processes all die passes the hang guard, since the drain then ends by itself.
+    One with a survivor passes a short time, since the drain then always runs out.
+    """
+    monkeypatch.setattr(proc_module, 'KILL_LIMIT_SECONDS', HANG_GUARD_SECONDS)
+    monkeypatch.setattr(proc_module, 'DRAIN_LIMIT_SECONDS', drain_seconds)

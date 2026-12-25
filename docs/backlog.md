@@ -1294,7 +1294,7 @@ machine: reported timed out,
 `output_tail` holding what was printed, `detail` saying a process survived, the later checks
 run, and `convoy gate` exits 1 without waiting for the survivor.
 
-**Status.** Proposed.
+**Status.** Built; unreleased.
 
 **Effort** S · **Source** [triage] · **Row** T120a
 
@@ -2109,6 +2109,14 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 
 ## Shipped
 
+### Built in the 2026-12-25 round (unreleased; served by the next tag)
+
+Built from the rows the 2026-12-25 triage delta marked certain, one branch per row.
+
+| Row | Promotion | Shipped by |
+|---|---|---|
+| CONV-B82 (T120a) | A check's timeout always ends. Cause: after killing the process tree, `run_with_timeout` waited for the end of the output with no limit, and a process the kill did not reach keeps the output open for as long as it lives; `taskkill` had no limit either. Change: convoy waits at most 10 s for the kill command and then 5 s for the output to end and the child to be gone (`KILL_LIMIT_SECONDS`, `DRAIN_LIMIT_SECONDS`), reads the output in pieces as it arrives so that what was printed is kept on both platforms, and reports the case in `ProcResult.survivor` and in the check's `detail`. A slow `taskkill` is left to finish, not ended. The survivor is neither looked for nor killed. The spawn shares the bound on the kill command and keeps its own wait (ADR-0011). | unreleased |
+
 ### Built in the 2026-12-22 round (served by 0.20.0)
 
 One row, from operator observation rather than from a triage pass.
@@ -2495,7 +2503,7 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T95a | CONV-B79 (shipped 0.19.0) |
 | T84b | CONV-B79 (remainder shipped 0.19.0: the `convoy_run` wording) |
 | T102a | CONV-B80 (shipped 0.19.0) |
-| T120a | CONV-B82 (open) |
+| T120a | CONV-B82 (built; unreleased) |
 | T102c | CONV-B83 (open) |
 | T121a | CONV-B83 (open) |
 | T93a | CONV-B83 (open) |
