@@ -31,8 +31,10 @@ check it says that a check has no limit of its own and that `[governance] timeou
 sets it for all. The gate envelope lists them before its `shell` advisories, `convoy gate`
 and `convoy validate` print them on stderr, and they change no verdict and no exit code.
 The brief envelope, the hook's output and a run's report do not carry them. Keys inside
-`[series]`, `[governance]` and `[[prs]]` get no such advisory; under `[governance]` the series
-loader, which `validate` and `run` use, refuses an unknown key, and the gate loader ignores it.
+`[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such
+advisory. Under `[governance]`, a full series with an unknown key is refused by `validate` and
+`run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
+`gate` ignores it in a full series too.
 
 `spec_path` / `spec_sha256` are the **spec pin**: the repo-relative path of the spec this
 series was decomposed from, and the SHA-256 of its contents at that moment. Optional, and

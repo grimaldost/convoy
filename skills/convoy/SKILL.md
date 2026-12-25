@@ -117,9 +117,9 @@ with the `run_id` it returns.
 
 ### `convoy_gate`
 
-- `series_file` (required) — absolute path to the file holding the `[[checks]]` to
-  run: a full series.toml, or a minimal file carrying only `[series] id` and
-  `[[checks]]`.
+- `series_file` (optional; without it the project's `.convoy/gate.toml` is judged, if this
+  machine trusts it) — absolute path to the file holding the `[[checks]]` to run: a full
+  series.toml, or a minimal file carrying only `[series] id` and `[[checks]]`.
 - `workspace` (required) — absolute path to the tree to gate — the checks run there.
   Convoy writes nothing in it, creates no branch and takes no lock.
 - `phases` (default `[]`) — optional phase tags. Empty runs the whole gate; tags run
@@ -165,7 +165,7 @@ neither a `model` nor a known `tier`.
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
-key or table of the file that convoy does not read, which the dry run leaves out). Today
+top-level name or check key convoy does not read, which the dry run leaves out). Today
 there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
 declaring an `asset` on a lane that will never read it; a blocking gate that is
 path-scoped away from test files present in the workspace, so a green gate is a narrower
@@ -323,7 +323,7 @@ gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 (`{shell, bash, lang}`: the shell the checks run under — `COMSPEC` on Windows, `/bin/sh`
 elsewhere — and the host's `bash` and `LANG`, `null` when absent or unset), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
-`spec` for a key or table of the file that convoy does not read, such as `timeout_seconds` on a
+`spec` for a top-level name or check key convoy does not read, such as `timeout_seconds` on a
 check, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
 launcher and for a check whose command opens with `sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing),

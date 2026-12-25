@@ -188,7 +188,7 @@ class GateSpec:
     id: str
     checks: tuple[Check, ...]
     timeout_seconds: int
-    # What the file holds that convoy does not read (``unread_key_advisories``). A remark
+    # Top-level names and check keys convoy does not read (``unread_key_advisories``). A remark
     # about the text, not part of the gate, so two specs that gate alike are equal.
     advisories: tuple[Advisory, ...] = field(default=(), compare=False)
 
@@ -740,12 +740,12 @@ def _unread(
 
 
 def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
-    """What *text*, a file a loader has accepted, holds that convoy does not read.
+    """The top-level names and check keys of *text* that convoy does not read.
 
-    The top-level keys and tables and the keys of each ``[[checks]]`` table. Keys inside
-    ``[series]``, ``[governance]`` and ``[[prs]]`` are not looked at here. A gate spec
-    carries the same list (``GateSpec.advisories``); this is for a caller of
-    :func:`load_series`, which keeps it off the series and so off a run's report.
+    *text* is a file a loader has accepted. Keys inside any other table (``[series]``,
+    ``[branches]``, ``[paths]``, ``[governance]``, ``[review]``, ``[[prs]]``) are not looked
+    at here. A gate spec carries the same list (``GateSpec.advisories``); this is for a
+    caller of :func:`load_series`, which keeps it off the series and so off a run's report.
     """
     return _unread_keys(tomllib.loads(text))
 
