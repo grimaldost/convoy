@@ -1,6 +1,8 @@
 """Tests for the series spec: parsing, the validation rules, and round-trip."""
 
+import json
 import tomllib
+import traceback
 from collections.abc import Callable
 
 import pytest
@@ -415,6 +417,16 @@ _TEXT = st.text(
     max_size=12,
 )
 _CHECK_TEXT = _TEXT.filter(lambda text: '${' not in text)
+# A check's environment: names in the file's own alphabet, no two differing only in case, and
+# values of any text a TOML string holds. ``${...}`` is left out for the reason ``run`` has.
+_ENV_NAME = st.from_regex(r'[A-Za-z_][A-Za-z0-9_]{0,8}', fullmatch=True)
+_ENV_VALUE = st.text(
+    alphabet=st.characters(blacklist_categories=('Cs',), blacklist_characters='\x00'),
+    max_size=12,
+).filter(lambda text: '${' not in text)
+_ENV = st.lists(
+    st.tuples(_ENV_NAME, _ENV_VALUE), max_size=4, unique_by=lambda pair: pair[0].upper()
+).map(dict)
 _TOOL_LIST = st.lists(_TEXT, max_size=4).map(tuple)
 # Budgets must be strictly positive (load_series rejects <= 0), so keep the strategy above 0.
 _MONEY = st.floats(min_value=0.001, max_value=1000, allow_nan=False, allow_infinity=False)
@@ -450,6 +462,7 @@ def _series(draw: st.DrawFn) -> Series:
             asset=draw(st.just('') | _CHECK_TEXT),
             repair_hint=draw(st.just('') | _TEXT),
             phases=draw(st.just(()) | st.lists(_TEXT, max_size=3).map(tuple)),
+            env=draw(_ENV),
         )
         for _ in draw(st.lists(st.booleans(), max_size=4))
     )
@@ -1063,3 +1076,272 @@ def test_phases_from_is_a_key_convoy_reads() -> None:
     text = _from_file('phases_from = "b"')
     assert load_gate_spec(text).advisories == ()
     assert spec_module.unread_key_advisories(text) == ()
+
+
+# --- the environment of the checks: [env] and [[checks]].env ------------------------------
+
+_SECRET = 'zz-planted-value-91c4'
+_LOADERS = [load_series, load_gate_spec]
+
+
+def _with_env(*, top: str = '', check: str = '', tail: str = '') -> str:
+    """A full series whose first check carries *check*, with *top* before it and *tail* after."""
+    marker = 'run = "python -m pytest -q"\n'
+    assert marker in VALID_TOML
+    return top + VALID_TOML.replace(marker, marker + check + '\n') + tail
+
+
+def _envs(loaded: Series | spec_module.GateSpec) -> list[dict[str, str]]:
+    return [dict(check.env) for check in loaded.checks]
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_check_takes_the_file_s_env_and_then_its_own(load: Callable) -> None:
+    text = _with_env(
+        check='env = { BOTH = "check", OWN = "own" }',
+        tail='\n[env]\nBOTH = "file"\nFILE = "file"\n',
+    )
+    assert _envs(load(text)) == [
+        {'BOTH': 'check', 'FILE': 'file', 'OWN': 'own'},
+        {'BOTH': 'file', 'FILE': 'file'},
+    ]
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_file_without_env_gives_every_check_an_empty_one(load: Callable) -> None:
+    assert _envs(load(VALID_TOML)) == [{}, {}]
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_check_s_name_in_another_case_drops_the_file_s_entry(load: Callable) -> None:
+    text = _with_env(check='env = { PATH = "check" }', tail='\n[env]\nPath = "file"\n')
+    assert _envs(load(text)) == [{'PATH': 'check'}, {'Path': 'file'}]
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+@pytest.mark.parametrize('where', ['top', 'check'])
+def test_two_names_of_one_table_differing_in_case_are_refused(load: Callable, where: str) -> None:
+    pairs = f'Path = "{_SECRET}", PATH = "{_SECRET}"'
+    if where == 'top':
+        text = _with_env(tail=f'\n[env]\n{pairs.replace(", ", chr(10))}\n')
+    else:
+        text = _with_env(check=f'env = {{ {pairs} }}')
+    with pytest.raises(SpecError) as refused:
+        load(text)
+    message = str(refused.value)
+    assert "'Path'" in message
+    assert "'PATH'" in message
+    assert 'differ only in case' in message
+    assert _SECRET not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+@pytest.mark.parametrize(
+    'name', ['1A', 'A-B', 'A B', 'A=B', 'a.b', '', 'A\n', 'A\x00B', '\u00c9T\u00c9']
+)
+def test_a_name_that_is_not_letters_digits_and_underscores_is_refused(
+    load: Callable, name: str
+) -> None:
+    key = json.dumps(name)
+    for text in (
+        _with_env(tail=f'\n[env]\n{key} = "{_SECRET}"\n'),
+        _with_env(check=f'env = {{ {key} = "{_SECRET}" }}'),
+    ):
+        with pytest.raises(SpecError) as refused:
+            load(text)
+        message = str(refused.value)
+        assert repr(name) in message
+        assert 'name' in message
+        assert _SECRET not in message
+        assert '\n' not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+@pytest.mark.parametrize(
+    ('value', 'said'),
+    [
+        ('918273645', 'must be a string, got int'),
+        ('9182.73645', 'must be a string, got float'),
+        (f'["{_SECRET}"]', 'must be a string, got list'),
+        (f'{{ inner = "{_SECRET}" }}', 'must be a string, got dict'),
+        (f'"{_SECRET}\\u0000"', 'NUL'),
+    ],
+)
+def test_a_value_that_cannot_be_set_is_refused_without_being_quoted(
+    load: Callable, value: str, said: str
+) -> None:
+    for where, text in (
+        ('[env]', _with_env(tail=f'\n[env]\nTOKEN = {value}\n')),
+        ('[[checks]][0]', _with_env(check=f'env = {{ TOKEN = {value} }}')),
+    ):
+        with pytest.raises(SpecError) as refused:
+            load(text)
+        message = str(refused.value)
+        assert where in message
+        assert 'TOKEN' in message
+        assert said in message
+        for planted in (_SECRET, '918273645', '9182.73645'):
+            assert planted not in ''.join(traceback.format_exception(refused.value))
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+@pytest.mark.parametrize('value', [f'"{_SECRET}"', f'["{_SECRET}"]', '918273645'])
+def test_an_env_that_is_not_a_table_is_refused_without_being_quoted(
+    load: Callable, value: str
+) -> None:
+    for text in (
+        _with_env(top=f'env = {value}\n'),
+        _with_env(check=f'env = {value}'),
+    ):
+        with pytest.raises(SpecError) as refused:
+            load(text)
+        message = str(refused.value)
+        assert 'env' in message
+        assert 'table' in message
+        assert _SECRET not in message
+        assert '918273645' not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_an_array_of_env_tables_is_refused(load: Callable) -> None:
+    with pytest.raises(SpecError, match='table') as refused:
+        load(_with_env(tail=f'\n[[env]]\nTOKEN = "{_SECRET}"\n'))
+    assert _SECRET not in str(refused.value)
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_convoy_reference_expands_and_other_shell_forms_stay(load: Callable) -> None:
+    text = _with_env(
+        check='env = { PROBE = "${CONVOY_ORACLES}/probe $HOME %HOME% ${ a" }',
+        tail='\n[env]\nFROM = "${CONVOY_ORACLES}"\n',
+    )
+    check = load(text, env={'CONVOY_ORACLES': '/oracles/proj'}).checks[0]
+    assert dict(check.env) == {
+        'FROM': '/oracles/proj',
+        'PROBE': '/oracles/proj/probe $HOME %HOME% ${ a',
+    }
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+@pytest.mark.parametrize(
+    'value',
+    [
+        '${HOME}',
+        f'head-${{{_SECRET.replace("-", "_")}}}-tail',
+        f'${{CONVOY_X:-{_SECRET}}}',
+        f'${{{_SECRET}}}',
+        '${}',
+    ],
+)
+def test_any_other_reference_is_refused_without_being_quoted(load: Callable, value: str) -> None:
+    for text in (
+        _with_env(tail=f'\n[env]\nTOKEN = "{value}"\n'),
+        _with_env(check=f'env = {{ TOKEN = "{value}" }}'),
+    ):
+        with pytest.raises(SpecError) as refused:
+            load(text, env={'CONVOY_X': 'v', 'HOME': '/h'})
+        message = str(refused.value)
+        assert 'TOKEN' in message
+        assert 'only ${CONVOY_*}' in message
+        inside = value[value.index('${') + 2 : value.index('}')]
+        assert not inside or inside not in message.replace('${CONVOY_*}', '')
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_an_unset_convoy_reference_names_the_variable_and_no_more(load: Callable) -> None:
+    text = _with_env(check=f'env = {{ TOKEN = "{_SECRET}${{CONVOY_ABSENT}}" }}')
+    with pytest.raises(SpecError) as refused:
+        load(text, env={})
+    message = str(refused.value)
+    assert 'TOKEN' in message
+    assert '${CONVOY_ABSENT}' in message
+    assert 'not set' in message
+    assert _SECRET not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_convoy_value_with_shell_syntax_is_refused_without_being_quoted(load: Callable) -> None:
+    text = _with_env(check='env = { TOKEN = "${CONVOY_DIR}" }')
+    with pytest.raises(SpecError) as refused:
+        load(text, env={'CONVOY_DIR': f'{_SECRET};rm'})
+    message = str(refused.value)
+    assert 'TOKEN' in message
+    assert '${CONVOY_DIR}' in message
+    assert 'shell syntax' in message
+    assert _SECRET not in message
+
+
+def test_a_toml_error_on_an_env_line_does_not_quote_the_value() -> None:
+    for line in (f'TOKEN = "{_SECRET}', f'TOKEN = {_SECRET}', f'TOKEN = "{_SECRET}" x'):
+        for load in _LOADERS:
+            with pytest.raises(SpecError) as refused:
+                load(_with_env(tail=f'\n[env]\n{line}\n'))
+            assert _SECRET not in ''.join(traceback.format_exception(refused.value))
+
+
+def _planted(load: Callable):
+    return load(
+        _with_env(
+            check=f'env = {{ OWN = "{_SECRET}-own" }}', tail=f'\n[env]\nFILE = "{_SECRET}-file"\n'
+        )
+    )
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_no_repr_shows_an_env_value(load: Callable) -> None:
+    loaded = _planted(load)
+    for shown in (loaded, loaded.checks, loaded.checks[0], loaded.checks[0].env):
+        for text in (repr(shown), str(shown), f'{shown!r}'):
+            assert _SECRET not in text
+    assert 'OWN' in repr(loaded.checks[0])
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_failed_comparison_shows_no_env_value(load: Callable) -> None:
+    loaded = _planted(load)
+    other = load(_with_env(tail=f'\n[env]\nFILE = "{_SECRET}-other"\n'))
+    for left, right in (
+        (loaded.checks[0], other.checks[0]),
+        (loaded.checks[0].env, other.checks[0].env),
+        (loaded, other),
+    ):
+        with pytest.raises(AssertionError) as failed:
+            assert left == right
+        assert _SECRET not in str(failed.value)
+
+
+def test_a_check_with_an_env_is_hashable_and_compares_by_it() -> None:
+    one = Check(name='a', run='x', blocking=True, env={'B': '2', 'A': '1'})
+    same = Check(name='a', run='x', blocking=True, env={'A': '1', 'B': '2'})
+    other = Check(name='a', run='x', blocking=True, env={'A': '1', 'B': '3'})
+    assert one == same
+    assert hash(one) == hash(same)
+    assert one != other
+    assert one != Check(name='a', run='x', blocking=True)
+
+
+def test_a_check_s_env_cannot_be_changed_through_the_mapping_it_was_built_from() -> None:
+    given = {'A': '1'}
+    check = Check(name='a', run='x', blocking=True, env=given)
+    given['A'] = '2'
+    assert dict(check.env) == {'A': '1'}
+
+
+def test_env_is_a_name_convoy_reads() -> None:
+    text = _with_env(check='env = { A = "1" }', tail='\n[env]\nB = "2"\n')
+    assert load_gate_spec(text).advisories == ()
+    assert spec_module.unread_key_advisories(text) == ()
+
+
+def test_the_dump_writes_each_check_s_merged_env_with_its_values() -> None:
+    series = _planted(load_series)
+    dumped = tomllib.loads(dump_series(series))
+    assert 'env' not in dumped
+    assert [table.get('env') for table in dumped['checks']] == [
+        {'FILE': f'{_SECRET}-file', 'OWN': f'{_SECRET}-own'},
+        {'FILE': f'{_SECRET}-file'},
+    ]
+    assert load_series(dump_series(series)) == series
+    spec = _planted(load_gate_spec)
+    assert load_gate_spec(dump_gate_spec(spec)) == spec
+    assert 'env' not in tomllib.loads(dump_series(load_series(VALID_TOML)))['checks'][0]

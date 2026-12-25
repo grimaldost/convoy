@@ -943,13 +943,16 @@ class HostFacts:
     ``windows`` is whether checks run under ``cmd.exe``; ``shell`` is the shell program the
     checks run through (``COMSPEC`` on Windows, ``/bin/sh`` elsewhere; ``None`` when Windows
     sets no ``COMSPEC``); ``bash`` is ``bash`` as the host PATH resolves it (``None`` when
-    absent); ``lang`` is ``LANG`` (``None`` when unset).
+    absent); ``lang``, ``lc_all`` and ``lc_ctype`` are ``LANG``, ``LC_ALL`` and ``LC_CTYPE``
+    (``None`` when unset).
     """
 
     windows: bool
     shell: str | None
     bash: str | None
     lang: str | None
+    lc_all: str | None
+    lc_ctype: str | None
 
 
 def host_facts() -> HostFacts:
@@ -964,6 +967,8 @@ def host_facts() -> HostFacts:
         shell=os.environ.get('COMSPEC') if windows else '/bin/sh',
         bash=shutil.which('bash'),
         lang=os.environ.get('LANG'),
+        lc_all=os.environ.get('LC_ALL'),
+        lc_ctype=os.environ.get('LC_CTYPE'),
     )
 
 
@@ -978,6 +983,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
     verdict, the structured failure facts (``exit_code``, ``timed_out``) and the prose ``detail`` a
     repair can be briefed with, and a record of what ran: ``command`` (the check's ``run``),
+    ``env_names`` (the sorted names the file set in its environment, never a value),
     ``duration_s`` (wall time in seconds; ``null`` for a check that never ran), ``output_tail`` (the
     labelled, bounded tails of its output, kept on a pass as on a red), ``output_truncated``
     (whether that tail leaves out any of it) and ``output_path`` (the file with all of it, ``null``
@@ -987,9 +993,10 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     git work tree or when git is absent): the commit the work stands on, not a claim that the
     working tree was clean, since a gate usually judges uncommitted work. ``workspace`` is resolved
     so the envelope means the same thing outside the invoking shell. ``environment`` is
-    ``{shell, bash, lang}``, the shell the checks ran under and the ``bash`` and ``LANG`` of the
-    host (:func:`host_facts`), so a red that is a Windows shell trap is recognisable from the
-    envelope alone.
+    ``{shell, bash, lang, lc_all, lc_ctype}``, the shell the checks ran under and the ``bash``,
+    ``LANG``, ``LC_ALL`` and ``LC_CTYPE`` of the host (:func:`host_facts`), so a red that is a
+    shell or a locale trap is recognisable from the envelope alone. These are the host's values:
+    what the file sets for a check is in that check's ``env_names``.
     ``advisories`` is always present, empty when there is nothing to say — the same
     read-unconditionally guarantee every other convoy envelope gives — as located
     ``{kind, where, message}`` items: first those of kind ``spec``, what the file holds that
@@ -1033,7 +1040,13 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
             'passed': passed,
             'failed': len(results) - passed,
         },
-        'environment': {'shell': host.shell, 'bash': host.bash, 'lang': host.lang},
+        'environment': {
+            'shell': host.shell,
+            'bash': host.bash,
+            'lang': host.lang,
+            'lc_all': host.lc_all,
+            'lc_ctype': host.lc_ctype,
+        },
         'advisories': [
             asdict(advisory)
             for advisory in (

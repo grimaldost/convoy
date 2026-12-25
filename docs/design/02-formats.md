@@ -20,7 +20,8 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.budgets]` | `implementation`, `review`, `fix` | USD ceiling per role |
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check fails; `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR |
+| `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `env` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check fails; `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `env` is an optional table of variables for this check alone, over `[env]` |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
@@ -425,6 +426,55 @@ by name, also when the names cover every check. `outcome`, `ok` and the exit cod
 meaning for the checks that ran, so a caller that needs the whole gate reads `partial` too. In
 plain text `convoy gate` says on stderr that the run was partial and how many of the file's
 checks ran. The usage envelope has no `partial`.
+
+## The environment of the checks
+
+A check runs with the host's environment less the launcher variables `VIRTUAL_ENV`,
+`VIRTUAL_ENV_PROMPT` and `UV_PROJECT`, then with what the series file sets: the top-level
+`[env]` table, for every check, and then the check's own `env` table, the later one winning.
+Both loaders merge the two into the check, so `convoy run` and `convoy gate` give a check the
+same environment. What the file sets is applied after the removal, so an author's own
+`VIRTUAL_ENV` stands.
+
+```toml
+[env]
+LC_ALL = "C.UTF-8"
+
+[[checks]]
+name = "suite"
+run = "python -m pytest -q"
+blocking = true
+env = { PYTHONHASHSEED = "0" }
+```
+
+- **Names** are ASCII letters, digits and `_`, not starting with a digit.
+- **Case.** Windows reads names without case and POSIX does not. On Windows a file's `Path`
+  replaces the host's `PATH`; on POSIX they are two variables and both are set. Two names of
+  one table that differ only in case are refused on every platform, and when a check's table
+  repeats an `[env]` name in another case, the file's entry is dropped on every platform.
+- **Values** are TOML strings without a NUL character. `${CONVOY_*}` expands in them as it
+  does in `run`, with the same refusals: an unset name, and a variable that carries shell
+  syntax. `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set.
+  Any other `${...}` is refused.
+- **Messages.** A refused table is a `SpecError` that names the key and what is wrong, and
+  never the value. It may name the `${CONVOY_*}` variable a value refers to, and quotes no
+  other part of the value; a `${...}` that is not one is not quoted, since it may be part of a
+  secret.
+- **What is recorded.** Each check entry of the envelope, and so each line of `results.jsonl`,
+  has `env_names`: the names the file set for that check, sorted by code point, empty when
+  none. The values are in no envelope field, record file, message or printed form that convoy
+  writes. The one exception is a series file convoy writes from a loaded one, which holds each
+  check's merged `env` with its values.
+- **Secrets.** Do not keep a secret in the file. What a command prints is outside the promise
+  above: a check that prints its own environment puts the values in `detail`, `output_tail`,
+  `repair_brief`, the logs of the run folder, the hook log and a run's telemetry.
+- **The host's locale.** `environment` reports the host's `LANG`, `LC_ALL` and `LC_CTYPE`,
+  each `null` when unset. What the file sets shows in `env_names` alone.
+- **Trust.** Over `convoy_gate` and the hook, a discovered file that this machine does not
+  trust runs nothing and applies nothing. `convoy gate` runs the spec it discovers, with its
+  note, and applies its `env`.
+- On a POSIX system whose locale is not UTF-8, a value that its encoding cannot write ends the
+  gate before that check's command, as a usage failure that names the variable.
 
 ## The record of a gate — the run folder
 

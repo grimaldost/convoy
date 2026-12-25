@@ -10,13 +10,15 @@ stderr, or both) — so a fix loop has something to re-brief with.
 
 Checks run under a sanitized environment (:func:`gate_env`): the host env minus the
 variables that make a Python launcher print an environment-mismatch warning, which would
-otherwise add a launcher warning to the stderr tail in ``detail``.
+otherwise add a launcher warning to the stderr tail in ``detail``, and then the variables the
+series file sets for the check (``Check.env``).
 """
 
 import os
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import MappingProxyType
 from typing import Protocol
 
 from convoy.core.gate import CheckResult
@@ -46,16 +48,44 @@ _DETAIL_TAIL_CHARS = 2000
 _ENV_STRIP: frozenset[str] = frozenset({'VIRTUAL_ENV', 'VIRTUAL_ENV_PROMPT', 'UV_PROJECT'})
 
 
-def gate_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """The host environment minus the variables that provoke a launcher mismatch warning.
+def gate_env(
+    environ: Mapping[str, str] | None = None,
+    set_by_file: Mapping[str, str] = MappingProxyType({}),
+    *,
+    windows: bool = os.name == 'nt',
+) -> dict[str, str]:
+    """The host environment minus the launcher variables, then what the file sets for a check.
 
-    Everything else is inherited unchanged: a check legitimately needs ``PATH``, the
-    platform variables, and whatever the repo's own tooling reads. Defaults to
-    ``os.environ`` and takes a mapping so the behaviour is testable without mutating the
-    process environment.
+    The variables that provoke a launcher mismatch warning are removed first, so one the file
+    sets stands. Everything else is inherited unchanged: a check legitimately needs ``PATH``,
+    the platform variables, and whatever the repo's own tooling reads. Windows reads names
+    without case, so there a file's name replaces the host's in any case instead of standing
+    beside it; on POSIX the two are two variables. Defaults to ``os.environ`` and this
+    platform, and takes both so the behaviour is testable without changing either.
     """
     source = os.environ if environ is None else environ
-    return {key: value for key, value in source.items() if key not in _ENV_STRIP}
+    taken = {name.upper() for name in set_by_file} if windows else frozenset()
+    kept = {
+        key: value
+        for key, value in source.items()
+        if key not in _ENV_STRIP and key.upper() not in taken
+    }
+    return {**kept, **set_by_file}
+
+
+def _require_encodable(set_by_file: Mapping[str, str]) -> None:
+    """Refuse a value this system's encoding cannot write, naming the variable alone.
+
+    On POSIX under a locale that is not UTF-8, starting the command would raise an error that
+    carries a part of the value.
+    """
+    for name, value in set_by_file.items():
+        try:
+            os.fsencode(value)
+        except UnicodeError:
+            raise OSError(
+                f'the env value of {name!r} cannot be written in the encoding of this system'
+            ) from None
 
 
 class GateRunner(Protocol):
@@ -93,7 +123,7 @@ class SubprocessGateRunner:
         failing result is recorded (fail-closed). Otherwise the command runs via
         ``run_with_timeout`` under :func:`gate_env` — the host environment minus
         the variables that would make a launcher print a mismatch warning ahead
-        of the check's own output.
+        of the check's own output, with the check's ``env`` over it.
         ``passed`` is true only when the command neither timed out nor exited
         nonzero. On a red the ``detail`` is a short, useful note (the timeout, or
         the tail of stderr/stdout); on a pass it is empty. Every command that ran also
@@ -113,8 +143,11 @@ class SubprocessGateRunner:
         return tuple(results)
 
     def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
+        set_by_file = dict(check.env)
+        _require_encodable(set_by_file)
+        env = gate_env(set_by_file=set_by_file)
         started = time.monotonic()
-        result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=gate_env())
+        result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=env)
         duration_s = time.monotonic() - started
         output_path = None
         if self._recorder is not None:

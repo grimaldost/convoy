@@ -2466,3 +2466,83 @@ def test_gate_phase_selects_a_check_from_the_phase_its_phases_from_names(
     assert result.exit_code == EXIT_OK
     ran = [check['name'] for check in json.loads(result.stdout)['checks']]
     assert ('later' in ran) is selected
+
+
+# --- the environment of the checks --------------------------------------------------------
+
+_PLANTED = 'zz-planted-value-91c4'
+# Green only when the file's variable is there; the command does not spell the value.
+_SEES_THE_VALUE = (
+    f'"{sys.executable}" -c "import os, sys; '
+    "sys.exit(0 if os.environ.get('TOKEN', '')[::-1] == '4c19-eulav-detnalp-zz' else 1)\""
+)
+
+
+def _env_gate_file(path: Path, env: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f'[series]\nid = "env"\n\n[env]\n{env}\n\n[[checks]]\nname = "sees"\n'
+        f"run = '''{_SEES_THE_VALUE}'''\nblocking = true\n",
+        encoding='utf-8',
+    )
+    return path
+
+
+@pytest.mark.parametrize('form', [(), ('--json',), ('--brief',)])
+def test_gate_sets_the_file_s_env_and_prints_no_value(
+    tmp_path: Path, form: tuple[str, ...]
+) -> None:
+    series_file = _env_gate_file(tmp_path / 'gate.toml', f'TOKEN = "{_PLANTED}"')
+
+    result = _gate(tmp_path, series_file, *form)
+
+    assert result.exit_code == EXIT_OK, result.stderr
+    assert _PLANTED not in result.stdout
+    assert _PLANTED not in result.stderr
+
+
+def test_gate_applies_the_env_of_the_untrusted_spec_it_discovers(tmp_path: Path) -> None:
+    _env_gate_file(tmp_path / '.convoy' / 'gate.toml', f'TOKEN = "{_PLANTED}"')
+
+    result = runner.invoke(cli.app, ['gate', '--workspace', str(tmp_path)])
+
+    assert result.exit_code == EXIT_OK, result.stderr
+    assert 'not armed' in result.stderr
+    assert _PLANTED not in result.stderr
+
+
+@pytest.mark.parametrize(
+    'env',
+    [
+        f'"not a name" = "{_PLANTED}"',
+        f'TOKEN = ["{_PLANTED}"]',
+        f'TOKEN = "{_PLANTED}\\u0000"',
+        f'TOKEN = "{_PLANTED}${{HOME}}"',
+        f'TOKEN = "{_PLANTED}${{CONVOY_ABSENT}}"',
+        f'TOKEN = "{_PLANTED}"\ntoken = "{_PLANTED}"',
+    ],
+)
+def test_a_refused_env_value_is_in_no_output_of_gate_or_validate(tmp_path: Path, env: str) -> None:
+    series_file = _env_gate_file(tmp_path / 'gate.toml', env)
+    series = tmp_path / 'series.toml'
+    series.write_text(
+        _series_toml(tmp_path, tmp_path / 'out') + f'\n[env]\n{env}\n', encoding='utf-8'
+    )
+
+    gated = _gate(tmp_path, series_file, '--json')
+    assert gated.exit_code == EXIT_USAGE
+    assert json.loads(gated.stdout)['error_kind'] == 'spec'
+    for arguments in (
+        ['validate', str(series_file)],
+        ['validate', str(series)],
+        ['gate', str(series)],
+        ['run', str(series)],
+    ):
+        result = runner.invoke(cli.app, [*arguments, '--workspace', str(tmp_path)])
+        assert result.exit_code == EXIT_USAGE, arguments
+        assert _PLANTED not in result.output, arguments
+    assert _PLANTED not in gated.stdout + gated.stderr
+
+
+def test_a_traceback_of_the_cli_would_show_no_local_values() -> None:
+    assert cli.app.pretty_exceptions_show_locals is False

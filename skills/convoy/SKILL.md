@@ -308,10 +308,11 @@ written, and the `series_file` / `workspace` to hand straight to `convoy_run`.
 `usage`), `series_id`, `workspace` (resolved absolute), `phases`, `partial` (true exactly
 when check names chose what ran; `outcome` and `exit_code` speak for those alone), `checks` (one
 `{name, passed, blocking, independent, phases, exit_code, timed_out, detail, command,
-duration_s, output_tail, output_truncated, output_path}` per selected check — the structured
-fields for branching,
+env_names, duration_s, output_tail, output_truncated, output_path}` per selected check — the
+structured fields for branching,
 `detail` carrying the failure tail a repair can be briefed with, and the record of what
-ran: `command` (the check's `run`), `duration_s` (wall seconds, `null` for a check that
+ran: `command` (the check's `run`), `env_names` (the names the file set, never a value),
+`duration_s` (wall seconds, `null` for a check that
 never ran), `output_tail` (the labelled, bounded tails of its output, kept on a pass as
 on a red), `output_truncated` (that tail leaves output out: read the file instead) and
 `output_path` (the file with all of it, or `null`); the list is capped at
@@ -322,8 +323,9 @@ check and `envelope.json`; see
 `independent_red`, `repair_brief` (the failing-checks section ready to append to an
 implementer's brief — the same text convoy briefs its own fix spawn with, `''` when the
 gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
-(`{shell, bash, lang}`: the shell the checks run under — `COMSPEC` on Windows, `/bin/sh`
-elsewhere — and the host's `bash` and `LANG`, `null` when absent or unset), `advisories`
+(`{shell, bash, lang, lc_all, lc_ctype}`: the shell the checks run under — `COMSPEC` on
+Windows, `/bin/sh` elsewhere — and the host's `bash`, `LANG`, `LC_ALL` and `LC_CTYPE`, `null`
+when absent or unset), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
 `spec` for a key or table of the file that convoy does not read, such as `timeout_seconds` on a
 check, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
@@ -551,7 +553,7 @@ least one entry.
 | `[governance.budgets]` | `implementation`, `review`, `fix` (USD numbers) | all three required; each must be **> 0** (a `0` budget is rejected — it would disable the spend cap) |
 | `[governance.tools]` | `implementation`, `review`, `fix` (arrays of tool names) | all three required; the per-role tool allow-list |
 | `[review]` | `blocking` (bool, optional, default `false`), `max_fix_attempts` (int) | `max_fix_attempts` bounds the repair loop (`0` = a blocking red halts immediately); `blocking` is reserved and optional — see "What blocks a merge" below |
-| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
+| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `env` (optional table of strings, over a top-level `[env]`) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`) | the PR DAG |
 
 - **`model` vs `tier`, and where the lineup comes from.** Resolution order, strongest
@@ -593,10 +595,10 @@ least one entry.
   CLI only *warns* on a level it does not know and then runs at its own default, so an
   unchecked typo would leave the series file and the ledger both naming a level nothing ran
   at. The resolved value is recorded on each `spawn_complete` line.
-- **Required vs optional.** Every field in the table is required except ten, which
+- **Required vs optional.** Every field in the table is required except eleven, which
   default: `[[checks]].independent` (`false`), `[[checks]].asset` (`''`, unused),
   `[[checks]].repair_hint` (`''`, no hint), `[[checks]].phases` (`[]`, gates every PR),
-  `[[checks]].phases_from` (unset),
+  `[[checks]].phases_from` (unset), `[[checks]].env` (`{}`),
   `[[prs]].depends_on` (`[]`), `[[prs]].model` / `.tier` / `.effort` (unset, inherit
   `[governance]`), and `[review].blocking` (`false`, reserved).
   `[[checks]].name`/`run`/`blocking` are all required.
@@ -624,7 +626,9 @@ least one entry.
   path (Git's `bash.exe` by its full path on Windows), not as `sh x`, `env x` or a bare
   `bash`: `cmd.exe` finds `sh` and `env` only when Git's `usr/bin` is on PATH, and may
   resolve `bash` to the WSL launcher. The `convoy_gate` envelope's `environment` and `shell`
-  advisories say which shell ran and flag these. The same `[[checks]]` run after every PR. A
+  advisories say which shell ran and flag these. A check's environment is the host's, then the
+  file's `[env]`, then its own `env`; only the names reach the envelope, and no secret belongs
+  in the file (the formats document has the rules). A
   check may declare `repair_hint = "..."` — a one-line repair recipe (e.g. the project's
   regeneration command for a generated-artifact freshness check) appended verbatim to
   the fix spawn's brief when that check fails, so the repair does not depend on the

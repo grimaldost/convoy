@@ -15,6 +15,18 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) A series can set the environment of its checks, and the envelope shows
+  the locale (CONV-B86).** A check inherited whatever shell started the gate, so a locale or a
+  cache variable could change a verdict with no place in the series to fix it, and the envelope
+  named `LANG` alone. A top-level `[env]` table and an `env` table on a check, string values, are
+  now set over the host's environment in that order, the check's winning, by `run` and `gate`
+  alike. `${CONVOY_*}` expands in a value as in `run`; a name that is not an ASCII identifier,
+  a NUL, any other `${...}`, and two names of one table that differ only in case are refused,
+  and no message quotes a value. On Windows a file's name replaces the host's in any case. Each
+  check entry gains `env_names`, the sorted names the file set, and `environment` gains `lc_all`
+  and `lc_ctype`. Values appear in no envelope field or record file; what a command prints is
+  its own, so keep no secret in the file. A file that already carried an `env` table, ignored until
+  now, has it applied, or refused when it is not as above. An earlier convoy ignores it.
 - **(consumer-affecting) A check can hold from one phase on, and a gate can run chosen checks
   (CONV-B85).** A check that should hold from one PR onward had to list every later phase, a
   list that drifted as PRs were added. `phases_from = "<phase>"` on a `[[checks]]` table now

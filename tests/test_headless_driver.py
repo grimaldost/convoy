@@ -2248,3 +2248,36 @@ def test_a_spawn_with_no_external_writes_fires_no_hook(harness: Harness) -> None
     )
 
     assert 'external_writes' not in rec.names()
+
+
+def test_a_run_gives_its_checks_the_env_and_records_no_value(harness: Harness) -> None:
+    """The gate of a run sees the variables; its ledger, summary and fix brief show none."""
+    planted = 'zz-planted-value-91c4'
+    red = f'"{sys.executable}" -c "import os,sys; sys.exit(1 if os.environ.get(\'TOKEN\') else 3)"'
+    series = replace(
+        _one_pr_series(harness.series),
+        review=Review(blocking=True, max_fix_attempts=1),
+        checks=(Check(name='red', run=red, blocking=True, env={'TOKEN': planted}),),
+    )
+    spawn = FakeSpawn([ok_result(), ok_result()])
+    outcome = run_series(
+        series,
+        harness.repo,
+        spawn=spawn,
+        git=harness.git,
+        gate_runner=harness.gate_runner,
+        telemetry=TelemetryWriter(harness.outputs / 'spawns.jsonl'),
+        run_id='run-env',
+    )
+
+    ledger = (harness.outputs / 'spawns.jsonl').read_text(encoding='utf-8')
+    assert outcome == RunOutcome('blocked', False, EXIT_BLOCKED)
+    assert 'exited 1' in ledger
+    assert planted not in ledger
+    assert len(spawn.calls) == 2
+    assert not [request for request, _ in spawn.calls if planted in repr(request)]
+    assert planted not in json.dumps(
+        summarize_run(
+            harness.outputs / 'spawns.jsonl', run_id='run-env', series_id=series.id, outcome=outcome
+        )
+    )

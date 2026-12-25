@@ -13,7 +13,7 @@ import difflib
 import os
 import re
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import ItemsView, Iterator, KeysView, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -68,10 +68,20 @@ _KNOWN_GOVERNANCE_KEYS = frozenset(
 # there still loads, and is told in an advisory (``unread_key_advisories``): a key added to
 # either place is added here too.
 _KNOWN_TOP_LEVEL_KEYS = frozenset(
-    {'series', 'branches', 'paths', 'governance', 'review', 'checks', 'prs'}
+    {'series', 'branches', 'paths', 'governance', 'review', 'env', 'checks', 'prs'}
 )
 _KNOWN_CHECK_KEYS = frozenset(
-    {'name', 'run', 'blocking', 'independent', 'asset', 'repair_hint', 'phases', 'phases_from'}
+    {
+        'name',
+        'run',
+        'blocking',
+        'independent',
+        'asset',
+        'repair_hint',
+        'phases',
+        'phases_from',
+        'env',
+    }
 )
 # Said of an unread check key instead of the nearest name, when there is more to say.
 _UNREAD_CHECK_KEY_NOTES = {
@@ -147,6 +157,48 @@ class Review:
     max_fix_attempts: int
 
 
+class CheckEnv:
+    """The variables a file sets for one check: unchangeable, and its text shows no value.
+
+    Its ``repr`` shows the names alone. It reads like a mapping, ``dict(env)`` included, and is
+    deliberately not a ``Mapping``: a comparison that knows one, such as a test runner's report
+    of a failed ``==``, lists its items, values and all. It hashes, so :class:`Check` does.
+    """
+
+    __slots__ = ('_values',)
+
+    def __init__(self, values: Mapping[str, str] | None = None) -> None:
+        self._values = dict(sorted((values or {}).items()))
+
+    def keys(self) -> KeysView[str]:
+        return self._values.keys()
+
+    def items(self) -> ItemsView[str, str]:
+        return self._values.items()
+
+    def __getitem__(self, name: str) -> str:
+        return self._values[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, CheckEnv):
+            return self._values == other._values
+        if isinstance(other, Mapping):
+            return self._values == dict(other)
+        return NotImplemented
+
+    def __hash__(self) -> int:
+        return hash(tuple(self._values.items()))
+
+    def __repr__(self) -> str:
+        return f'CheckEnv(names={list(self._values)})'
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
@@ -169,6 +221,13 @@ class Check:
     # declares is a pre-flight problem, since a typo would silently disable the check.
     # A file's ``phases_from`` is resolved into this at load, so nothing else reads it.
     phases: tuple[str, ...] = ()
+    # What the file sets in this check's environment: its ``env`` over the file's ``[env]``,
+    # merged at load. Always a :class:`CheckEnv`, whose text shows no value: a plain
+    # mapping given here is copied into one.
+    env: CheckEnv = field(default_factory=CheckEnv)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, 'env', CheckEnv(dict(self.env)))
 
 
 # What a gate-only invocation waits on a check for when the file names no timeout.
@@ -531,7 +590,7 @@ _SHELL_SYNTAX = re.compile('[\x00-\x1f"\'`$;&|<>]')
 
 
 def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
-    """Expand ``${CONVOY_*}`` references in a check's ``run`` or ``asset`` from *env*.
+    """Expand ``${CONVOY_*}`` references in a check's ``run``, ``asset`` or ``env`` from *env*.
 
     Only the braced form of a ``CONVOY_``-prefixed name expands; ``$NAME`` and ``%NAME%``
     pass through untouched, so a command keeps its own shell syntax on either platform,
@@ -566,7 +625,73 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
     return _ENV_REF.sub(_resolve, value)
 
 
-def _parse_check(data: Mapping[str, Any], index: int, env: Mapping[str, str]) -> Check:
+# A name in ``[env]`` or in a check's ``env``. ASCII letters only, matched in full.
+_ENV_NAME = re.compile('[A-Za-z_][A-Za-z0-9_]*')
+# Any ``${...}``, so that one which is not a ``${CONVOY_*}`` reference is seen.
+_ANY_REFERENCE = re.compile('[$][{]([^}]*)[}]')
+
+
+def _parse_env(
+    data: Mapping[str, Any], env: Mapping[str, str], where: str, table: str
+) -> dict[str, str]:
+    """The ``env`` table of *data*, checked and expanded; ``{}`` when it has none.
+
+    *table* is what the file calls it, for messages. A value may be a secret, so no message
+    quotes one or a part of one: it names the key and what is wrong, and at most the name of a
+    ``CONVOY_`` variable. Any other ``${...}`` is refused, not left to stand as ``run`` leaves
+    the forms a shell reads, and not quoted, since it may be part of a secret.
+    """
+    if 'env' not in data:
+        return {}
+    values = data['env']
+    if not isinstance(values, Mapping):
+        raise SpecError(
+            f'{where}: {"env"!r} must be a table of name = "value", got {type(values).__name__}'
+        )
+    parsed: dict[str, str] = {}
+    spelled: dict[str, str] = {}
+    for name, value in cast('Mapping[str, Any]', values).items():
+        if not _ENV_NAME.fullmatch(name):
+            raise SpecError(
+                f'{table}: {name!r} is not a variable name: ASCII letters, digits and _, '
+                'not starting with a digit'
+            )
+        other = spelled.setdefault(name.upper(), name)
+        if other != name:
+            raise SpecError(
+                f'{table}: {other!r} and {name!r} differ only in case; Windows reads them as '
+                'one variable, so keep one'
+            )
+        if not isinstance(value, str):
+            raise SpecError(f'{table}: {name!r} must be a string, got {type(value).__name__}')
+        if '\x00' in value:
+            raise SpecError(
+                f'{table}: {name!r} holds a NUL character, which no environment variable can'
+            )
+        for inside in _ANY_REFERENCE.findall(value):
+            if not (_ENV_NAME.fullmatch(inside) and inside.startswith('CONVOY_')):
+                raise SpecError(
+                    f'{table}: {name!r} holds a reference that is not expanded; only '
+                    '${CONVOY_*} variables are'
+                )
+        parsed[name] = expand_env(value, env, table, name)
+    return parsed
+
+
+def _merged_env(shared: Mapping[str, str], own: Mapping[str, str]) -> dict[str, str]:
+    """A check's ``env`` over the file's ``[env]``.
+
+    A name the check repeats in another case drops the file's entry, on every platform, so that
+    one file gives a check the same variables everywhere.
+    """
+    taken = {name.upper() for name in own}
+    kept = {name: value for name, value in shared.items() if name.upper() not in taken}
+    return {**kept, **own}
+
+
+def _parse_check(
+    data: Mapping[str, Any], index: int, env: Mapping[str, str], shared: Mapping[str, str]
+) -> Check:
     where = f'[[checks]][{index}]'
     blocking = _require_bool(data, 'blocking', where)
     independent = _require_bool(data, 'independent', where) if 'independent' in data else False
@@ -591,6 +716,7 @@ def _parse_check(data: Mapping[str, Any], index: int, env: Mapping[str, str]) ->
         asset='' if asset is None else asset,
         repair_hint='' if repair_hint is None else repair_hint,
         phases=phases,
+        env=CheckEnv(_merged_env(shared, _parse_env(data, env, where, f'{where}.env'))),
     )
 
 
@@ -737,7 +863,10 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
 
     check_tables = _require_table_array(data, 'checks', 'series.toml')
     resolved_env = os.environ if env is None else env
-    checks = tuple(_parse_check(table, i, resolved_env) for i, table in enumerate(check_tables))
+    shared = _parse_env(data, resolved_env, 'series.toml', '[env]')
+    checks = tuple(
+        _parse_check(table, i, resolved_env, shared) for i, table in enumerate(check_tables)
+    )
 
     pr_tables = _require_table_array(data, 'prs', 'series.toml')
     prs = tuple(_parse_pr(table, i) for i, table in enumerate(pr_tables))
@@ -816,7 +945,7 @@ def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
 def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSpec:
     """Parse TOML *text* into the subset a gate-only invocation needs.
 
-    Accepts a full series.toml unchanged — ``[[checks]]`` and ``[governance]
+    Accepts a full series.toml unchanged — ``[[checks]]``, ``[env]`` and ``[governance]
     timeout_seconds`` are read, every *orchestration* field is ignored — and equally a
     minimal file carrying only ``[series] id`` and ``[[checks]]``. One exception: when a
     check carries ``phases_from``, the ``id`` and ``phase`` of each ``[[prs]]`` table are
@@ -843,7 +972,10 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     if not check_tables:
         raise SpecError('series.toml: [[checks]] must declare at least one check')
     resolved_env = os.environ if env is None else env
-    checks = tuple(_parse_check(table, i, resolved_env) for i, table in enumerate(check_tables))
+    shared = _parse_env(data, resolved_env, 'series.toml', '[env]')
+    checks = tuple(
+        _parse_check(table, i, resolved_env, shared) for i, table in enumerate(check_tables)
+    )
     seen: set[str] = set()
     for check in checks:
         if check.name in seen:
@@ -872,9 +1004,11 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
 def _check_table(check: Check) -> dict[str, Any]:
     """One ``[[checks]]`` table for ``dump_series``.
 
-    ``asset``, ``repair_hint`` and ``phases`` are omitted when empty (each re-parses as
-    its own empty default), so a check that never used them round-trips to the same
-    minimal table. ``phases`` is the resolved list, so no ``phases_from`` is written.
+    ``asset``, ``repair_hint``, ``phases`` and ``env`` are omitted when empty (each
+    re-parses as its own empty default), so a check that never used them round-trips to the
+    same minimal table. ``phases`` is the resolved list, so no ``phases_from`` is written.
+    ``env`` is the merged one, values included, so no ``[env]`` is written: the dump is a
+    series file, not a record.
     """
     table: dict[str, Any] = {
         'name': check.name,
@@ -888,6 +1022,8 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['repair_hint'] = check.repair_hint
     if check.phases:
         table['phases'] = list(check.phases)
+    if check.env:
+        table['env'] = dict(check.env)
     return table
 
 

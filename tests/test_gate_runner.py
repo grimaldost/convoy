@@ -7,7 +7,11 @@ timeout). ``sys.executable`` is reused so every command runs under the same
 interpreter as the test.
 """
 
+import json
+import os
 import sys
+import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,7 +19,8 @@ from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, start_timeouts_when
 from survivors import PRINTED, surviving_process, wait_for_file
 
 from convoy.core.gate import CheckResult
-from convoy.core.spec import Check
+from convoy.core.spec import Check, load_gate_spec, load_series
+from convoy.interface import gate_runner
 from convoy.interface.gate_runner import SubprocessGateRunner, gate_env
 
 _PY = sys.executable
@@ -441,3 +446,117 @@ def test_output_truncated_says_whether_the_tail_leaves_anything_out(
     assert result.output_truncated is truncated
     assert (result.output_tail == f'{stream}:\n' + 'x' * length) is not truncated
     assert result.output_path is None
+
+
+# --- the environment the file sets for a check --------------------------------------------
+
+
+def test_gate_env_applies_the_file_s_variables_over_the_host_s() -> None:
+    env = gate_env({'KEPT': 'host', 'BOTH': 'host'}, {'BOTH': 'file', 'NEW': 'file'})
+    assert env == {'KEPT': 'host', 'BOTH': 'file', 'NEW': 'file'}
+
+
+def test_a_launcher_variable_the_file_sets_stands() -> None:
+    host = {'VIRTUAL_ENV': '/host/.venv', 'UV_PROJECT': '/host'}
+    assert gate_env(host, {'VIRTUAL_ENV': '/author/.venv'}) == {'VIRTUAL_ENV': '/author/.venv'}
+
+
+@pytest.mark.parametrize(
+    ('windows', 'expected'),
+    [(True, {'Path': 'file'}), (False, {'PATH': 'host', 'Path': 'file'})],
+)
+def test_gate_env_compares_names_as_the_platform_does(
+    windows: bool, expected: dict[str, str]
+) -> None:
+    assert gate_env({'PATH': 'host'}, {'Path': 'file'}, windows=windows) == expected
+
+
+def test_gate_env_compares_names_by_this_platform_s_rule_by_default() -> None:
+    env = gate_env({'PATH': 'host'}, {'Path': 'file'})
+    assert env == gate_env({'PATH': 'host'}, {'Path': 'file'}, windows=sys.platform == 'win32')
+
+
+def _dump_env(tmp_path: Path, env: dict[str, str]) -> dict[str, str]:
+    """What a check whose file sets *env* finds in its environment."""
+    (tmp_path / 'dump.py').write_text(
+        'import json, os\nwith open("seen.json", "w", encoding="utf-8") as out:\n'
+        '    json.dump(dict(os.environ), out)\n',
+        encoding='utf-8',
+    )
+    check = Check(name='dump', run=f'"{_PY}" dump.py', blocking=True, env=env)
+    (result,) = SubprocessGateRunner().run(tmp_path, [check])
+    assert result.passed, result.detail
+    return json.loads((tmp_path / 'seen.json').read_text(encoding='utf-8'))
+
+
+def test_a_check_sees_the_variables_set_for_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv('CONVOY_ENV_PROBE_HOST', 'host')
+    monkeypatch.setenv('VIRTUAL_ENV', '/host/.venv')
+    seen = _dump_env(
+        tmp_path,
+        {'CONVOY_ENV_PROBE_FILE': 'two words; "quoted" \u00e9\nline', 'VIRTUAL_ENV': '/author'},
+    )
+    assert seen['CONVOY_ENV_PROBE_FILE'] == 'two words; "quoted" \u00e9\nline'
+    assert seen['CONVOY_ENV_PROBE_HOST'] == 'host'
+    assert seen['VIRTUAL_ENV'] == '/author'
+
+
+def test_a_name_in_another_case_replaces_the_host_s_on_windows_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One variable on Windows, where names ignore case; two on POSIX, where they do not."""
+    monkeypatch.setenv('CONVOY_ENV_CASE', 'host')
+    seen = _dump_env(tmp_path, {'Convoy_Env_Case': 'file'})
+    found = {name: value for name, value in seen.items() if name.upper() == 'CONVOY_ENV_CASE'}
+    if sys.platform == 'win32':
+        assert list(found.values()) == ['file']
+    else:
+        assert found == {'CONVOY_ENV_CASE': 'host', 'Convoy_Env_Case': 'file'}
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_both_loaders_give_the_runner_the_same_environment(tmp_path: Path, load: Callable) -> None:
+    """``load_series`` with this runner is what a run gates with."""
+    (tmp_path / 'probe.py').write_text(
+        'import os, sys\n'
+        'seen = (os.environ.get("FROM_FILE"), os.environ.get("FROM_CHECK"))\n'
+        'sys.exit(0 if seen == ("file", "check") else 1)\n',
+        encoding='utf-8',
+    )
+    text = (
+        '[series]\nid = "s"\nversion = "1"\n[branches]\nbase = "b"\nintegration = "i"\n'
+        '[paths]\nprompts = "p"\noutputs = "o"\n[governance]\nmodel = "m"\neffort = "low"\n'
+        'permission_mode = "default"\ntimeout_seconds = 60\n'
+        '[governance.budgets]\nimplementation = 1\nreview = 1\nfix = 1\n'
+        '[governance.tools]\nimplementation = []\nreview = []\nfix = []\n'
+        '[review]\nmax_fix_attempts = 0\n[env]\nFROM_FILE = "file"\n'
+        f"[[checks]]\nname = 'probe'\nrun = '\"{_PY}\" probe.py'\nblocking = true\n"
+        'env = { FROM_CHECK = "check" }\n'
+        '[[prs]]\nid = "a"\nbranch = "a"\nprompt = "a.md"\nphase = "core"\n'
+    )
+    (result,) = SubprocessGateRunner(60).run(tmp_path, load(text).checks)
+    assert result.passed, result.detail
+
+
+def test_a_value_the_system_cannot_encode_is_refused_without_being_quoted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On POSIX a locale that is not UTF-8 cannot write every value into an environment."""
+    real = os.fsencode
+
+    def fsencode(value: str) -> bytes:
+        if 'planted' in value:
+            raise UnicodeEncodeError('latin-1', value, 0, 1, 'ordinal not in range(256)')
+        return real(value)
+
+    monkeypatch.setattr(gate_runner.os, 'fsencode', fsencode)
+    check = Check(name='a', run='exit 0', blocking=True, env={'TOKEN': 'planted-\u20ac'})
+    with pytest.raises(OSError) as refused:
+        SubprocessGateRunner().run(tmp_path, [check])
+    monkeypatch.undo()
+    shown = ''.join(traceback.format_exception(refused.value))
+    assert 'TOKEN' in str(refused.value)
+    assert 'planted' not in str(refused.value)
+    assert 'UnicodeEncodeError' not in shown
