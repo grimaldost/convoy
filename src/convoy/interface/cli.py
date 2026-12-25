@@ -156,9 +156,10 @@ def _workspace_or_exit(workspace: Path | None) -> Path:
     return resolved
 
 
-# The four tables that only an orchestration series has. ``load_gate_spec`` reads none
-# of them, so a file carrying any one of them is a series whatever else is wrong with it,
-# and must never be answered with a gate's narrower yes. ``[governance]`` is absent from
+# The four tables that mark an orchestration series. ``load_gate_spec`` reads none of the
+# first three, and of ``[[prs]]`` only the ``id`` and ``phase``, for a check carrying
+# ``phases_from``. A file carrying any one of them is a series whatever else is wrong with
+# it, and must never be answered with a gate's narrower yes. ``[governance]`` is absent from
 # the set on purpose: the gate loader does read one field from it, so a gate-only file
 # may legitimately carry it.
 _SERIES_ONLY_TABLES = frozenset({'branches', 'paths', 'review', 'prs'})
@@ -184,9 +185,10 @@ def _validate_gate_only_or_exit(
     """Validate ``text`` as a gate-only file, or report the series failure it really is.
 
     Reached only when :func:`load_series` has already refused ``text``. The gate loader
-    reads just ``[series] id``, ``[[checks]]`` and one ``[governance]`` field, so it
-    accepts any series whose defect lies in a section it ignores — which would turn every
-    broken orchestration file into a passing gate. ``_is_gate_shaped`` is the guard: a
+    reads ``[series] id``, ``[[checks]]``, one ``[governance]`` field and, only for a check
+    carrying ``phases_from``, the ``id`` and ``phase`` of ``[[prs]]``, so it accepts any
+    series whose defect lies in what it does not read — which would turn every such broken
+    orchestration file into a passing gate. ``_is_gate_shaped`` is the guard: a
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is reported as
     the broken series it is, exit code included.
 
@@ -338,8 +340,10 @@ def validate(
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is an
     orchestration series, so a defect anywhere in it is reported as a broken series —
     the series loader's message and exit ``3``, never a gate's pass. Without that guard
-    the gate loader, which ignores all four sections, would validate any series that had
-    quietly lost one.
+    the gate loader, which ignores ``[branches]``, ``[paths]`` and ``[review]`` and reads
+    ``[[prs]]`` only for ``phases_from``, would validate any series that had quietly lost
+    one. So a checks-only file whose check carries ``phases_from`` needs ``[[prs]]`` and is
+    judged here as a series, although ``convoy gate`` runs it.
     """
     text = _read_or_exit(series_file)
     try:

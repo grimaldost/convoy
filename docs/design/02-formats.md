@@ -116,7 +116,8 @@ Per-PR governance follows four rules:
   check, when it names no `[[prs]].phase` or the file has no `[[prs]]` (the message gives the
   declared phases and, for a PR's `id`, that PR's phase), and when a later table's phase is
   blank. A gate-only load reads the `id` and `phase` of `[[prs]]` for a file that carries
-  `phases_from`, and otherwise does not look at them.
+  `phases_from`, and otherwise does not look at them. The key therefore needs `[[prs]]`, and
+  `convoy validate` then judges the file as a full series, although `convoy gate` runs it.
 - **A `phases` tag no PR declares is a load-time-adjacent pre-flight error.** A typo
   would reduce the check to gating nothing, and a check that never runs is worse than a
   missing one, because the series still looks gated. A PR that *no blocking check*
@@ -424,9 +425,10 @@ no blocking check. An empty `checks` list names nothing, as an empty `phases` li
 
 The full envelope and the brief one carry `partial`: true exactly when the checks were selected
 by name, also when the names cover every check. `outcome`, `ok` and the exit code keep their
-meaning for the checks that ran, so a caller that needs the whole gate reads `partial` too. In
-plain text `convoy gate` says on stderr that the run was partial and how many of the file's
-checks ran. The usage envelope has no `partial`.
+meaning for the checks that ran. `partial: false` does not say that the whole gate ran: a run
+narrowed by phase answers false too, and the full envelope's `phases` and `counts` show it (the
+brief one has neither). In plain text `convoy gate` says on stderr that the run was partial and
+how many of the file's checks ran. The usage envelope has no `partial`.
 
 ## The record of a gate — the run folder
 

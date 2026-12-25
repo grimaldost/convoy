@@ -80,6 +80,8 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
 - **Every phase tag you put in a prompt must appear in some check's `phases`,** listed there or
   reached by its `phases_from`. A tag no check declares makes the gate refuse to run (outcome
   `usage`), because a green from the remaining checks would look gated while it never was.
+- `phases_from` needs `[[prs]]` tables in the gate file, and `convoy validate` then judges that
+  file as a full series, although `convoy gate` and the hook run it.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
 - `timeout_seconds` is read from `[governance]` and bounds each check (default 300). The
   checks together should fit the gate budget of 1500 s, because Claude Code kills a hook at

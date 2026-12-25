@@ -22,7 +22,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   in file order (a run executes `depends_on` order), joined with any `phases` the check lists.
   Both loaders resolve it into `phases` when the file loads; a value that names no phase, or
   stands in a file without `[[prs]]`, is refused. An earlier convoy does not read the key: it
-  runs the check after every PR.
+  runs such a check after every PR, or only for the `phases` it also lists.
   `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
   checks alone, in declaration order, under the same guards. A name no check has, and a name
   together with a phase tag, are usage refusals (exit 3). The full envelope and the brief one
