@@ -1118,9 +1118,44 @@ def test_a_gate_not_selected_by_name_is_not_partial(
 
 
 def test_naming_every_check_is_still_a_selection_by_name(tmp_path: Path) -> None:
-    spec = _spec(_check('x', _OK))
+    spec = _spec(_check('x', _OK), _check('y', _OK))
 
-    assert run_gate(spec, tmp_path, names=('x',)).partial is True
+    outcome = run_gate(spec, tmp_path, names=('y', 'x'))
+
+    assert gate_envelope(spec, tmp_path, outcome)['partial'] is True
+    assert gate_brief_envelope(outcome)['partial'] is True
+
+
+def test_a_name_that_differs_only_in_case_is_unknown_beside_a_known_one(tmp_path: Path) -> None:
+    marker = tmp_path / 'ran'
+    spec = _spec(_check('suite', _touch(marker)))
+
+    with pytest.raises(UnknownCheckError, match="'Suite'"):
+        run_gate(spec, tmp_path, names=('suite', 'Suite'))
+
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ('declared', 'asked', 'shown_declared', 'shown_asked'),
+    [
+        ('max', 'm\u0430x', "'max'", "'m\\u0430x'"),
+        ('m\u0430x', 'max', "'m\\u0430x'", "'max'"),
+    ],
+    ids=['the asked name looks declared', 'the declared name looks plain'],
+)
+def test_names_that_look_alike_are_told_apart(
+    tmp_path: Path, declared: str, asked: str, shown_declared: str, shown_asked: str
+) -> None:
+    """U+0430, a Cyrillic letter, prints as the Latin ``a`` does."""
+    spec = _spec(_check(declared, _OK))
+
+    with pytest.raises(UnknownCheckError) as refused:
+        run_gate(spec, tmp_path, names=(asked,))
+
+    message = str(refused.value)
+    assert f'check name(s) {shown_asked} match no check' in message
+    assert f'declared: {shown_declared})' in message
 
 
 def test_an_unknown_check_name_is_refused_before_any_check_runs(tmp_path: Path) -> None:

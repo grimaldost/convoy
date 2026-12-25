@@ -1452,3 +1452,18 @@ def test_convoy_gate_refuses_a_selection_by_name_it_cannot_answer(
     result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file), **arguments))
 
     assert (result['outcome'], result['error_kind'], result['exit_code']) == ('usage', 'spec', 3)
+
+
+@pytest.mark.parametrize(
+    'names', [[''], [' first '], ['first', ''], ['first', 'second ']], ids=repr
+)
+def test_convoy_gate_takes_an_empty_or_padded_name_as_it_is_written(
+    tmp_path: Path, names: list[str]
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_only_toml(), encoding='utf-8')
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file), checks=names))
+
+    assert result['outcome'] == 'usage'
+    assert f'check name(s) {names[-1]!r} match no check' in result['error']

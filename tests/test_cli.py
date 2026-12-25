@@ -2500,14 +2500,31 @@ def test_gate_in_plain_text_says_nothing_of_a_whole_run(tmp_path: Path) -> None:
 def test_gate_refuses_a_selection_by_name_it_cannot_answer(
     tmp_path: Path, arguments: tuple[str, ...], said: str
 ) -> None:
-    result = _gate(tmp_path, _named_gate_file(tmp_path), *arguments, '--json')
+    # The named folder is outside the workspace, so an accepted gate would make it.
+    workspace, folder = tmp_path / 'ws', tmp_path / 'record'
+    workspace.mkdir()
+    result = _gate(
+        workspace, _named_gate_file(tmp_path), *arguments, '--json', '--log-dir', str(folder)
+    )
 
     assert result.exit_code == EXIT_USAGE
     envelope = json.loads(result.stdout)
     assert envelope['error_kind'] == 'spec'
     assert said in envelope['error']
-    assert envelope['log_dir'] is None
+    assert not folder.exists()
     assert '[ok ]' not in result.stderr
+
+
+@pytest.mark.parametrize('names', [('',), (' x ',), ('x', ''), ('x', 'y ')], ids=repr)
+def test_gate_takes_an_empty_or_padded_name_as_it_is_written(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    arguments = [argument for name in names for argument in ('--check', name)]
+
+    result = _gate(tmp_path, _named_gate_file(tmp_path), *arguments, '--json')
+
+    assert result.exit_code == EXIT_USAGE
+    assert f'check name(s) {names[-1]!r} match no check' in json.loads(result.stdout)['error']
 
 
 @pytest.mark.parametrize(('phase', 'selected'), [('a', False), ('b', True), ('c', True)])

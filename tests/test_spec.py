@@ -17,6 +17,7 @@ from convoy.core.spec import (
     Branches,
     Budgets,
     Check,
+    GateSpec,
     Governance,
     Paths,
     Review,
@@ -1069,3 +1070,13 @@ def test_phases_from_is_a_key_convoy_reads() -> None:
     text = _from_file('phases_from = "b"')
     assert load_gate_spec(text).advisories == ()
     assert spec_module.unread_key_advisories(text) == ()
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_each_check_resolves_its_own_phases_from(
+    load: Callable[[str], Series | GateSpec],
+) -> None:
+    second = '\n[[checks]]\nname = "last"\nrun = "true"\nblocking = true\nphases_from = "c"'
+    text = _from_file('phases_from = "b"' + second)
+
+    assert [check.phases for check in load(text).checks] == [('b', 'c'), ('c',)]

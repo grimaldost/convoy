@@ -880,9 +880,11 @@ def run_gate(
     had = [check.name for check in spec.checks]
     missing = [name for name in dict.fromkeys(names) if name not in had]
     if missing:
+        # ``ascii``, not ``repr``: a Cyrillic letter prints as the Latin one it looks like, and
+        # a refusal that shows the same word twice says nothing.
         raise UnknownCheckError(
-            f'check name(s) {", ".join(map(repr, missing))} match no check (declared: '
-            f'{", ".join(map(repr, had)) or "none"}) — the gate you named cannot run, and a '
+            f'check name(s) {", ".join(map(ascii, missing))} match no check (declared: '
+            f'{", ".join(map(ascii, had)) or "none"}) — the gate you named cannot run, and a '
             f'green from the remaining checks would not be the one you asked for'
         )
     declared = {phase for check in spec.checks for phase in check.phases}
