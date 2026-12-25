@@ -506,7 +506,7 @@ async def convoy_gate(
     failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when green),
     ``counts``, ``environment`` (``{shell, bash, lang}``: the shell the checks ran under and the
     host's ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; a
-    ``spec`` one for each key or table of the file that convoy does not read; on Windows ``shell``
+    ``spec`` one for each top-level name or check key convoy does not read; on Windows ``shell``
     advisories for a ``bash`` that is the WSL launcher and for a check opening with ``sh ``,
     ``bash `` or ``env ``; and a ``record`` advisory when the run's folder is absent or lacks a
     file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,

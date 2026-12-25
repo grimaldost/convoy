@@ -992,8 +992,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     envelope alone.
     ``advisories`` is always present, empty when there is nothing to say — the same
     read-unconditionally guarantee every other convoy envelope gives — as located
-    ``{kind, where, message}`` items: first those of kind ``spec``, what the file holds that
-    convoy does not read (``GateSpec.advisories``); then
+    ``{kind, where, message}`` items: first those of kind ``spec``, the top-level names and
+    check keys convoy does not read (``GateSpec.advisories``); then
     :func:`~convoy.core.gate.shell_advisories` over the selected checks, of kind ``shell``;
     then those of kind ``record``: why a run has no folder, or which of its files are missing
     or incomplete.

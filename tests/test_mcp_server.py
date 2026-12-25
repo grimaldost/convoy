@@ -1377,19 +1377,48 @@ def test_convoy_gate_and_the_hook_judge_the_same_worktree(
     assert tool['workspace'] == hooked.record['workspace'] == str(worktree.resolve())
 
 
-def test_an_untrusted_spec_refusal_offers_no_way_around_the_question(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize('status', ['untrusted', 'changed'])
+def test_a_refused_specs_message_offers_no_way_around_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
     """The refusal is read by the model, which chose the workspace: it names what the
     operator does, and no argument that skips the question."""
     monkeypatch.delenv('CLAUDE_PROJECT_DIR', raising=False)
     (tmp_path / '.convoy').mkdir()
-    (tmp_path / '.convoy' / 'gate.toml').write_text(_gate_only_toml(), encoding='utf-8')
+    spec = tmp_path / '.convoy' / 'gate.toml'
+    spec.write_text(_gate_only_toml(), encoding='utf-8')
+    if status == 'changed':
+        from convoy.interface.gate_service import trust_project
+
+        trust_project(tmp_path, dict(os.environ))
+        spec.write_text(_gate_only_toml(red=True), encoding='utf-8')
     result = asyncio.run(srv.convoy_gate(workspace=str(tmp_path)))
     assert result['outcome'] == 'usage'
     assert 'for the operator' in result['error']
+    assert status in result['error']
     assert 'convoy gate --trust' in result['error']
     assert 'series_file' not in result['error']
+
+
+def test_a_dry_run_says_nothing_about_keys_nobody_reads(tmp_path: Path) -> None:
+    """``validate`` alone tells a series about them: the run's pre-flight does not."""
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    prompts = tmp_path / 'prompts'
+    prompts.mkdir()
+    (prompts / 'pr1.md').write_text('do it')
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(
+        _series_toml(prompts, tmp_path / 'outputs').replace(
+            'blocking = true', 'blocking = true\ntimeout_seconds = 5'
+        )
+        + '\n[notes]\n'
+    )
+    result = asyncio.run(convoy_run(series_file=str(series_file), workspace=str(ws), dry_run=True))
+    assert result['outcome'] == 'validated'
+    said = ' '.join(a['message'] for a in result['advisories'])
+    assert 'timeout_seconds' not in said
+    assert 'notes' not in said
 
 
 def test_convoy_gate_checks_runs_the_named_checks_and_says_partial(tmp_path: Path) -> None:
