@@ -40,6 +40,18 @@ class UnknownPhaseError(GateUsageError):
     """
 
 
+class UnknownCheckError(GateUsageError):
+    """A requested check name is the name of no check — the named gate cannot run.
+
+    Running the names that do exist would answer a narrower question than the one asked,
+    and report it green.
+    """
+
+
+class MixedSelectionError(GateUsageError):
+    """Checks were named together with a phase tag: two selections, and no rule between them."""
+
+
 class AdvisoryOnlySelectionError(GateUsageError):
     """The selection contains no blocking check — nothing can block, so nothing gates.
 
@@ -181,6 +193,18 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
         for check in checks
         if not check.phases or any(phase in check.phases for phase in phases)
     )
+
+
+def checks_for_names(checks: Sequence[Check], names: Sequence[str]) -> tuple[Check, ...]:
+    """The checks named, in declaration order; no name selects the whole tuple.
+
+    A name given twice selects its check once. A name no check has selects nothing here;
+    the gate-only service refuses it before asking.
+    """
+    if not names:
+        return tuple(checks)
+    wanted = set(names)
+    return tuple(check for check in checks if check.name in wanted)
 
 
 # The launchers whose use under ``cmd.exe`` can fail in a way that costs a whole gate run: ``sh``

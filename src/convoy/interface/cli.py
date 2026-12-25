@@ -14,7 +14,7 @@ import typer
 from convoy import __version__
 from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
-from convoy.core.preflight import Problem
+from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
     Series,
     SpecError,
@@ -194,8 +194,8 @@ def _validate_gate_only_or_exit(
     the pair of refusals ``convoy gate`` can decide from the spec alone: a selection with
     no blocking check assures nothing, and a blocking independent check whose oracle is
     in-tree or absent makes the gate self-graded. Both are told before the checks cost
-    anything, in the gate's own words. The phase-dependent refusals are left to the gate,
-    which alone takes ``--phase``.
+    anything, in the gate's own words. The refusals that depend on a selection are left to
+    the gate, which alone takes ``--phase`` and ``--check``.
 
     When both loaders refuse, ``series_error`` is reported unchanged — a file that meant
     to be a series should not be told it is a bad gate.
@@ -319,9 +319,10 @@ def validate(
     independent-check asset isolation — are evaluated against ``--workspace`` (default:
     the current directory), so validate against the same tree you will run against.
 
-    Advisories (a PR that phase-scoped checks leave ungated, a key or table convoy does
-    not read) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the
-    exit stays 0, because an advisory describes an unusual series, not an invalid one.
+    Advisories (a PR that phase-scoped checks leave ungated, a PR whose phase no check
+    lists while another check is scoped, a key or table convoy does not read) print to stderr
+    and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0, because an
+    advisory describes an unusual series, not an invalid one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
     input ``convoy gate`` accepts — is validated as the gate it is rather than rejected
@@ -344,8 +345,9 @@ def validate(
         _validate_gate_only_or_exit(text, workspace, series_error, series_file)
         return
     report = preflight(series, _workspace_or_exit(workspace))
-    # The unread keys are said here alone, not by the pre-flight, so no run report has them.
-    advisories = (*unread_key_advisories(text), *report.advisories)
+    # The unread keys and the unlisted phases are said here alone, not by the pre-flight, so
+    # no run report has them.
+    advisories = (*unread_key_advisories(text), *report.advisories, *unlisted_phases(series))
     if advisories:
         typer.echo(format_advisories(advisories), err=True)
     if not report.clean:
@@ -406,8 +408,22 @@ def gate(
             help=(
                 'Run the checks a PR carrying this phase tag would be gated on — the '
                 'unscoped checks plus the ones scoped to it. Repeatable (tags union). '
-                'Without it, the whole gate runs. A tag no check declares is refused '
-                '(usage), not silently narrowed to a green.'
+                'Without it and without --check, the whole gate runs. A tag no check '
+                'declares is refused (usage), not silently narrowed to a green.'
+            ),
+        ),
+    ]
+    | None = None,
+    check: Annotated[
+        list[str],
+        typer.Option(
+            '--check',
+            metavar='NAME',
+            help=(
+                'Run only the check of this name. Repeatable; the named checks run in '
+                'the order the file declares them, each once, and the envelope says '
+                'partial. A name no check has, or --check with --phase, is refused '
+                '(usage).'
             ),
         ),
     ]
@@ -427,8 +443,9 @@ def gate(
         typer.Option(
             '--brief',
             help=(
-                'Print the compact envelope — {ok, outcome, repair_brief, convoy_version} '
-                '— as one JSON object, for a caller that reads the verdict inside a model '
+                'Print the compact envelope — {ok, outcome, repair_brief, partial, '
+                'convoy_version} — as one JSON object, for a caller that reads the verdict '
+                'inside a model '
                 'turn and wants nothing else in it. Usage paths print the usage envelope, '
                 'as under --json.'
             ),
@@ -500,6 +517,10 @@ def gate(
 
     A key or table of the file that convoy does not read is told on stderr, before the
     checks, and in the envelope's ``advisories``; it changes no verdict.
+
+    ``--check`` runs the named checks alone, with the guards and refusals of the whole
+    gate. The envelope then says ``partial: true``, and plain output says so on stderr:
+    ``outcome`` and the exit code speak only for the checks that ran.
 
     Per-check narration goes to stderr; stdout carries the outcome word (``completed`` /
     ``blocked``), or exactly one JSON object under ``--json`` — on the usage paths too,
@@ -607,7 +628,7 @@ def gate(
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir)
     try:
-        outcome = run_gate(spec, target, phases, recorder=recorder)
+        outcome = run_gate(spec, target, phases, names=tuple(check or ()), recorder=recorder)
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
     except OSError as exc:
@@ -624,6 +645,11 @@ def gate(
         if not result.passed and result.detail:
             line += f' — {result.detail}'
         say(line)
+    if outcome.partial and not machine:
+        say(
+            f"partial run: {len(outcome.selected)} of the file's {len(spec.checks)} check(s) "
+            'ran, chosen by name'
+        )
     let_go_of_a_broken_stderr()
 
     if brief:

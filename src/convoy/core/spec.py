@@ -14,7 +14,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Any, cast
@@ -71,7 +71,7 @@ _KNOWN_TOP_LEVEL_KEYS = frozenset(
     {'series', 'branches', 'paths', 'governance', 'review', 'checks', 'prs'}
 )
 _KNOWN_CHECK_KEYS = frozenset(
-    {'name', 'run', 'blocking', 'independent', 'asset', 'repair_hint', 'phases'}
+    {'name', 'run', 'blocking', 'independent', 'asset', 'repair_hint', 'phases', 'phases_from'}
 )
 # Said of an unread check key instead of the nearest name, when there is more to say.
 _UNREAD_CHECK_KEY_NOTES = {
@@ -167,6 +167,7 @@ class Check:
     # which is what makes an incremental series runnable: an early PR is not gated on
     # a later phase's tests. Selection is ``core.gate.checks_for``; an entry no PR
     # declares is a pre-flight problem, since a typo would silently disable the check.
+    # A file's ``phases_from`` is resolved into this at load, so nothing else reads it.
     phases: tuple[str, ...] = ()
 
 
@@ -613,6 +614,66 @@ def _parse_pr(data: Mapping[str, Any], index: int) -> PR:
     )
 
 
+def _pr_phases(data: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """``(id, phase)`` of each ``[[prs]]`` table, in file order; empty for a file with none."""
+    if 'prs' not in data:
+        return []
+    return [
+        (
+            _require_str(table, 'id', f'[[prs]][{index}]'),
+            _require_str(table, 'phase', f'[[prs]][{index}]'),
+        )
+        for index, table in enumerate(_require_table_array(data, 'prs', 'series.toml'))
+    ]
+
+
+def _resolve_phases_from(
+    tables: Sequence[Mapping[str, Any]],
+    checks: Sequence[Check],
+    prs: Sequence[tuple[str, str]],
+) -> tuple[Check, ...]:
+    """*checks* with each ``phases_from`` of their *tables* written into their ``phases``."""
+    return tuple(
+        replace(check, phases=_phases_from(table, check, prs)) if 'phases_from' in table else check
+        for table, check in zip(tables, checks, strict=True)
+    )
+
+
+def _phases_from(
+    table: Mapping[str, Any], check: Check, prs: Sequence[tuple[str, str]]
+) -> tuple[str, ...]:
+    """The phases *check* lists, then those its ``phases_from`` stands for, without repeats.
+
+    ``phases_from`` stands for the phase it names and the phase of every ``[[prs]]`` table
+    after the first one carrying it, in the order of the file (not in ``depends_on`` order).
+    """
+    where = f'[[checks]] {check.name!r}'
+    start = _require_str(table, 'phases_from', where)
+    if not start.strip():
+        raise SpecError(f'{where}: {"phases_from"!r} must be non-empty')
+    phases = [phase for _, phase in prs]
+    if start not in phases:
+        declared = ', '.join(repr(phase) for phase in dict.fromkeys(phases)) or 'none'
+        why = ''
+        if not prs:
+            why = ', and the file has no [[prs]]'
+        elif (own := next((phase for pr_id, phase in prs if pr_id == start), None)) is not None:
+            why = f' ({start!r} is a PR id, whose phase is {own!r})'
+        raise SpecError(
+            f'{where}: phases_from {start!r} names no [[prs]].phase{why}; '
+            f'declared phases: {declared}'
+        )
+    reached = prs[phases.index(start) :]
+    for pr_id, phase in reached:
+        if not phase.strip():
+            # A blank tag cannot stand in ``phases``, and dropping it would ungate that PR.
+            raise SpecError(
+                f'{where}: phases_from {start!r} reaches a later table, and [[prs]] {pr_id!r} '
+                'has a blank phase; give it one'
+            )
+    return tuple(dict.fromkeys((*check.phases, *(phase for _, phase in reached))))
+
+
 _SHA256_HEX_LENGTH = 64
 
 
@@ -690,6 +751,8 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
                     f'[[prs]] {pr.id!r}: depends_on {dependency!r} is not a defined PR id'
                 )
 
+    checks = _resolve_phases_from(check_tables, checks, [(pr.id, pr.phase) for pr in prs])
+
     spec_path, spec_sha256 = _parse_spec_pin(series_table)
     return Series(
         id=_require_str(series_table, 'id', '[series]'),
@@ -755,7 +818,9 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
 
     Accepts a full series.toml unchanged — ``[[checks]]`` and ``[governance]
     timeout_seconds`` are read, every *orchestration* field is ignored — and equally a
-    minimal file carrying only ``[series] id`` and ``[[checks]]``. The check tables go
+    minimal file carrying only ``[series] id`` and ``[[checks]]``. One exception: when a
+    check carries ``phases_from``, the ``id`` and ``phase`` of each ``[[prs]]`` table are
+    read to resolve it; without one, ``[[prs]]`` is not looked at. The check tables go
     through the same parser as :func:`load_series`, so a check means exactly the same
     thing to ``gate`` as to ``run``. Raises ``SpecError`` on any invalid input,
     including malformed TOML, a missing id, an empty or absent ``[[checks]]``, a
@@ -787,6 +852,8 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
                 f'reports results by name, so a collision is silently ambiguous'
             )
         seen.add(check.name)
+    if any('phases_from' in table for table in check_tables):
+        checks = _resolve_phases_from(check_tables, checks, _pr_phases(data))
 
     timeout = DEFAULT_GATE_TIMEOUT_SECONDS
     if 'governance' in data:
@@ -807,7 +874,7 @@ def _check_table(check: Check) -> dict[str, Any]:
 
     ``asset``, ``repair_hint`` and ``phases`` are omitted when empty (each re-parses as
     its own empty default), so a check that never used them round-trips to the same
-    minimal table.
+    minimal table. ``phases`` is the resolved list, so no ``phases_from`` is written.
     """
     table: dict[str, Any] = {
         'name': check.name,

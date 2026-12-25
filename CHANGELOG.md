@@ -15,6 +15,20 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) A check can hold from one phase on, and a gate can run chosen checks
+  (CONV-B85).** A check that should hold from one PR onward had to list every later phase, a
+  list that drifted as PRs were added. `phases_from = "<phase>"` on a `[[checks]]` table now
+  stands for that phase and the phase of every `[[prs]]` table after the first one carrying it,
+  in file order (a run executes `depends_on` order), joined with any `phases` the check lists.
+  Both loaders resolve it into `phases` when the file loads; a value that names no phase, or
+  stands in a file without `[[prs]]`, is refused. An earlier convoy does not read the key: it
+  runs the check after every PR.
+  `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
+  checks alone, in declaration order, under the same guards. A name no check has, and a name
+  together with a phase tag, are usage refusals (exit 3). The full envelope and the brief one
+  gain `partial`, always present and true exactly when the checks were selected by name; in
+  plain text the CLI says so on stderr. `convoy validate` also advises, with kind `gate`, a PR
+  whose phase no check lists in a series that scopes a check; a run and its dry run do not.
 - **(consumer-affecting) The gate says what it does not read (CONV-B84).** A key convoy does not
   know was dropped without a word, so `timeout_seconds` written on a check did nothing and nothing
   said so. A top-level key or table, or a key of a `[[checks]]` table, that convoy does not read now

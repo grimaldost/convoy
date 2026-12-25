@@ -122,10 +122,10 @@ with the `run_id` it returns.
   `[[checks]]`.
 - `workspace` (required) — absolute path to the tree to gate — the checks run there.
   Convoy writes nothing in it, creates no branch and takes no lock.
-- `phases` (default `[]`) — optional phase tags. Empty runs the whole gate; tags run
-  exactly the checks a PR carrying them would be gated on (the unscoped checks plus
-  the ones scoped to a named tag). Tags selecting zero checks are refused as a usage
-  error rather than answered green.
+- `phases`, `checks` (default `[]`) — what to run; both empty runs the whole gate. Phase
+  tags run what a PR carrying them would be gated on. Check names (CLI `--check`, repeatable)
+  run those alone, each once, in file order, with the same guards, and the result says
+  `partial: true`. An unknown tag or name, or a name with a tag, is a usage refusal.
 - `log_dir` (default: a new folder in `$CONVOY_GATE_LOG_ROOT`, else in the system's temporary
   folder) — absolute path of the folder for the run's record. It must be empty or absent, and
   outside the workspace, or the gate is refused.
@@ -165,7 +165,8 @@ neither a `model` nor a known `tier`.
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
-key or table of the file that convoy does not read, which the dry run leaves out). Today
+key or table of the file that convoy does not read and, when a check is scoped, one for each
+PR whose phase no check lists, both of which the dry run leaves out). Today
 there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
 declaring an `asset` on a lane that will never read it; a blocking gate that is
 path-scoped away from test files present in the workspace, so a green gate is a narrower
@@ -304,7 +305,8 @@ not there for the run.
 written, and the `series_file` / `workspace` to hand straight to `convoy_run`.
 
 **`convoy_gate`** — the gate envelope: `ok`, `outcome` (`completed` | `blocked` |
-`usage`), `series_id`, `workspace` (resolved absolute), `phases`, `checks` (one
+`usage`), `series_id`, `workspace` (resolved absolute), `phases`, `partial` (true exactly
+when check names chose what ran; `outcome` and `exit_code` speak for those alone), `checks` (one
 `{name, passed, blocking, independent, phases, exit_code, timed_out, detail, command,
 duration_s, output_tail, output_truncated, output_path}` per selected check — the structured
 fields for branching,
@@ -335,7 +337,7 @@ blocking red), and `convoy_version` (the engine that produced the envelope). A r
 invocation returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind,
 error, exit_code: 3, log_dir, series_id?}`. The CLI twin `convoy gate --json` prints these same
 objects, usage paths included. `brief=true` (CLI `--brief`) returns only `{ok, outcome,
-repair_brief, convoy_version}` — for reading the verdict inside a model turn with nothing
+repair_brief, partial, convoy_version}` — for reading the verdict inside a model turn with nothing
 else in it. `series_file` is optional: omitted, the project spec is used and must be
 trusted on this machine (`convoy gate --trust`), the same standard the hook holds —
 `$CONVOY_GATE_SPEC` when the launching process set it (a missing file is refused, never
@@ -512,10 +514,10 @@ a stored verdict still interpretable once the shape grows.
 
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
 asked a question, and an invocation that cannot produce a meaningful answer is refused
-(`outcome: "usage"`) rather than answered. Four refusals, beside that of a `log_dir` that
-cannot be used: a phase tag no check
-declares (a typo must not silently narrow the gate to the unscoped checks and go
-green); a selection with no blocking check (nothing in it can say no, so `completed`
+(`outcome: "usage"`) rather than answered. The refusals, beside that of a `log_dir` that
+cannot be used: a phase tag or check name the file does not declare (a typo must not silently
+narrow the gate and go green); a check name with a phase tag (neither selection would say
+which one decided); a selection with no blocking check (nothing in it can say no, so `completed`
 would assure nothing — inside a series the same condition is the author's declared
 choice and pre-flight merely advises); an empty selection; and a blocking independent
 check whose isolation is not backed (the run reports that identical defect at
@@ -549,7 +551,7 @@ least one entry.
 | `[governance.budgets]` | `implementation`, `review`, `fix` (USD numbers) | all three required; each must be **> 0** (a `0` budget is rejected — it would disable the spend cap) |
 | `[governance.tools]` | `implementation`, `review`, `fix` (arrays of tool names) | all three required; the per-role tool allow-list |
 | `[review]` | `blocking` (bool, optional, default `false`), `max_fix_attempts` (int) | `max_fix_attempts` bounds the repair loop (`0` = a blocking red halts immediately); `blocking` is reserved and optional — see "What blocks a merge" below |
-| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags) | the gate; a check runs after **every** PR unless `phases` scopes it — see "Scoping checks by phase" |
+| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`) | the PR DAG |
 
 - **`model` vs `tier`, and where the lineup comes from.** Resolution order, strongest
@@ -591,9 +593,10 @@ least one entry.
   CLI only *warns* on a level it does not know and then runs at its own default, so an
   unchecked typo would leave the series file and the ledger both naming a level nothing ran
   at. The resolved value is recorded on each `spawn_complete` line.
-- **Required vs optional.** Every field in the table is required except nine, which
+- **Required vs optional.** Every field in the table is required except ten, which
   default: `[[checks]].independent` (`false`), `[[checks]].asset` (`''`, unused),
   `[[checks]].repair_hint` (`''`, no hint), `[[checks]].phases` (`[]`, gates every PR),
+  `[[checks]].phases_from` (unset),
   `[[prs]].depends_on` (`[]`), `[[prs]].model` / `.tier` / `.effort` (unset, inherit
   `[governance]`), and `[review].blocking` (`false`, reserved).
   `[[checks]].name`/`run`/`blocking` are all required.
@@ -658,16 +661,18 @@ least one entry.
   name = "full-suite"
   run = "python -m pytest -q"
   blocking = true
-  phases = ["extras"]      # the whole suite is only expected to pass by the last phase
+  phases_from = "extras"   # "extras" and the phase of every [[prs]] table after its first
   ```
 
-  Omit `phases` and the check gates everything, exactly as before. Scoping changes
+  `phases_from` follows the order of the file, not `depends_on`, and adds to any `phases`; it
+  needs the `[[prs]]` tables. Omit both and the check gates everything. Scoping changes
   which checks run, never what a red means — a blocking red still blocks, and a fix
   re-gate reuses that PR's own checks. Two things to know: a `phases` tag that no PR
   declares is a **pre-flight error** (a typo would silently make the check gate
   nothing), and a PR that ends up with no blocking check is **allowed but advised** —
   `convoy validate` prints an advisory naming it and still exits `0`, because that PR
-  integrates unverified.
+  integrates unverified. It also advises a PR whose phase no check lists: `--phase` with
+  that tag is refused.
 - **What blocks a merge.** The deterministic `[[checks]]` gate is the sole arbiter: a
   check with `blocking = true` that goes red blocks the merge and drives the bounded fix
   loop. `[review].blocking` is a reserved switch for an optional blocking LLM self-review

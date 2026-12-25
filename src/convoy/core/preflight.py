@@ -157,6 +157,33 @@ def ungated_prs(series: Series) -> list[Advisory]:
     return advisories
 
 
+def unlisted_phases(series: Series) -> list[Advisory]:
+    """An Advisory per PR whose phase is in no check's ``phases``, in a series that scopes one.
+
+    Gating such a PR by its tag (``--phase``) is refused, since no check carries the tag, even
+    though the unscoped checks gate the PR in a run. A PR with no blocking check at all is
+    :func:`ungated_prs`'s to name, and is not named again here.
+
+    ``convoy validate`` alone asks for it: :func:`~convoy.interface.preflight_probe.preflight`
+    leaves it out, so a run, its dry run and its report do not carry it.
+    """
+    listed = {phase for check in series.checks for phase in check.phases}
+    if not listed:
+        return []
+    return [
+        Advisory(
+            kind='gate',
+            where=f'[[prs]] {pr.id!r}',
+            message=(
+                f"no check's phases lists {pr.phase!r}, so gating by that tag (--phase) is "
+                'refused; a run gates this PR with the unscoped checks'
+            ),
+        )
+        for pr in series.prs
+        if pr.phase not in listed and any(check.blocking for check in checks_for(series.checks, pr))
+    ]
+
+
 def inert_assets(series: Series) -> list[Advisory]:
     """An Advisory per check that declares an ``asset`` nothing will ever look at.
 

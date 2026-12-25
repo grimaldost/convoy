@@ -3,7 +3,8 @@
 This is the fold both gate-only surfaces consume — the CLI's ``convoy gate`` and the MCP
 ``convoy_gate`` tool — so the two can never disagree about a verdict, an envelope, or an
 exit code. It reuses the run's own machinery end to end: selection is
-:func:`convoy.core.gate.checks_for_phases`, execution is
+:func:`convoy.core.gate.checks_for_phases` (or, by name,
+:func:`~convoy.core.gate.checks_for_names`), execution is
 :class:`~convoy.interface.gate_runner.SubprocessGateRunner`, and the verdict is
 :func:`convoy.core.gate.decide`. Nothing here spawns an agent, moves a branch, writes
 telemetry, or takes the workspace lock. Convoy itself writes nothing to the workspace —
@@ -16,14 +17,15 @@ What a run leaves is a folder outside the workspace, and only for a caller that 
 :func:`run_gate` a recorder: ``convoy gate`` and ``convoy_gate`` do, the hook does not
 (``convoy.interface.gate_record``).
 
-Four invocations are refused before anything executes, all mapped to a ``usage``
+Six invocations are refused before anything executes, all mapped to a ``usage``
 outcome rather than a verdict (:class:`~convoy.core.gate.GateUsageError` and its
 subclasses carry the reasons): an empty selection, a phase tag no check declares, a
-selection with no blocking check, and a blocking independent check whose isolation
-cannot be backed. The common thread: a gate-only caller asked a question, and each of
+check name no check has, a check name together with a phase tag, a selection with no
+blocking check, and a blocking independent check whose isolation cannot be backed. The
+common thread: a gate-only caller asked a question, and each of
 these is an invocation that cannot produce a meaningful answer — the run path handles
 the same conditions with pre-flight problems and author-declared advisories, which a
-standalone invocation does not have. A fifth concerns the record alone: a named folder
+standalone invocation does not have. One more concerns the record alone: a named folder
 that cannot be used.
 """
 
@@ -48,7 +50,10 @@ from convoy.core.gate import (
     EmptySelectionError,
     GateVerdict,
     IsolationRefusedError,
+    MixedSelectionError,
+    UnknownCheckError,
     UnknownPhaseError,
+    checks_for_names,
     checks_for_phases,
     decide,
     repair_brief,
@@ -775,6 +780,17 @@ class GateOutcome:
     # The folder the run left and what is wrong with it; empty for a run nobody recorded.
     log_dir: str | None = None
     record_advisories: tuple[Advisory, ...] = ()
+    # The check names the caller selected by; empty when it did not select by name.
+    names: tuple[str, ...] = ()
+
+    @property
+    def partial(self) -> bool:
+        """Whether the checks were chosen by name, so that the gate is only the part asked for.
+
+        True also when the names cover every check: it says how the selection was made, and a
+        caller reads it without counting. A phase selection is not partial in this sense.
+        """
+        return bool(self.names)
 
 
 # How long the head probe waits for git. A probe that hangs must not hang the envelope.
@@ -818,12 +834,14 @@ def run_gate(
     workspace: Path,
     phases: tuple[str, ...] = (),
     *,
+    names: tuple[str, ...] = (),
     runner: GateRunner | None = None,
     recorder: GateRecorder | None = None,
 ) -> GateOutcome:
-    """Select ``spec``'s checks for ``phases``, run them in ``workspace``, judge once.
+    """Select ``spec``'s checks for ``phases`` or ``names``, run them in ``workspace``, judge once.
 
-    No tags runs the whole gate; tags select what a PR carrying them would be gated on.
+    No tags and no names runs the whole gate; tags select what a PR carrying them would be
+    gated on; names select exactly the checks named, in declaration order, each once.
     The exit code is the run's own vocabulary: ``EXIT_OK`` unless a blocking check
     failed, ``EXIT_BLOCKED`` when one did — a non-blocking red advises, exactly as in a
     series.
@@ -831,6 +849,8 @@ def run_gate(
     Refusals, all :class:`~convoy.core.gate.GateUsageError` subclasses raised before any
     check command runs:
 
+    - names given together with tags (:class:`~convoy.core.gate.MixedSelectionError`);
+    - a name no check has (:class:`~convoy.core.gate.UnknownCheckError`);
     - a tag no check declares (:class:`~convoy.core.gate.UnknownPhaseError`) — the
       run-side pre-flight makes the same typo a blocking problem, because a check that
       never runs is worse than a missing one: the result still looks gated;
@@ -852,6 +872,19 @@ def run_gate(
     used (:class:`~convoy.core.gate.LogDirError`). It is told of each check by the runner made
     here; a *runner* the caller brings records only what the caller made it record.
     """
+    if names and phases:
+        raise MixedSelectionError(
+            'a check name together with a phase tag is refused: the two selections would not '
+            'say which one decided what ran; select by check names or by phase tags'
+        )
+    had = [check.name for check in spec.checks]
+    missing = [name for name in dict.fromkeys(names) if name not in had]
+    if missing:
+        raise UnknownCheckError(
+            f'check name(s) {", ".join(map(repr, missing))} match no check (declared: '
+            f'{", ".join(map(repr, had)) or "none"}) — the gate you named cannot run, and a '
+            f'green from the remaining checks would not be the one you asked for'
+        )
     declared = {phase for check in spec.checks for phase in check.phases}
     unknown = [phase for phase in phases if phase not in declared]
     if unknown:
@@ -861,7 +894,9 @@ def run_gate(
             f'{", ".join(sorted(declared)) or "none"}) — the gate you named cannot run, '
             f'and a green from the remaining checks would look gated while it never was'
         )
-    selected = checks_for_phases(spec.checks, phases)
+    selected = (
+        checks_for_names(spec.checks, names) if names else checks_for_phases(spec.checks, phases)
+    )
     if not selected:
         raise EmptySelectionError(
             f'the selection is empty ({len(spec.checks)} check(s) in the spec) — a green '
@@ -897,6 +932,7 @@ def run_gate(
         head=head,
         log_dir=None if recorder is None else recorder.log_dir,
         record_advisories=record_advisories,
+        names=names,
     )
 
 
@@ -936,7 +972,9 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
 
     ``outcome`` keeps the run's vocabulary — ``completed`` for a green gate, ``blocked``
     for a blocking red — so a consumer already reading run envelopes learns no new
-    words. Every selected check appears (capped at ``_CHECK_CAP`` with the run envelope's
+    words. ``partial`` is true exactly when the checks were selected by name
+    (:attr:`GateOutcome.partial`); ``outcome``, ``ok`` and ``exit_code`` speak for the
+    checks that ran. Every selected check appears (capped at ``_CHECK_CAP`` with the run envelope's
     ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
     verdict, the structured failure facts (``exit_code``, ``timed_out``) and the prose ``detail`` a
     repair can be briefed with, and a record of what ran: ``command`` (the check's ``run``),
@@ -984,6 +1022,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'series_id': spec.id,
         'workspace': str(Path(workspace).resolve()),
         'phases': list(outcome.phases),
+        'partial': outcome.partial,
         'checks': [check_entry(result) for result in listed],
         'blocking_red': outcome.verdict.blocking_red,
         'independent_red': outcome.verdict.independent_red,
@@ -1017,10 +1056,10 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
 
 
 def gate_brief_envelope(outcome: GateOutcome) -> dict[str, Any]:
-    """The compact envelope: ``ok``, ``outcome``, ``repair_brief``, ``convoy_version``.
+    """The compact envelope: ``ok``, ``outcome``, ``repair_brief``, ``partial``, ``convoy_version``.
 
     For a caller that must read the verdict inside a model turn and wants nothing else
-    in it — the four fields a repair decision needs, and no per-check list to skim past.
+    in it — the five fields a repair decision needs, and no per-check list to skim past.
     Agrees with :func:`gate_envelope` field for field; the full envelope remains the
     record.
     """
@@ -1028,6 +1067,7 @@ def gate_brief_envelope(outcome: GateOutcome) -> dict[str, Any]:
         'ok': outcome.exit_code == EXIT_OK,
         'outcome': 'blocked' if outcome.verdict.blocking_red else 'completed',
         'repair_brief': repair_brief(outcome.verdict),
+        'partial': outcome.partial,
         'convoy_version': __version__,
     }
 

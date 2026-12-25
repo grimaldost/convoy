@@ -10,8 +10,11 @@
 
 A series declares `[[checks]]` — each a `name`, a `run` command, and a `blocking`
 flag. After a PR is implemented, convoy runs that PR's checks against the workspace
-— every check by default, or the subset a check's optional `phases` selects
-(`core.gate.checks_for`; see [02-formats.md](02-formats.md) and ADR-0008). Scoping
+— every check by default, or the subset a check's optional `phases` (or `phases_from`,
+resolved into it at load) selects
+(`core.gate.checks_for`; see [02-formats.md](02-formats.md) and ADR-0008). A gate run without
+a PR may instead name its checks (`core.gate.checks_for_names`); it then says it was partial.
+Scoping
 decides *which* checks run and nothing else; everything below applies unchanged to
 whatever is selected.
 **A blocking check that is red blocks the merge — full stop, and fail-loud**

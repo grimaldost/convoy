@@ -1,12 +1,14 @@
 """Tests for the series spec: parsing, the validation rules, and round-trip."""
 
 import tomllib
+from collections.abc import Callable
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from convoy.core import spec as spec_module
+from convoy.core.gate import checks_for
 from convoy.core.spec import (
     DEFAULT_GATE_TIMEOUT_SECONDS,
     EFFORT_LEVELS,
@@ -21,6 +23,7 @@ from convoy.core.spec import (
     Series,
     SpecError,
     Tools,
+    dump_gate_spec,
     dump_series,
     load_gate_spec,
     load_series,
@@ -921,3 +924,142 @@ def test_an_unread_key_takes_no_part_in_equality() -> None:
     assert told.advisories
     assert told == plain
     assert hash(told) == hash(plain)
+
+
+# --- phases_from: a check that holds from one phase on ------------------------------------
+
+
+def _pr_tables(*prs: tuple[str, str]) -> str:
+    return ''.join(
+        f'\n[[prs]]\nid = "{pr_id}"\nbranch = "{pr_id}"\nprompt = "p.md"\nphase = "{phase}"\n'
+        for pr_id, phase in prs
+    )
+
+
+_THREE_PRS = (('pr-a', 'a'), ('pr-b', 'b'), ('pr-c', 'c'))
+
+
+def _from_file(check: str, prs: tuple[tuple[str, str], ...] = _THREE_PRS) -> str:
+    """A checks-only file with one check carrying *check* and the *prs* tables."""
+    head = VALID_TOML.split('[[checks]]')[0]
+    checks = f'[[checks]]\nname = "later"\nrun = "true"\nblocking = true\n{check}\n'
+    return head + checks + _pr_tables(*prs)
+
+
+def _resolved(text: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The one check's phases as the series loader and as the gate loader resolve them."""
+    return load_series(text).checks[0].phases, load_gate_spec(text).checks[0].phases
+
+
+def test_phases_from_stands_for_the_phase_and_every_later_one() -> None:
+    assert _resolved(_from_file('phases_from = "b"')) == (('b', 'c'), ('b', 'c'))
+
+
+def test_phases_from_selects_the_later_prs_and_not_the_earlier_one() -> None:
+    series = load_series(_from_file('phases_from = "b"'))
+    gated = [pr.id for pr in series.prs if checks_for(series.checks, pr)]
+    assert gated == ['pr-b', 'pr-c']
+
+
+def test_phases_from_follows_the_order_of_the_file_not_of_the_names() -> None:
+    prs = (('pr-1', 'zeta'), ('pr-2', 'beta'), ('pr-3', 'alpha'))
+    assert _resolved(_from_file('phases_from = "beta"', prs))[0] == ('beta', 'alpha')
+
+
+def test_phases_from_starts_at_the_first_table_of_the_phase_and_repeats_nothing() -> None:
+    prs = (('p1', 'a'), ('p2', 'b'), ('p3', 'c'), ('p4', 'b'), ('p5', 'a'), ('p6', 'c'))
+    assert _resolved(_from_file('phases_from = "b"', prs)) == (('b', 'c', 'a'), ('b', 'c', 'a'))
+
+
+@pytest.mark.parametrize(
+    ('listed', 'expected'),
+    [
+        ('["a"]', ('a', 'b', 'c')),
+        ('["c", "a"]', ('c', 'a', 'b')),
+        ('["c", "c"]', ('c', 'b')),
+    ],
+)
+def test_phases_from_joins_the_listed_phases_which_come_first(
+    listed: str, expected: tuple[str, ...]
+) -> None:
+    text = _from_file(f'phases = {listed}\nphases_from = "b"')
+    assert _resolved(text) == (expected, expected)
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_phases_from_naming_no_phase_is_refused(load: Callable[[str], object]) -> None:
+    with pytest.raises(SpecError) as refused:
+        load(_from_file('phases_from = "bee"'))
+    message = str(refused.value)
+    assert "[[checks]] 'later'" in message
+    assert "phases_from 'bee'" in message
+    assert "declared phases: 'a', 'b', 'c'" in message
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_phases_from_naming_a_pr_id_says_that_pr_s_phase(load: Callable[[str], object]) -> None:
+    with pytest.raises(SpecError) as refused:
+        load(_from_file('phases_from = "pr-b"'))
+    assert "'pr-b' is a PR id, whose phase is 'b'" in str(refused.value)
+
+
+@pytest.mark.parametrize('prs', ['', 'prs = []\n'])
+def test_phases_from_in_a_file_without_prs_is_refused(prs: str) -> None:
+    text = prs + _from_file('phases_from = "a"', prs=())
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+    message = str(refused.value)
+    assert "[[checks]] 'later'" in message
+    assert 'the file has no [[prs]]' in message
+    assert 'declared phases: none' in message
+
+
+@pytest.mark.parametrize(
+    ('value', 'said'),
+    [('3', 'must be a string'), ('["b"]', 'must be a string'), ('"  "', 'must be non-empty')],
+)
+def test_phases_from_takes_one_non_blank_string(value: str, said: str) -> None:
+    for load in (load_series, load_gate_spec):
+        with pytest.raises(SpecError, match=said):
+            load(_from_file(f'phases_from = {value}'))
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_phases_from_reaching_a_blank_phase_is_refused(load: Callable[[str], object]) -> None:
+    """A blank tag cannot stand in ``phases``, and leaving it out would ungate that PR."""
+    text = _from_file('phases_from = "a"', (('pr-a', 'a'), ('pr-blank', ' ')))
+    with pytest.raises(SpecError, match="'pr-blank' has a blank phase"):
+        load(text)
+
+
+@pytest.mark.parametrize(
+    'prs',
+    ['prs = "soon"\n', '[[prs]]\nid = "p"\n', '[[prs]]\nphase = "a"\n', '[prs]\nphase = "a"\n'],
+)
+def test_the_gate_loader_reads_prs_only_for_phases_from(prs: str) -> None:
+    head = prs if prs.startswith('prs =') else ''
+    tail = '' if head else prs
+    plain = head + _from_file('', prs=()) + tail
+    assert load_gate_spec(plain).checks[0].phases == ()
+    with pytest.raises(SpecError):
+        load_gate_spec(head + _from_file('phases_from = "a"', prs=()) + tail)
+
+
+def test_phases_from_is_dumped_as_the_phases_it_stands_for() -> None:
+    series = load_series(_from_file('phases = ["a"]\nphases_from = "c"'))
+    dumped = dump_series(series)
+    assert 'phases_from' not in dumped
+    assert tomllib.loads(dumped)['checks'][0]['phases'] == ['a', 'c']
+    assert load_series(dumped) == series
+
+
+def test_a_dumped_gate_spec_needs_no_prs() -> None:
+    spec = load_gate_spec(_from_file('phases_from = "b"'))
+    assert spec.checks[0].phases == ('b', 'c')
+    assert load_gate_spec(dump_gate_spec(spec)) == spec
+
+
+def test_phases_from_is_a_key_convoy_reads() -> None:
+    text = _from_file('phases_from = "b"')
+    assert load_gate_spec(text).advisories == ()
+    assert spec_module.unread_key_advisories(text) == ()

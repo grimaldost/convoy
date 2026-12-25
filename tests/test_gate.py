@@ -24,6 +24,7 @@ from convoy.core.gate import (
     CheckResult,
     GateVerdict,
     checks_for,
+    checks_for_names,
     checks_for_phases,
     decide,
     repair_brief,
@@ -402,3 +403,22 @@ def test_a_check_result_carries_the_record_fields_as_defaults() -> None:
     result = CheckResult(check=_check('a', blocking=True), passed=True, detail='')
     assert result.duration_s is None
     assert result.output_tail == ''
+
+
+# --- selection by name --------------------------------------------------------------------
+
+
+def _named(*names: str) -> tuple[Check, ...]:
+    return tuple(_check(name, blocking=True) for name in names)
+
+
+def test_checks_for_names_keeps_declaration_order_and_takes_a_name_once() -> None:
+    a, b, c = _named('a', 'b', 'c')
+
+    assert checks_for_names((a, b, c), ('c', 'a', 'c')) == (a, c)
+
+
+def test_checks_for_names_with_no_name_is_the_whole_gate() -> None:
+    checks = _named('a', 'b')
+
+    assert checks_for_names(checks, ()) == checks

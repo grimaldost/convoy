@@ -23,6 +23,8 @@ from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
     IsolationRefusedError,
+    MixedSelectionError,
+    UnknownCheckError,
     UnknownPhaseError,
     repair_brief,
 )
@@ -227,6 +229,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'series_id': 'svc-test',
         'workspace': str(tmp_path.resolve()),
         'phases': ['core'],
+        'partial': False,
         'checks': [
             {
                 'name': 'a',
@@ -405,7 +408,7 @@ def test_host_facts_read_the_real_host() -> None:
 def test_brief_envelope_does_not_carry_the_environment(tmp_path: Path) -> None:
     spec = _spec(_check('a', _OK))
     brief = gate_brief_envelope(run_gate(spec, tmp_path))
-    assert set(brief) == {'ok', 'outcome', 'repair_brief', 'convoy_version'}
+    assert set(brief) == {'ok', 'outcome', 'repair_brief', 'partial', 'convoy_version'}
 
 
 def test_envelope_repair_brief_is_empty_on_a_green_gate(tmp_path: Path) -> None:
@@ -581,12 +584,13 @@ def test_gate_spec_env_injects_no_default_for_an_explicit_series_file(tmp_path: 
     assert 'CONVOY_ORACLES' not in env
 
 
-def test_gate_brief_envelope_carries_exactly_four_fields(tmp_path: Path) -> None:
+def test_gate_brief_envelope_carries_exactly_five_fields(tmp_path: Path) -> None:
     outcome = run_gate(_spec(_check('ok', _OK)), tmp_path)
     assert gate_brief_envelope(outcome) == {
         'ok': True,
         'outcome': 'completed',
         'repair_brief': '',
+        'partial': False,
         'convoy_version': __version__,
     }
 
@@ -1072,3 +1076,87 @@ def test_envelope_advisories_tell_the_unread_keys_before_the_shell_ones(
     assert kinds.index('spec') < kinds.index('shell')
     assert envelope['outcome'] == 'completed'
     assert envelope['exit_code'] == EXIT_OK
+
+
+# --- selection by check name --------------------------------------------------------------
+
+
+def _touch(path: Path) -> str:
+    """A command that leaves *path* behind: the proof that a check ran."""
+    return f'"{_PY}" -c "import pathlib; pathlib.Path(r\'{path}\').touch()"'
+
+
+def _ran(outcome: gate_service.GateOutcome) -> list[str]:
+    return [result.check.name for result in outcome.verdict.results]
+
+
+def test_named_checks_run_alone_in_declaration_order_and_once(tmp_path: Path) -> None:
+    spec = _spec(_check('x', _OK), _check('red', _RED), _check('y', _OK, phases=('core',)))
+
+    outcome = run_gate(spec, tmp_path, names=('y', 'x', 'y'))
+
+    assert _ran(outcome) == ['x', 'y']
+    assert outcome.exit_code == EXIT_OK
+    assert outcome.partial is True
+    envelope = gate_envelope(spec, tmp_path, outcome)
+    assert envelope['partial'] is True
+    assert envelope['ok'] is True
+    assert envelope['counts'] == {'total': 3, 'selected': 2, 'passed': 2, 'failed': 0}
+    assert gate_brief_envelope(outcome)['partial'] is True
+
+
+@pytest.mark.parametrize('phases', [(), ('core',)])
+def test_a_gate_not_selected_by_name_is_not_partial(
+    tmp_path: Path, phases: tuple[str, ...]
+) -> None:
+    spec = _spec(_check('x', _OK), _check('y', _OK, phases=('core',)))
+
+    outcome = run_gate(spec, tmp_path, phases=phases, names=())
+
+    assert gate_envelope(spec, tmp_path, outcome)['partial'] is False
+    assert gate_brief_envelope(outcome)['partial'] is False
+
+
+def test_naming_every_check_is_still_a_selection_by_name(tmp_path: Path) -> None:
+    spec = _spec(_check('x', _OK))
+
+    assert run_gate(spec, tmp_path, names=('x',)).partial is True
+
+
+def test_an_unknown_check_name_is_refused_before_any_check_runs(tmp_path: Path) -> None:
+    marker = tmp_path / 'ran'
+    spec = _spec(_check('x', _touch(marker)), _check('y z', _OK))
+
+    with pytest.raises(UnknownCheckError) as refused:
+        run_gate(spec, tmp_path, names=('x', 'nope\n', 'nope\n', 'gone'))
+
+    message = str(refused.value)
+    assert "'nope\\n', 'gone'" in message
+    assert "declared: 'x', 'y z'" in message
+    assert '\n' not in message
+    assert not marker.exists()
+
+
+def test_a_check_name_with_a_phase_is_refused_before_any_check_runs(tmp_path: Path) -> None:
+    marker = tmp_path / 'ran'
+    spec = _spec(_check('x', _touch(marker), phases=('core',)))
+
+    with pytest.raises(MixedSelectionError, match='phase'):
+        run_gate(spec, tmp_path, phases=('core',), names=('x',))
+
+    assert not marker.exists()
+
+
+def test_named_checks_without_a_blocking_one_are_refused(tmp_path: Path) -> None:
+    spec = _spec(_check('x', _OK), _check('advice', _OK, blocking=False))
+
+    with pytest.raises(AdvisoryOnlySelectionError, match='no blocking check'):
+        run_gate(spec, tmp_path, names=('advice',))
+
+
+def test_the_isolation_guard_is_asked_about_the_named_checks_alone(tmp_path: Path) -> None:
+    spec = _spec(_check('x', _OK), _check('indep', _OK, independent=True))
+
+    assert _ran(run_gate(spec, tmp_path, names=('x',))) == ['x']
+    with pytest.raises(IsolationRefusedError, match="'indep'"):
+        run_gate(spec, tmp_path, names=('indep',))
