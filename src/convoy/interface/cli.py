@@ -65,7 +65,7 @@ from convoy.interface.run_summary import (
     summarize_run,
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
-from convoy.interface.streams import harden_std_streams, let_go_of_a_broken_stderr, say
+from convoy.interface.streams import harden_std_streams, say
 from convoy.interface.workspace_lock import (
     WorkspaceBusyError,
     lock_ownership,
@@ -145,7 +145,7 @@ def _workspace_or_exit(workspace: Path | None) -> Path:
     """
     resolved = Path.cwd() if workspace is None else workspace
     if not resolved.is_dir():
-        typer.echo(f'workspace is not an existing directory: {resolved}', err=True)
+        say(f'workspace is not an existing directory: {resolved}')
         raise typer.Exit(EXIT_USAGE)
     return resolved
 
@@ -365,7 +365,7 @@ def _gate_usage_exit(
                 )
             )
         )
-    typer.echo(str(exc), err=True)
+    say(str(exc))
     return typer.Exit(EXIT_USAGE)
 
 
@@ -505,13 +505,13 @@ def gate(
     # with `-w <project>` finds that project's spec, not the invoking directory's.
     target = _workspace_or_exit(workspace)
     if independent is not None and not init:
-        typer.echo('--independent needs --init: it scaffolds a check into a new spec', err=True)
+        say('--independent needs --init: it scaffolds a check into a new spec')
         raise typer.Exit(EXIT_USAGE)
     if init:
         try:
             written = scaffold_gate(target, os.environ, independent=independent)
         except (OSError, GateScaffoldError) as exc:
-            typer.echo(str(exc), err=True)
+            say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
         for path in written:
             typer.echo(f'created {path}')
@@ -526,20 +526,19 @@ def gate(
         try:
             found = find_gate_spec(target, os.environ)
         except SpecError as exc:
-            typer.echo(str(exc), err=True)
+            say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
         if found is None:
-            typer.echo(
+            say(
                 f'nothing to arm: no .convoy/gate.toml found from {target.resolve()} '
-                f'(run `convoy gate --init` to scaffold one)',
-                err=True,
+                f'(run `convoy gate --init` to scaffold one)'
             )
             raise typer.Exit(EXIT_USAGE)
         root = gate_root(found, target)
         try:
             trust_path = trust_project(root, os.environ, found)
         except (OSError, SpecError) as exc:
-            typer.echo(str(exc), err=True)
+            say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
         typer.echo(f'trusted {root} for the hook, spec {found} pinned ({trust_path})')
         raise typer.Exit(EXIT_OK)
@@ -565,29 +564,24 @@ def gate(
             hint = trust_hint(hooked.workspace, os.environ)
         except SpecError as exc:
             hooked, decision, hint = None, None, ''
-            typer.echo(f'note: {exc}', err=True)
+            say(f'note: {exc}')
         status = 'untrusted' if decision is None else decision.status
         if status == 'trusted' and hooked is not None and hooked.fallback_from is not None:
             judged = gated_tree(hooked, working_tree_of(target) or target.resolve())
-            typer.echo(
+            say(
                 f'note: {spec_path} is not vouched for, so the hook judges {judged} with '
-                f'{hooked.spec} instead',
-                err=True,
+                f'{hooked.spec} instead'
             )
         elif status == 'differs' and decision is not None:
-            typer.echo(
+            say(
                 f"note: this worktree's gate spec differs from the one trusted for "
                 f'{decision.anchor}; the hook refuses it until the two match (commit the '
-                f'trusted spec where the worktree is made from)',
-                err=True,
+                f'trusted spec where the worktree is made from)'
             )
         elif status == 'changed':
-            typer.echo(
-                f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}',
-                err=True,
-            )
+            say(f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}')
         elif status != 'trusted' and decision is not None:
-            typer.echo(f'note: the hook is not armed for this project; to arm it, {hint}', err=True)
+            say(f'note: the hook is not armed for this project; to arm it, {hint}')
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir)
     try:
@@ -608,7 +602,6 @@ def gate(
         if not result.passed and result.detail:
             line += f' — {result.detail}'
         say(line)
-    let_go_of_a_broken_stderr()
 
     if brief:
         typer.echo(json.dumps(gate_brief_envelope(outcome)))

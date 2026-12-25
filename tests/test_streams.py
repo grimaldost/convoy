@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from convoy.interface.streams import harden_std_streams
+from convoy.interface.streams import harden_std_streams, say
 
 
 def test_unencodable_narration_degrades_instead_of_crashing(
@@ -38,3 +38,22 @@ def test_streams_without_reconfigure_are_left_alone(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(sys, 'stderr', io.StringIO())
 
     harden_std_streams()  # must simply no-op, not raise
+
+
+def test_a_line_that_is_captured_loses_its_colour_codes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, 'stderr', captured := io.StringIO())
+    say('\033[1;31mred\033[0m')
+    assert captured.getvalue() == 'red\n'
+
+
+@pytest.mark.parametrize('stream', ['absent', 'closed'])
+def test_a_line_with_nowhere_to_go_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stream: str
+) -> None:
+    """And never falls back to stdout, which may carry an answer."""
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, 'stderr', None if stream == 'absent' else closed)
+    say('one')
+    say('two')
+    assert capsys.readouterr().out == ''

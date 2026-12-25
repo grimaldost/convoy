@@ -130,6 +130,22 @@ def _link(link: Path, target: Path) -> None:
         link.symlink_to(target)
 
 
+def _unread(*arguments: str | Path) -> subprocess.CompletedProcess[bytes]:
+    """``convoy`` in a process of its own, with a stderr whose reader has left."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        return subprocess.run(
+            [sys.executable, '-m', 'convoy', *map(str, arguments)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            check=False,
+        )
+    finally:
+        os.close(writer)
+
+
 # --- what a run leaves --------------------------------------------------------------------
 
 
@@ -772,20 +788,73 @@ def test_a_workspace_a_check_removed_and_remade_still_has_its_verdict(
 @pytest.mark.parametrize(('script', 'code'), [(_PASS, EXIT_OK), (_NOISY_RED, EXIT_BLOCKED)])
 def test_a_stderr_nobody_reads_leaves_the_exit_code(gate: _Gate, script: str, code: int) -> None:
     gate.check('check', script)
-    reader, writer = os.pipe()
-    os.close(reader)
-    try:
-        result = subprocess.run(
-            [sys.executable, '-m', 'convoy', *gate.arguments('--json')],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=writer,
-            check=False,
-        )
-    finally:
-        os.close(writer)
+    result = _unread(*gate.arguments('--json'))
     assert result.returncode == code
     assert json.loads(result.stdout)['exit_code'] == code
+
+
+@pytest.mark.parametrize('mode', ['plain', '--json'])
+def test_a_stderr_nobody_reads_does_not_stop_a_discovered_gate(gate: _Gate, mode: str) -> None:
+    """One whose project is not trusted, so there is a note to print before it runs."""
+    gate.check('ok', _PASS)
+    spec = gate.workspace / '.convoy' / 'gate.toml'
+    spec.parent.mkdir()
+    spec.write_bytes(gate.file.read_bytes())
+    result = _unread('gate', '-w', gate.workspace, *([] if mode == 'plain' else [mode]))
+    assert result.returncode == EXIT_OK
+    if mode == 'plain':
+        assert result.stdout.split() == [b'completed']
+    else:
+        assert json.loads(result.stdout)['outcome'] == 'completed'
+
+
+@pytest.mark.parametrize('mode', ['plain', '--json'])
+@pytest.mark.parametrize('why', ['unknown-phase', 'folder-in-use', 'no-such-file'])
+def test_a_stderr_nobody_reads_leaves_a_refusal_a_refusal(
+    gate: _Gate, tmp_path: Path, why: str, mode: str
+) -> None:
+    gate.check('ok', _PASS)
+    options = {
+        'unknown-phase': ['--phase', 'unknown'],
+        'folder-in-use': ['--log-dir', tmp_path],
+        'no-such-file': [],
+    }[why]
+    if why == 'no-such-file':
+        gate.file.unlink()
+    result = _unread(*gate.arguments(*options, *([] if mode == 'plain' else [mode])))
+    assert result.returncode == EXIT_USAGE
+    if mode == 'plain':
+        assert result.stdout == b''
+    else:
+        assert json.loads(result.stdout)['outcome'] == 'usage'
+
+
+@pytest.mark.parametrize(
+    'options', [['-w', 'absent'], ['--independent', 'name'], ['--trust'], ['--init']]
+)
+def test_a_stderr_nobody_reads_leaves_the_other_refusals_too(
+    gate: _Gate, options: list[str]
+) -> None:
+    if options == ['--init']:
+        spec = gate.workspace / '.convoy' / 'gate.toml'
+        spec.parent.mkdir()
+        spec.touch()
+    result = _unread('gate', '-w', gate.workspace, *options)
+    assert (result.returncode, result.stdout) == (EXIT_USAGE, b'')
+
+
+def test_a_captured_stderr_holds_no_colour_codes(gate: _Gate) -> None:
+    gate.check('paints', 'import sys\nprint("\\033[31mnot blue\\033[0m")\nsys.exit(1)')
+    result = subprocess.run(
+        [sys.executable, '-m', 'convoy', *gate.arguments('--json')],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == EXIT_BLOCKED
+    assert b'not blue' in result.stderr
+    assert b'\033' not in result.stderr
+    assert '\033[31mnot blue' in json.loads(result.stdout)['checks'][0]['detail']
 
 
 # --- who does not record ------------------------------------------------------------------

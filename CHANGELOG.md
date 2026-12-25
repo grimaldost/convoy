@@ -45,9 +45,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 - **A gate's answer survives a workspace that was remade and a stderr nobody reads (CONV-B83).** A
   check that removes and makes again the directory `convoy gate -w .` was started in ended `--json`
-  with a traceback; the workspace is now made absolute before anything runs. A stderr whose reader
-  has left, or that is full, turned a green gate into exit 1 or 120; the exit code is now that of
-  the verdict.
+  with a traceback; the workspace is now made absolute before anything runs. When the reader of
+  stderr had left, or its disk was full, `convoy gate` ended with exit 1 or 120, and with a spec it
+  discovered it ended before the checks. What it prints there now changes nothing: the exit code
+  is that of the verdict, or 3 for a refusal.
 - **A check that times out always ends (CONV-B82).** After killing a timed-out check, the gate
   waited for the check's output to end, with no limit. A process the kill did not reach keeps that
   output open, so the gate stood still for as long as that process lived. It now waits at most 10 s
