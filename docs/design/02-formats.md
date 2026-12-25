@@ -412,7 +412,11 @@ the first check starts and never deletes the folder. The hook and `convoy run` w
 - `results.jsonl` has a line for every finished check, also past the number at which the envelope
   cuts its `checks` list.
 - A folder with `results.jsonl` and no `envelope.json` belongs to a gate that is still running, was
-  stopped, or was ended by an error. Its lines are the checks that finished.
+  stopped, or was ended by an error. Its lines are the checks that finished. The last one may be
+  partial when the gate was ended while it was being written: a last line without its line break is
+  to be ignored.
+- What was written survives the end of the convoy process, however it ends. It is not made to survive
+  a loss of power: convoy does not wait for the disk.
 
 In the envelope, `log_dir` is the absolute path of the folder, or `null` for a gate that ran without
 one. In a check's entry, `output_path` is the absolute path of its log, or `null`, and
@@ -442,9 +446,9 @@ default folders are made, so that the records of many runs stand side by side:
   cannot be made, the gate runs without a record and the advisory names the variable.
 
 An advisory of kind `record`, repeated on stderr, says why a gate ran without a folder, or which
-files of the folder are missing or incomplete because a write failed. Neither changes a verdict or
-an exit code. A check whose log could not be written has `output_path` `null`. An `envelope.json`
-that could not be written is said on stderr alone.
+files of the folder are missing or incomplete, because a write failed or because a check removed or
+changed a log. Neither changes a verdict or an exit code. A check whose log could not be written has
+`output_path` `null`. An `envelope.json` that could not be written is said on stderr alone.
 
 ## Versioning discipline
 

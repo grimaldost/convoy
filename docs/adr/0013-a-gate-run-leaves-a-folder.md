@@ -13,8 +13,8 @@ The gate's envelope was its only record, and three things were lost with it.
 - An envelope keeps about 2,000 characters of what a check said, taken from the end. A failure
   that printed early, before thousands of other lines, could not be read from the verdict, so the
   check was run again by hand with its output redirected.
-- The envelope exists only after the last check. A gate that was stopped, or whose machine went
-  down, left nothing of the checks that had finished.
+- The envelope exists only after the last check. A gate that was stopped left nothing of the checks
+  that had finished.
 - An MCP client may drop a call that lasts long, and then the verdict has no reader. For
   `convoy_run` the answer is `detach` and `convoy_status`; `convoy_gate` has neither.
 
@@ -25,7 +25,9 @@ can end up in a commit. A record therefore needs a place outside it.
 
 **Each `convoy gate` and `convoy_gate` run that starts its checks writes a folder of its own.** It
 holds the whole output of each check, one line per finished check that is written before the next
-one starts, and the full envelope at the end. The formats document describes the files.
+one starts, and the full envelope at the end. The lines survive the end of the process, however it
+ends, and not a loss of power: convoy does not wait for the disk. The formats document describes the
+files.
 
 **The folder is outside the workspace, always.** By default it is a new one in the system's
 temporary folder; `--log-dir` (`log_dir` over MCP) names another. A named folder that is the

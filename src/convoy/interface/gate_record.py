@@ -5,11 +5,12 @@ stopped returns none at all. ``convoy gate`` and ``convoy_gate`` therefore recor
 a folder of its own, outside the workspace:
 
 - ``checks/<NN>-<name>.log``: the whole output of a check that ran;
-- ``results.jsonl``: one line per finished check, on disk before the next one starts;
+- ``results.jsonl``: one line per finished check, written before the next one starts;
 - ``envelope.json``: the full envelope, absent when the gate did not reach its end.
 
 The record serves the reader and never the verdict. A folder the caller named and that cannot
-be used is refused before any check runs; after that, no failure here changes a result. The
+be used is refused before any check runs; after that, no failure here changes a result. What was
+written survives the end of the process, not a loss of power: nothing is synced to the disk. The
 hook and the run driver ask for no record. Convoy never deletes a run folder (ADR-0013).
 """
 
@@ -18,7 +19,6 @@ import errno
 import json
 import os
 import re
-import sys
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
@@ -27,6 +27,7 @@ from typing import Any
 from convoy.core.advisory import Advisory
 from convoy.core.gate import CheckResult, LogDirError
 from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
+from convoy.interface.streams import say
 
 # The folder default folders are made in, instead of the system's temporary one. A server that
 # keeps its results sets it, outside every workspace, and cleans that folder itself.
@@ -73,12 +74,14 @@ class GateRecorder:
     def __init__(self, named: Path | None = None) -> None:
         self._named = named
         self._folder: Path | None = None
-        self._logs: list[Path] = []
+        # Each log that was written, with its size.
+        self._logs: dict[Path, int] = {}
         # Why each file of the folder is missing or incomplete, by its path inside it.
         self._lost: dict[str, str] = {}
-        # Results are written at a known offset, so the next write repairs a failed one.
-        self._results_size = 0
-        self._unwritten = b''
+        # Every line so far, and how much of them the file held after the last write: the next
+        # one starts there, so it also repairs one that failed.
+        self._results = bytearray()
+        self._results_written = 0
 
     @property
     def log_dir(self) -> str | None:
@@ -103,7 +106,7 @@ class GateRecorder:
                 self._folder = _default_folder(Path(workspace))
             except OSError as exc:
                 return (_advise(f'the gate runs without a record: {exc}'),)
-        _say(f'gate record: {self._folder}')
+        say(f'gate record: {self._folder}')
         return ()
 
     def save_output(self, position: int, name: str, stdout: str, stderr: str) -> str | None:
@@ -118,37 +121,54 @@ class GateRecorder:
         path = self._folder / _CHECKS / f'{position:02d}-{safe}.log'
         separator = '' if not stdout or stdout.endswith('\n') else '\n'
         try:
-            with path.open('x', encoding=TEXT_ENCODING, errors=TEXT_ERRORS, newline='\n') as log:
-                log.writelines(('stdout:\n', stdout, separator, 'stderr:\n', stderr))
+            with path.open('xb') as log:
+                self._logs[path] = sum(
+                    log.write(part.encode(TEXT_ENCODING, TEXT_ERRORS))
+                    for part in ('stdout:\n', stdout, separator, 'stderr:\n', stderr)
+                )
         except OSError as exc:
+            self._logs.pop(path, None)
             self._lost[f'{_CHECKS}/{path.name}'] = _reason(exc)
             return None
-        self._logs.append(path)
         return str(path)
 
     def check_finished(self, result: CheckResult) -> None:
-        """Add the check's line to ``results.jsonl``, on disk when this returns."""
+        """Add the check's line to ``results.jsonl``, written when this returns.
+
+        A file that something cut short gets all its lines again. After a write that failed the
+        file is cut back to the lines it had, when that is still possible.
+        """
         if self._folder is None:
             return
         line = {'schema_version': _RESULTS_SCHEMA_VERSION, **check_entry(result)}
-        self._unwritten += f'{json.dumps(line)}\n'.encode(TEXT_ENCODING)
+        self._results += f'{json.dumps(line)}\n'.encode(TEXT_ENCODING)
+        path = self._folder / _RESULTS
+        start = self._results_written
         try:
-            with (self._folder / _RESULTS).open('r+b') as results:
-                results.seek(self._results_size)
-                results.write(self._unwritten)
+            with path.open('r+b') as results:
+                if results.seek(0, os.SEEK_END) < start:
+                    start = 0
+                results.seek(start)
+                results.write(self._results[start:])
                 results.truncate()
         except OSError as exc:
             self._lost[_RESULTS] = _reason(exc)
+            with contextlib.suppress(OSError):
+                if path.stat().st_size > start:
+                    os.truncate(path, start)
             return
         self._lost.pop(_RESULTS, None)
-        self._results_size += len(self._unwritten)
-        self._unwritten = b''
+        self._results_written = len(self._results)
 
     def close(self) -> tuple[Advisory, ...]:
         """The advisory naming each file that is missing or incomplete, once the checks ended."""
-        for log in self._logs:
-            if not log.is_file():
-                self._lost[f'{_CHECKS}/{log.name}'] = 'gone since it was written'
+        for log, size in self._logs.items():
+            try:
+                changed = '' if log.stat().st_size == size else 'changed since it was written'
+            except OSError as exc:
+                changed = _reason(exc)
+            if changed:
+                self._lost[f'{_CHECKS}/{log.name}'] = changed
         if not self._lost:
             return ()
         files = '; '.join(f'{name} ({reason})' for name, reason in sorted(self._lost.items()))
@@ -160,13 +180,18 @@ class GateRecorder:
             return
         target = self._folder / _ENVELOPE
         partial = self._folder / f'{_ENVELOPE}.tmp'
+        made = False
         try:
-            partial.write_bytes(f'{json.dumps(envelope)}\n'.encode(TEXT_ENCODING))
+            # Exclusively: a check may have left something there, even a pipe nobody reads.
+            with partial.open('xb') as file:
+                made = True
+                file.write(f'{json.dumps(envelope)}\n'.encode(TEXT_ENCODING))
             os.replace(partial, target)
         except OSError as exc:
-            with contextlib.suppress(OSError):
-                partial.unlink()
-            _say(f'gate record: {target} could not be written ({_reason(exc)})')
+            if made:
+                with contextlib.suppress(OSError):
+                    partial.unlink()
+            say(f'gate record: {target} could not be written ({_reason(exc)})')
 
 
 def _named_folder(named: Path, workspace: Path) -> Path:
@@ -219,7 +244,21 @@ def _new_folder(parent: Path) -> Path:
 
 
 def _lies_inside(folder: Path, workspace: Path) -> bool:
-    return folder.is_relative_to(workspace.resolve())
+    """By the text of the paths, and by asking whether *folder* or a parent is the workspace.
+
+    The text alone is not enough: one folder can have names that stay apart when resolved, such
+    as a ``\\\\?\\`` or a network form on Windows, or another case on a mount that ignores it.
+    """
+    return folder.is_relative_to(workspace.resolve()) or any(
+        _is_same(place, workspace) for place in (folder, *folder.parents)
+    )
+
+
+def _is_same(place: Path, workspace: Path) -> bool:
+    try:
+        return place.samefile(workspace)
+    except OSError:
+        return False  # most often a folder that does not exist yet
 
 
 def _lay_out(folder: Path) -> None:
@@ -229,20 +268,9 @@ def _lay_out(folder: Path) -> None:
 
 
 def _advise(message: str) -> Advisory:
-    _say(f'gate record: {message}')
+    say(f'gate record: {message}')
     return Advisory(kind='record', where='log_dir', message=message)
 
 
 def _reason(exc: OSError) -> str:
     return exc.strerror or str(exc)
-
-
-def _say(message: str) -> None:
-    """One line on stderr, or nothing: a host may have closed it or given convoy none.
-
-    ``print`` without a stream would fall back to stdout, which the stdio server owns.
-    """
-    if sys.stderr is None:
-        return
-    with contextlib.suppress(OSError, ValueError):
-        print(message, file=sys.stderr, flush=True)
