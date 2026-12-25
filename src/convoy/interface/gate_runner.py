@@ -157,10 +157,11 @@ def _line_tail(text: str, limit: int) -> str:
 def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     """A short, useful reason a check went red.
 
-    A timeout is reported as such (the command produced no verdict), with a note when a
-    process the check started outlived the kill, since it may still be working in the
-    workspace. Otherwise the nonzero exit code is reported with a bounded, labelled tail of
-    **each** stream that said anything.
+    A timeout is reported as such (the command produced no verdict), with a note when the
+    kill left the check's own process alive or its output open, since what survived may still
+    be working in the workspace. Without the note a process that holds no output may still be
+    left: convoy does not notice that one. Otherwise the nonzero exit code is reported with a
+    bounded, labelled tail of **each** stream that said anything.
 
     Both streams, because the previous rule — stderr, falling back to stdout — chose by
     channel rather than by content, so any content at all on stderr meant stdout was never

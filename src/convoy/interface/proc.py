@@ -10,8 +10,8 @@ new process group (``CREATE_NEW_PROCESS_GROUP``) and ``taskkill /T`` walks the t
 kill itself is best-effort — a command that has already exited is not an error.
 
 A process can still outlive the kill: on Windows one whose parent has exited, on POSIX one
-that left the group. It keeps the output pipes open, so nothing here waits for their end
-without a limit.
+that left the group. While it holds the output pipes open they do not end, so nothing here
+waits for their end without a limit. One that holds neither pipe is not noticed at all.
 """
 
 import contextlib
@@ -137,6 +137,7 @@ class ProcResult:
     stderr: str
     timed_out: bool
     # After the kill, the output was still open or the child still alive when the drain ended.
+    # False does not show that nothing is left: a process that holds no output is not noticed.
     survivor: bool = False
 
 
@@ -221,8 +222,8 @@ def run_with_timeout(
     When that takes longer than ``timeout_seconds`` the process tree is killed via
     :func:`kill_process_tree`, the output gets ``DRAIN_LIMIT_SECONDS`` to end, and what was
     read by then is returned with ``exit_code=-1`` and ``timed_out=True``. ``survivor`` says
-    that the drain ran out: a process outlived the kill, is still running, and is not looked
-    for.
+    that the output was still open, or the child still alive, when the drain ended. Nothing
+    is looked for: a process that outlived the kill without holding the output is not noticed.
     """
     # Launch the child detached from convoy's own group/session so the whole tree can be
     # killed on timeout. Both knobs are passed on every platform at their no-op defaults
@@ -253,7 +254,11 @@ def run_with_timeout(
     timed_out = not _ends_within(child, (stdout, stderr), timeout_seconds)
     survivor = False
     if timed_out:
-        kill_process_tree(child.pid)
+        # On Windows the kill finds nothing below a child that has exited, and a slow one could
+        # meet its pid in new hands. On POSIX the question is not asked: asking reaps the child,
+        # and the group kill still reaches its descendants.
+        if sys.platform != 'win32' or child.poll() is None:
+            kill_process_tree(child.pid)
         # The kill closes the pipes only when it reached every process that holds them.
         survivor = not _ends_within(child, (stdout, stderr), DRAIN_LIMIT_SECONDS)
         child.poll()  # reap a child that is dead while a survivor holds its output

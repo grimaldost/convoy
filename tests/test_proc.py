@@ -12,10 +12,16 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, start_timeouts_when
+from clocks import (
+    HANG_GUARD_SECONDS,
+    let_the_kill_finish,
+    start_check_timeouts_when,
+    start_timeouts_when,
+)
 from survivors import PRINTED, surviving_process, wait_for_file
 
 import convoy.interface.proc as proc_module
@@ -209,6 +215,34 @@ def test_the_kill_command_has_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
         for process in started:
             process.kill()
             process.wait()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')
+def test_no_kill_command_starts_for_a_command_that_has_exited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It would find nothing, and a slow one could meet the process id in new hands."""
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: str | list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        started.append(real_popen(argv, **kwargs))
+        return started[-1]
+
+    def command_has_exited() -> None:
+        survivor.wait_until_orphaned()
+        guard = time.monotonic() + HANG_GUARD_SECONDS
+        while process_is_alive(started[0].pid):
+            assert time.monotonic() < guard, 'the command never exited'
+
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    with surviving_process(tmp_path) as survivor:
+        start_check_timeouts_when(monkeypatch, command_has_exited)
+        result = run_with_timeout(survivor.exits, cwd=tmp_path, timeout_seconds=0.5)
+
+    assert result.survivor is True
+    assert not [process.args for process in started if process.args[0] == 'taskkill']
 
 
 def test_a_command_that_closes_its_output_is_still_waited_for(tmp_path: Path) -> None:
