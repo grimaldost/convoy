@@ -24,7 +24,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a
   series. The file loads and runs as before: no verdict or exit code changes, and what `validate`
   accepted it still accepts. The brief envelope, the hook and a run's report do not carry them.
-  Keys inside `[governance]`, `[series]` and `[[prs]]` get no advisory.
+  Keys inside `[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` get
+  no advisory.
 - **(consumer-affecting) Each gate leaves a folder with its record (CONV-B83).** The envelope keeps
   about 2,000 characters of a check's output, so a failure that printed early could not be read from
   it, and a gate that was stopped, or whose MCP call was dropped, left nothing. Every `convoy gate`
@@ -57,7 +58,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   refused a discovered spec this machine does not trust, the message ended by telling the caller to
   pass `series_file` explicitly, and the caller reading it is a model. The refusal and what it tells
   the operator to do are unchanged; that sentence is gone. An explicit `series_file` still runs, as
-  the caller's own act.
+  the caller's own act. The skill listed `series_file` as required, which made a model pass it
+  every time and never meet the question; it is listed as optional.
+- **`convoy validate` answers when nobody reads its stderr (CONV-B84).** With a stderr whose
+  reader had gone, an advisory or a warning printed on the way to `ok` left stdout empty and the
+  exit code 120. The pre-flight advisories and the hook-budget warning did so already; all of them
+  are now said or dropped, and the answer stands.
 - **The skill writes its amounts as `0.04 USD` (CONV-B84).** A host may read a dollar sign before a
   digit in skill text as an argument placeholder, which garbles the amount.
 - **A gate's answer survives a workspace that was remade and a stderr nobody reads (CONV-B83).** A

@@ -211,8 +211,10 @@ def _validate_gate_only_or_exit(
     except SpecError as exc:
         typer.echo(str(series_error), err=True)
         raise typer.Exit(EXIT_USAGE) from exc
+    # ``say`` for what is told on the way to an ``ok``, here and in ``validate``: a stderr
+    # nobody reads must not change that answer.
     if spec.advisories:
-        typer.echo(format_advisories(spec.advisories), err=True)
+        say(format_advisories(spec.advisories))
     if not any(check.blocking for check in spec.checks):
         typer.echo(advisory_only_detail(spec.checks), err=True)
         raise typer.Exit(EXIT_USAGE)
@@ -227,7 +229,8 @@ def _validate_gate_only_or_exit(
         raise typer.Exit(EXIT_USAGE)
     warning = _gate_budget_warning(len(spec.checks), spec.timeout_seconds)
     if warning:
-        typer.echo(warning, err=True)
+        say(warning)
+    let_go_of_a_broken_stderr()
     typer.echo('ok (gate-only)')
 
 
@@ -319,9 +322,9 @@ def validate(
     independent-check asset isolation — are evaluated against ``--workspace`` (default:
     the current directory), so validate against the same tree you will run against.
 
-    Advisories (a PR that phase-scoped checks leave ungated, a key or table convoy does
-    not read) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the
-    exit stays 0, because an advisory describes an unusual series, not an invalid one.
+    Advisories (a PR that phase-scoped checks leave ungated, a top-level name or check key
+    convoy does not read) print to stderr and do NOT change the exit code: stdout stays ``ok``
+    and the exit stays 0, because an advisory describes an unusual series, not an invalid one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
     input ``convoy gate`` accepts — is validated as the gate it is rather than rejected
@@ -347,10 +350,11 @@ def validate(
     # The unread keys are said here alone, not by the pre-flight, so no run report has them.
     advisories = (*unread_key_advisories(text), *report.advisories)
     if advisories:
-        typer.echo(format_advisories(advisories), err=True)
+        say(format_advisories(advisories))
     if not report.clean:
         typer.echo(format_problems(report.problems), err=True)
         raise typer.Exit(EXIT_USAGE)
+    let_go_of_a_broken_stderr()
     typer.echo('ok')
 
 
@@ -498,7 +502,7 @@ def gate(
     governed run applies after every PR. ``series_file`` may be a full series.toml or a
     minimal file carrying only ``[series] id`` and ``[[checks]]``.
 
-    A key or table of the file that convoy does not read is told on stderr, before the
+    A top-level name or check key convoy does not read is told on stderr, before the
     checks, and in the envelope's ``advisories``; it changes no verdict.
 
     Per-check narration goes to stderr; stdout carries the outcome word (``completed`` /
