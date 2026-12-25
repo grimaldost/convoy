@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import IO
 
 import pytest
 from clocks import (
@@ -25,6 +26,7 @@ from clocks import (
 from survivors import PRINTED, surviving_process, wait_for_file
 
 import convoy.interface.proc as proc_module
+from convoy.interface.gate_service import HOOK_MARGIN_SECONDS
 from convoy.interface.proc import (
     ProcResult,
     kill_process_tree,
@@ -166,8 +168,16 @@ def test_a_timeout_ends_while_a_survivor_holds_the_output(
     ``exits`` is a command that ends by itself: the output is still open, so it is waited for
     until the timeout like the one that hangs. The survivor answering afterwards is the proof
     that nobody waited for it. It first writes a megabyte to the output it still holds, which
-    would block it if the abandoned readers stopped reading.
+    would block it if the abandoned readers stopped reading, and which they do not keep.
     """
+    readers: list[proc_module._OutputReader] = []
+
+    class Reader(proc_module._OutputReader):
+        def __init__(self, stream: IO[bytes]) -> None:
+            super().__init__(stream)
+            readers.append(self)
+
+    monkeypatch.setattr(proc_module, '_OutputReader', Reader)
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     with surviving_process(tmp_path) as survivor:
         start_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
@@ -175,6 +185,7 @@ def test_a_timeout_ends_while_a_survivor_holds_the_output(
         assert survivor.answers(after_writing=True), (
             'the timeout returned only once the survivor was gone'
         )
+        assert [len(reader.text()) for reader in readers] == [0, 0]
 
     assert result == ProcResult(
         exit_code=-1, stdout=f'{PRINTED}\n', stderr='', timed_out=True, survivor=True
@@ -243,6 +254,12 @@ def test_no_kill_command_starts_for_a_command_that_has_exited(
 
     assert result.survivor is True
     assert not [process.args for process in started if process.args[0] == 'taskkill']
+
+
+def test_a_timeout_ends_within_the_margin_the_hook_keeps() -> None:
+    """The hook's plan does not count these limits, so one late check must fit its margin."""
+    late = proc_module.KILL_LIMIT_SECONDS + proc_module.DRAIN_LIMIT_SECONDS
+    assert late < HOOK_MARGIN_SECONDS
 
 
 def test_a_command_that_closes_its_output_is_still_waited_for(tmp_path: Path) -> None:

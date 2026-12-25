@@ -1883,7 +1883,8 @@ def test_gate_process_ends_while_a_survivor_holds_a_checks_output(tmp_path: Path
     """The verdict is out and the process is gone, with the abandoned readers still blocked."""
     orphaned = tmp_path / 'orphaned'
     series_file = tmp_path / 'gate.toml'
-    with surviving_process(tmp_path) as survivor:
+    stderr = tmp_path / 'stderr'
+    with surviving_process(tmp_path) as survivor, stderr.open('wb') as stderr_file:
         series_file.write_text(
             _gate_toml(_gate_check('stuck', survivor.hangs), _gate_check('next', _GATE_OK))
             + '\n[governance]\ntimeout_seconds = 1\n',
@@ -1895,17 +1896,19 @@ def test_gate_process_ends_while_a_survivor_holds_a_checks_output(tmp_path: Path
             env={**os.environ, 'PYTHONPATH': str(Path(__file__).parent)},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=stderr_file,
         )
         try:
-            survivor.wait_until_orphaned()
+            survivor.wait_until_orphaned(gate)
             orphaned.touch()
-            stdout, stderr = gate.communicate(timeout=HANG_GUARD_SECONDS)
+            stdout, _ = gate.communicate(timeout=HANG_GUARD_SECONDS)
+        except (AssertionError, subprocess.TimeoutExpired) as exc:
+            pytest.fail(f'{exc}; its stderr:\n{stderr.read_text(encoding="utf-8")}')
         finally:
             gate.kill()
         assert survivor.answers(), 'the gate ended only once the survivor was gone'
 
-    assert gate.returncode == EXIT_BLOCKED, stderr
+    assert gate.returncode == EXIT_BLOCKED, stderr.read_text(encoding='utf-8')
     stuck, _ = json.loads(stdout)['checks']
     assert stuck['timed_out'] is True
     assert stuck['detail'].startswith('timed out after 1s')

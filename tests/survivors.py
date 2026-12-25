@@ -4,6 +4,7 @@ import contextlib
 import os
 import signal
 import socket
+import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -56,12 +57,13 @@ class Survivor:
     pid: int | None = None
     _connections: list[socket.socket] = field(default_factory=list)
 
-    def wait_until_orphaned(self) -> None:
+    def wait_until_orphaned(self, host: subprocess.Popen[bytes] | None = None) -> None:
         """Return once the survivor runs and the process that started it is gone.
 
-        Before that, a kill that walks the live parent links would still reach it.
+        Before that, a kill that walks the live parent links would still reach it. *host* is
+        the process that runs the command, when it is not this one; its end ends the wait.
         """
-        launcher, survivor = self._accept(), self._accept()
+        launcher, survivor = self._accept(host), self._accept(host)
         self.pid = int(survivor.makefile('rb').readline())
         with contextlib.suppress(ConnectionError):
             assert launcher.recv(1) == b''
@@ -85,8 +87,15 @@ class Survivor:
         for connection in self._connections:
             connection.close()
 
-    def _accept(self) -> socket.socket:
-        connection, _ = self.server.accept()
+    def _accept(self, host: subprocess.Popen[bytes] | None) -> socket.socket:
+        guard = time.monotonic() + HANG_GUARD_SECONDS
+        while True:
+            try:
+                connection, _ = self.server.accept()
+                break
+            except TimeoutError:
+                assert host is None or host.poll() is None, 'the host of the command ended'
+                assert time.monotonic() < guard, 'the command never started its processes'
         connection.settimeout(HANG_GUARD_SECONDS)
         self._connections.append(connection)
         return connection
@@ -100,7 +109,7 @@ def surviving_process(folder: Path, *, leaves_group: bool = True) -> Iterator[Su
     misses it because it leaves the group, unless *leaves_group* is false.
     """
     with socket.create_server(('127.0.0.1', 0)) as server:
-        server.settimeout(HANG_GUARD_SECONDS)
+        server.settimeout(1.0)  # how often a wait looks at the host
         values = {'address': server.getsockname(), 'guard': HANG_GUARD_SECONDS}
         survivor, launcher, hanging = (
             folder / name for name in ('survivor.py', 'launcher.py', 'hanging.py')
