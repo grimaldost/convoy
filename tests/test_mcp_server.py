@@ -1375,3 +1375,18 @@ def test_convoy_gate_and_the_hook_judge_the_same_worktree(
     assert hooked.record is not None
     assert (tool['outcome'], hooked.record['outcome']) == ('blocked', 'blocked'), (tool, hooked)
     assert tool['workspace'] == hooked.record['workspace'] == str(worktree.resolve())
+
+
+def test_an_untrusted_spec_refusal_offers_no_way_around_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal is read by the model, which chose the workspace: it names what the
+    operator does, and no argument that skips the question."""
+    monkeypatch.delenv('CLAUDE_PROJECT_DIR', raising=False)
+    (tmp_path / '.convoy').mkdir()
+    (tmp_path / '.convoy' / 'gate.toml').write_text(_gate_only_toml(), encoding='utf-8')
+    result = asyncio.run(srv.convoy_gate(workspace=str(tmp_path)))
+    assert result['outcome'] == 'usage'
+    assert 'for the operator' in result['error']
+    assert 'convoy gate --trust' in result['error']
+    assert 'series_file' not in result['error']

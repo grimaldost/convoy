@@ -15,6 +15,16 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) The gate says what it does not read (CONV-B84).** A key convoy does not
+  know was dropped without a word, so `timeout_seconds` written on a check did nothing and nothing
+  said so. A top-level key or table, or a key of a `[[checks]]` table, that convoy does not read now
+  gets an advisory of kind `spec`, with the nearest known name when one is close; for
+  `timeout_seconds` on a check it says that `[governance] timeout_seconds` sets the limit for all.
+  The gate envelope lists them in `advisories`, before the `shell` ones, `convoy gate` prints them
+  on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a
+  series. The file loads and runs as before: no verdict or exit code changes, and what `validate`
+  accepted it still accepts. The brief envelope, the hook and a run's report do not carry them.
+  Keys inside `[governance]`, `[series]` and `[[prs]]` get no advisory.
 - **(consumer-affecting) Each gate leaves a folder with its record (CONV-B83).** The envelope keeps
   about 2,000 characters of a check's output, so a failure that printed early could not be read from
   it, and a gate that was stopped, or whose MCP call was dropped, left nothing. Every `convoy gate`
@@ -43,6 +53,13 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **The refusal of an untrusted spec no longer says how to skip it (CONV-B84).** When `convoy_gate`
+  refused a discovered spec this machine does not trust, the message ended by telling the caller to
+  pass `series_file` explicitly, and the caller reading it is a model. The refusal and what it tells
+  the operator to do are unchanged; that sentence is gone. An explicit `series_file` still runs, as
+  the caller's own act.
+- **The skill writes its amounts as `0.04 USD` (CONV-B84).** A host may read a dollar sign before a
+  digit in skill text as an argument placeholder, which garbles the amount.
 - **A gate's answer survives a workspace that was remade and a stderr nobody reads (CONV-B83).** A
   check that removes and makes again the directory `convoy gate -w .` was started in ended `--json`
   with a traceback; the workspace is now made absolute before anything runs. A stderr whose reader

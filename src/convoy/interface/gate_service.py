@@ -953,10 +953,12 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     host (:func:`host_facts`), so a red that is a Windows shell trap is recognisable from the
     envelope alone.
     ``advisories`` is always present, empty when there is nothing to say — the same
-    read-unconditionally guarantee every other convoy envelope gives — and carries
-    :func:`~convoy.core.gate.shell_advisories` over the selected checks as located
-    ``{kind, where, message}`` items of kind ``shell``, then those of kind ``record``: why a
-    run has no folder, or which of its files are missing or incomplete.
+    read-unconditionally guarantee every other convoy envelope gives — as located
+    ``{kind, where, message}`` items: first those of kind ``spec``, what the file holds that
+    convoy does not read (``GateSpec.advisories``); then
+    :func:`~convoy.core.gate.shell_advisories` over the selected checks, of kind ``shell``;
+    then those of kind ``record``: why a run has no folder, or which of its files are missing
+    or incomplete.
 
     Two fields serve a caller that orchestrates its own repairs. ``repair_brief`` is the
     ready-to-append failing-checks section — :func:`convoy.core.gate.repair_brief`, the
@@ -996,6 +998,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'advisories': [
             asdict(advisory)
             for advisory in (
+                *spec.advisories,
                 *shell_advisories(outcome.selected, windows=host.windows, bash=host.bash),
                 *outcome.record_advisories,
             )

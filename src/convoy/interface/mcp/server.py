@@ -389,10 +389,7 @@ def _gate_impl(
             # (gate_service.gated_tree).
             target = judged_target(spec_path, tree, os.environ)
             if target.decision.status != 'trusted':
-                raise SpecError(
-                    f'for the operator — {refusal_reason(target, os.environ)}; or pass '
-                    f'series_file explicitly'
-                )
+                raise SpecError(f'for the operator — {refusal_reason(target, os.environ)}')
             spec_path = target.spec
             # A worktree's oracles are its anchor's, never its own directory name's.
             oracles_root = oracles_root_for(target.workspace, os.environ)
@@ -492,10 +489,11 @@ async def convoy_gate(
     all of it), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
     failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when green),
     ``counts``, ``environment`` (``{shell, bash, lang}``: the shell the checks ran under and the
-    host's ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; on
-    Windows ``shell`` advisories for a ``bash`` that is the WSL launcher and for a check opening
-    with ``sh ``, ``bash `` or ``env ``, and a ``record`` advisory when the run's folder is absent
-    or lacks a file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
+    host's ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; a
+    ``spec`` one for each key or table of the file that convoy does not read; on Windows ``shell``
+    advisories for a ``bash`` that is the WSL launcher and for a check opening with ``sh ``,
+    ``bash `` or ``env ``; and a ``record`` advisory when the run's folder is absent or lacks a
+    file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
     UTC) and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a
     claim that the working tree was clean), the CLI-equivalent ``exit_code`` (0 green — a
     non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.

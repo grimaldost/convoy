@@ -23,6 +23,17 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check fails; `phases` is an optional list of `[[prs]].phase` tags this check gates, empty (the default) meaning every PR |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
+**Names convoy does not read.** A top-level key or table that is not in the table above, or
+a key of a `[[checks]]` table that is not, is not refused: the file loads and runs as if it
+were absent. `convoy gate`, `convoy_gate` and `convoy validate` tell each one in an advisory
+of kind `spec`, with the nearest known name when one is close; for `timeout_seconds` on a
+check it says that a check has no limit of its own and that `[governance] timeout_seconds`
+sets it for all. The gate envelope lists them before its `shell` advisories, `convoy gate`
+and `convoy validate` print them on stderr, and they change no verdict and no exit code.
+The brief envelope, the hook's output and a run's report do not carry them. Keys inside
+`[series]`, `[governance]` and `[[prs]]` get no such advisory; under `[governance]` the series
+loader, which `validate` and `run` use, refuses an unknown key, and the gate loader ignores it.
+
 `spec_path` / `spec_sha256` are the **spec pin**: the repo-relative path of the spec this
 series was decomposed from, and the SHA-256 of its contents at that moment. Optional, and
 set together — a path with no hash pins nothing, a hash with no path cannot be resolved.

@@ -6,6 +6,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from convoy.core import spec as spec_module
 from convoy.core.spec import (
     DEFAULT_GATE_TIMEOUT_SECONDS,
     EFFORT_LEVELS,
@@ -837,3 +838,86 @@ def test_a_tier_table_value_must_not_be_a_number() -> None:
     text = _with_tier_models('{ weak = 5 }')
     with pytest.raises(SpecError):
         load_series(text)
+
+
+# --- keys the gate does not read ----------------------------------------------------------
+
+
+def _gate_file(*, top: str = '', check: str = '', tail: str = '') -> str:
+    return (
+        f'{top}\n[series]\nid = "unread"\n\n[[checks]]\nname = "suite"\nrun = "pytest -q"\n'
+        f'blocking = true\n{check}\n\n{tail}\n'
+    )
+
+
+def _told(text: str, name: str) -> list[str]:
+    """The ``spec`` advisories of a gate file that name *name*, each as its place and message."""
+    return [
+        f'{advisory.where}: {advisory.message}'
+        for advisory in load_gate_spec(text).advisories
+        if advisory.kind == 'spec' and repr(name) in advisory.message
+    ]
+
+
+def test_a_check_key_convoy_does_not_read_is_told_with_the_nearest_name() -> None:
+    [line] = _told(_gate_file(check='blockng = true'), 'blockng')
+    assert line.startswith("[[checks]] 'suite': ")
+    assert "did you mean 'blocking'?" in line
+
+
+def test_timeout_seconds_on_a_check_is_told_with_the_key_that_sets_the_limit() -> None:
+    text = _gate_file(check='timeout_seconds = 5')
+    [line] = _told(text, 'timeout_seconds')
+    assert line.startswith("[[checks]] 'suite': ")
+    assert 'no limit of its own' in line
+    assert '[governance] timeout_seconds' in line
+    assert load_gate_spec(text).timeout_seconds == DEFAULT_GATE_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    ('top', 'tail', 'name', 'what'),
+    [
+        ('extras = 1', '', 'extras', 'top-level key'),
+        ('', '[notes]\nowner = "me"', 'notes', 'top-level table'),
+        ('', '[[reviews]]\nblocking = true', 'reviews', 'top-level table'),
+    ],
+)
+def test_a_top_level_name_convoy_does_not_read_is_told(
+    top: str, tail: str, name: str, what: str
+) -> None:
+    [line] = _told(_gate_file(top=top, tail=tail), name)
+    assert what in line
+
+
+def test_a_close_top_level_name_is_suggested() -> None:
+    [line] = _told(_gate_file(tail='[gouvernance]\ntimeout_seconds = 5'), 'gouvernance')
+    assert "did you mean 'governance'?" in line
+
+
+def test_a_key_with_a_line_break_in_it_is_told_on_one_line() -> None:
+    [line] = _told(_gate_file(check='"a\\nb" = 1'), 'a\nb')
+    assert '\n' not in line
+
+
+def test_keys_inside_governance_series_and_prs_are_not_told() -> None:
+    text = _gate_file(
+        tail='[governance]\ncolour = 1\n\n[[prs]]\ncolour = 1',
+    ).replace('id = "unread"', 'id = "unread"\ncolour = 1')
+    assert _told(text, 'colour') == []
+
+
+def test_the_names_either_loader_reads_are_not_told() -> None:
+    assert spec_module.unread_key_advisories(VALID_TOML) == ()
+
+
+@given(_series())
+def test_every_key_the_dump_writes_is_one_convoy_reads(series: Series) -> None:
+    assert spec_module.unread_key_advisories(dump_series(series)) == ()
+
+
+def test_an_unread_key_takes_no_part_in_equality() -> None:
+    told = load_gate_spec(_gate_file(check='blockng = true'))
+    plain = load_gate_spec(_gate_file())
+    assert told.advisories
+    assert told == plain
+    assert hash(told) == hash(plain)

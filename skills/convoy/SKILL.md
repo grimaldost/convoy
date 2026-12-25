@@ -164,8 +164,9 @@ neither a `model` nor a known `tier`.
 
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
-the CLI, `convoy validate` prints them to stderr and still exits `0`). Today there are
-four: a PR that no blocking check gates, which therefore integrates unverified; a check
+the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
+key or table of the file that convoy does not read, which the dry run leaves out). Today
+there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
 declaring an `asset` on a lane that will never read it; a blocking gate that is
 path-scoped away from test files present in the workspace, so a green gate is a narrower
 claim than the tree warrants; and a model resolved through convoy's built-in tier table
@@ -321,10 +322,11 @@ implementer's brief — the same text convoy briefs its own fix spawn with, `''`
 gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 (`{shell, bash, lang}`: the shell the checks run under — `COMSPEC` on Windows, `/bin/sh`
 elsewhere — and the host's `bash` and `LANG`, `null` when absent or unset), `advisories`
-(always present, empty when there is nothing to say; on Windows it carries `shell`
-advisories, located `{kind, where, message}` items, for a `bash` that resolves to the WSL
-launcher and for a check whose command opens with `sh `, `bash ` or `env `; a `record` one says
-why the run has no folder or which of its files are missing),
+(always present, empty when there is nothing to say; located `{kind, where, message}` items:
+`spec` for a key or table of the file that convoy does not read, such as `timeout_seconds` on a
+check, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
+launcher and for a check whose command opens with `sh `, `bash ` or `env `; `record` for why
+the run has no folder or which of its files are missing),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution) and `head`
 (the workspace's `HEAD` commit at gate time, `null` when there is no git work tree, no
 commit, no `git` or the probe times out; it names the commit the work stands on, not a claim that the working tree was clean, since a gate
@@ -788,8 +790,8 @@ plus up to `max_fix_attempts` fix spawns when a gate goes red. It scales with th
 **model tier** (an Opus run costs far more than Haiku), effort, brief size, and PR
 count. The gate checks themselves are local commands (near-free).
 
-- **Cost (MEASURED):** roughly **$0.04 per spawn** at the `weak` tier, `effort = low`, on
-  small briefs (13 spawns totalled ~$0.54 in a dogfooding run on the model the `weak` tier
+- **Cost (MEASURED):** roughly **0.04 USD per spawn** at the `weak` tier, `effort = low`, on
+  small briefs (13 spawns totalled ~0.54 USD in a dogfooding run on the model the `weak` tier
   resolved to in v0.1.0, July 2026; not re-measured since). A
   clean single-implementation PR is about one spawn; budget a few spawns per PR if
   the fix loop engages. A stronger tier multiplies this by a lot.
@@ -806,7 +808,7 @@ count. The gate checks themselves are local commands (near-free).
   the ledger. `outputs/spawns.jsonl` is appended line by line as the run proceeds. The CLI
   and the MCP tool drive the same engine, so the run and its telemetry are identical.
 - **Seat probe (per real run):** before any git mutation, convoy runs one minimal,
-  tool-less, budget-capped ($0.05) probe spawn per distinct model the run can spawn on
+  tool-less, budget-capped (0.05 USD) probe spawn per distinct model the run can spawn on
   — the `[governance]` model plus any per-PR override, usually 1-3 in total — so an
   expired seat, an exhausted usage limit, or a model the seat cannot access fails the
   run clean (a `kind: "seat"` pre-flight problem) instead of at that PR after branches
@@ -864,7 +866,7 @@ The boundaries are deliberate scope decisions, not gaps:
   It is not a reflection journal; there is no qualitative self-report channel.
 
 One calibration datum for the small end: a three-small-PR series has shipped 3/3
-attempt-0 for ~$3.18 and ~8 minutes of agent time — the per-series overhead is small
+attempt-0 for ~3.18 USD and ~8 minutes of agent time — the per-series overhead is small
 enough that a series pays off even for small jobs.
 
 ## Setup (first run)

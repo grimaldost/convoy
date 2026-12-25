@@ -2232,3 +2232,83 @@ def test_verb_help_keeps_the_bracketed_toml_section_names(verb: str) -> None:
 def test_root_help_keeps_the_bracketed_toml_section_names() -> None:
     plain = _plain_help(['--help'])
     assert '[[checks]]' in plain
+
+
+# --- keys the gate does not read ----------------------------------------------------------
+
+
+def _unread_gate_file(tmp_path: Path, run: str = _GATE_OK, *, phases: str = '') -> Path:
+    """A gate file with a key on its check and a table that nothing reads."""
+    series_file = tmp_path / 'gate.toml'
+    check = _gate_check('suite', run, phases=phases) + '\ntimeout_seconds = 5'
+    series_file.write_text(_gate_toml(check) + '\n[notes]\nowner = "me"\n', encoding='utf-8')
+    return series_file
+
+
+def _says_the_unread_names(text: str) -> None:
+    assert "'timeout_seconds'" in text
+    assert "'notes'" in text
+
+
+@pytest.mark.parametrize(('run', 'code'), [(_GATE_OK, EXIT_OK), (_GATE_RED, EXIT_BLOCKED)])
+def test_gate_says_the_keys_it_does_not_read_and_keeps_its_verdict(
+    tmp_path: Path, run: str, code: int
+) -> None:
+    series_file = _unread_gate_file(tmp_path, run)
+    result = runner.invoke(
+        cli.app, ['gate', str(series_file), '--workspace', str(tmp_path), '--json']
+    )
+    assert result.exit_code == code
+    _says_the_unread_names(result.stderr)
+    told = [a for a in json.loads(result.stdout)['advisories'] if a['kind'] == 'spec']
+    _says_the_unread_names('\n'.join(a['message'] for a in told))
+
+
+def test_gate_brief_says_the_unread_keys_on_stderr_alone(tmp_path: Path) -> None:
+    series_file = _unread_gate_file(tmp_path)
+    result = runner.invoke(
+        cli.app, ['gate', str(series_file), '--workspace', str(tmp_path), '--brief']
+    )
+    assert result.exit_code == EXIT_OK
+    _says_the_unread_names(result.stderr)
+    assert 'timeout_seconds' not in result.stdout
+    assert 'notes' not in result.stdout
+
+
+def test_a_refused_gate_still_says_the_keys_it_does_not_read(tmp_path: Path) -> None:
+    series_file = _unread_gate_file(tmp_path, phases='"core"')
+    result = runner.invoke(
+        cli.app, ['gate', str(series_file), '--workspace', str(tmp_path), '--phase', 'nope']
+    )
+    assert result.exit_code == EXIT_USAGE
+    _says_the_unread_names(result.stderr)
+
+
+def test_validate_says_the_unread_keys_of_a_gate_only_file(tmp_path: Path) -> None:
+    series_file = _unread_gate_file(tmp_path)
+    result = runner.invoke(cli.app, ['validate', str(series_file), '--workspace', str(tmp_path)])
+    assert result.exit_code == EXIT_OK
+    assert result.stdout.strip() == 'ok (gate-only)'
+    _says_the_unread_names(result.stderr)
+
+
+@pytest.mark.parametrize('second_check', ['', 'noop'], ids=['plain', 'duplicate check names'])
+def test_validate_says_the_unread_keys_of_a_series_and_still_accepts_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_check: str
+) -> None:
+    """A series is not held to the gate loader's own refusals: what was ``ok`` stays ``ok``."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    extra = 'blocking = true\ntimeout_seconds = 5'
+    if second_check:
+        extra += f'\n[[checks]]\nname = "{second_check}"\nrun = "x"\nblocking = true'
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(
+        _series_toml(prompts, outputs).replace('blocking = true', extra) + '\n[notes]\n'
+    )
+    monkeypatch.chdir(workspace)
+
+    result = runner.invoke(cli.app, ['validate', str(series_file)])
+    assert result.exit_code == EXIT_OK
+    assert result.stdout.strip() == 'ok'
+    _says_the_unread_names(result.stderr)

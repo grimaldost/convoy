@@ -611,3 +611,16 @@ def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
     assert '30 minutes' in flat
     assert 'convoy gate --log-dir <dir>' in flat
     assert 'results.jsonl' in flat
+
+
+def test_no_skill_text_puts_a_dollar_sign_before_a_digit() -> None:
+    """A host may read ``$`` before a digit in skill text as an argument placeholder."""
+    pages = sorted((_ROOT / 'skills').rglob('*.md'))
+    assert pages
+    offenders = [
+        f'{page.relative_to(_ROOT).as_posix()}:{number}: {line.strip()}'
+        for page in pages
+        for number, line in enumerate(page.read_text(encoding='utf-8').splitlines(), start=1)
+        if re.search(r'\$\d', line)
+    ]
+    assert offenders == [], 'write amounts as `0.04 USD`:\n' + '\n'.join(offenders)

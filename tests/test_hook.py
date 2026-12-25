@@ -1812,3 +1812,15 @@ def test_a_firing_leaves_no_run_folder(tmp_path: Path, capsys: pytest.CaptureFix
     assert marker.exists()
     assert set(records.iterdir()) == before
     assert 'gate record' not in capsys.readouterr().err
+
+
+def test_the_hook_prints_nothing_about_a_key_it_does_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK) + 'timeout_seconds = 5\n')
+    result = decide(_payload(root), _env_trusting(tmp_path, root))
+    assert result.exit_code == HOOK_EXIT_SILENT
+    assert result.stderr == ''
+    assert result.record is not None and result.record['outcome'] == 'completed'
+    assert 'timeout_seconds' not in capsys.readouterr().err

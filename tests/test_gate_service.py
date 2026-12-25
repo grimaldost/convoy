@@ -11,12 +11,14 @@ import os
 import shutil
 import subprocess
 import sys
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from convoy import __version__
+from convoy.core.advisory import Advisory
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
@@ -1053,3 +1055,20 @@ def test_the_default_oracles_dir_never_carries_shell_syntax(tmp_path: Path) -> N
     root.mkdir()
     env = {'CONVOY_HOME': str(tmp_path / 'home')}
     assert oracles_dir_for(root, env).name == 'repo__cmd_'
+
+
+def test_envelope_advisories_tell_the_unread_keys_before_the_shell_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin_host(monkeypatch, windows=True, bash='D:/Apps/Microsoft/WindowsApps/bash.exe')
+    told = Advisory('spec', 'top level', 'a key nobody reads')
+    spec = replace(
+        _spec(_check('a', _OK), _check('probe', f'env X=1 {_OK}', blocking=False)),
+        advisories=(told,),
+    )
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    kinds = [advisory['kind'] for advisory in envelope['advisories']]
+    assert asdict(told) in envelope['advisories']
+    assert kinds.index('spec') < kinds.index('shell')
+    assert envelope['outcome'] == 'completed'
+    assert envelope['exit_code'] == EXIT_OK
