@@ -568,6 +568,48 @@ def test_a_gate_with_nowhere_to_name_its_folder_still_answers(
     assert capsys.readouterr().out == ''
 
 
+# --- the verdict stands, whatever happened to the place it is told in ---------------------
+
+
+@pytest.mark.skipif(
+    sys.platform == 'win32', reason='Windows keeps the working directory of a process in place'
+)
+@pytest.mark.parametrize('mode', ['plain', '--brief', '--json', 'mcp'])
+def test_a_workspace_a_check_removed_and_remade_still_has_its_verdict(
+    gate: _Gate, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    folder = str(gate.workspace)
+    gate.check('remakes', f'import os\nos.rmdir({folder!r})\nos.mkdir({folder!r})')
+    monkeypatch.chdir(gate.workspace)
+    if mode == 'mcp':
+        envelope = asyncio.run(srv.convoy_gate('.', str(gate.file)))
+        assert (envelope['outcome'], envelope['workspace']) == ('completed', folder)
+        return
+    options = [] if mode == 'plain' else [mode]
+    result = runner.invoke(cli.app, ['gate', str(gate.file), '-w', '.', *options])
+    assert result.exit_code == EXIT_OK, result.exception
+    assert 'completed' in result.stdout
+
+
+@pytest.mark.parametrize(('script', 'code'), [(_PASS, EXIT_OK), (_NOISY_RED, EXIT_BLOCKED)])
+def test_a_stderr_nobody_reads_leaves_the_exit_code(gate: _Gate, script: str, code: int) -> None:
+    gate.check('check', script)
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        result = subprocess.run(
+            [sys.executable, '-m', 'convoy', *gate.arguments('--json')],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            check=False,
+        )
+    finally:
+        os.close(writer)
+    assert result.returncode == code
+    assert json.loads(result.stdout)['exit_code'] == code
+
+
 # --- who does not record ------------------------------------------------------------------
 
 

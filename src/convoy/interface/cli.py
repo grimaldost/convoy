@@ -65,7 +65,7 @@ from convoy.interface.run_summary import (
     summarize_run,
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
-from convoy.interface.streams import harden_std_streams
+from convoy.interface.streams import harden_std_streams, let_go_of_a_broken_stderr, say
 from convoy.interface.workspace_lock import (
     WorkspaceBusyError,
     lock_ownership,
@@ -544,6 +544,9 @@ def gate(
         typer.echo(f'trusted {root} for the hook, spec {found} pinned ({trust_path})')
         raise typer.Exit(EXIT_OK)
     try:
+        # Once, before anything runs: a check may remove the directory convoy stands in, and a
+        # relative path then names nothing.
+        target = target.absolute()
         spec_path = resolve_gate_spec(series_file, target, os.environ)
         root = gate_root(spec_path, target) if series_file is None else None
         # A worktree's oracles are its anchor's, never its own directory name's.
@@ -604,7 +607,8 @@ def gate(
         line = f'  [{mark}] {result.check.name}'
         if not result.passed and result.detail:
             line += f' — {result.detail}'
-        typer.echo(line, err=True)
+        say(line)
+    let_go_of_a_broken_stderr()
 
     if brief:
         typer.echo(json.dumps(gate_brief_envelope(outcome)))

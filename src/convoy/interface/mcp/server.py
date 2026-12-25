@@ -374,8 +374,11 @@ def _gate_impl(
     tool has no meaningful cwd of its own), the same rule as ``convoy gate``.
     """
     try:
+        # Once, before anything runs: a relative path must not be read again after a check
+        # removed the directory it starts from.
+        tree = Path(workspace).absolute()
         explicit = None if series_file is None else Path(series_file)
-        spec_path = resolve_gate_spec(explicit, Path(workspace), os.environ)
+        spec_path = resolve_gate_spec(explicit, tree, os.environ)
         oracles_root = None
         if explicit is None:
             # A discovered spec runs on the model's say-so (the workspace argument is the
@@ -384,7 +387,7 @@ def _gate_impl(
             # keeps a gated tree gated. It runs in the workspace given, as it always has,
             # which is where the hook runs it for an agent in that tree
             # (gate_service.gated_tree).
-            target = judged_target(spec_path, Path(workspace), os.environ)
+            target = judged_target(spec_path, tree, os.environ)
             if target.decision.status != 'trusted':
                 raise SpecError(
                     f'for the operator — {refusal_reason(target, os.environ)}; or pass '
@@ -398,12 +401,12 @@ def _gate_impl(
         return gate_usage_envelope(exc, error_kind=error_kind(exc))
     recorder = GateRecorder(None if log_dir is None else Path(log_dir))
     try:
-        outcome = run_gate(spec, Path(workspace), tuple(phases), recorder=recorder)
+        outcome = run_gate(spec, tree, tuple(phases), recorder=recorder)
     except (GateUsageError, OSError) as exc:
         return gate_usage_envelope(
             exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir
         )
-    envelope = gate_envelope(spec, Path(workspace), outcome)
+    envelope = gate_envelope(spec, tree, outcome)
     recorder.write_envelope(envelope)
     return gate_brief_envelope(outcome) if brief else envelope
 
