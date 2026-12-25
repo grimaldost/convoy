@@ -8,6 +8,7 @@ touches the real home directory.
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -1794,3 +1795,20 @@ def test_an_untrusted_worktree_is_never_told_to_trust_itself(
     reason = result.record['reason']
     assert f'`convoy gate --trust` in {project.resolve()}' in reason
     assert f'in {worktree.resolve()}' not in reason
+
+
+# --- no run folder ------------------------------------------------------------------------
+
+
+def test_a_firing_leaves_no_run_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The hook has its log, and what it prints is read by the model."""
+    root = tmp_path / 'proj'
+    marker = tmp_path / 'ran.marker'
+    _project(root, _marker_check(marker))
+    env = _env_trusting(tmp_path, root)
+    records = Path(os.environ['CONVOY_GATE_LOG_ROOT'])
+    before = set(records.iterdir())
+    assert run_hook(json.dumps(_payload(root)).encode(), env) == HOOK_EXIT_FEEDBACK
+    assert marker.exists()
+    assert set(records.iterdir()) == before
+    assert 'gate record' not in capsys.readouterr().err

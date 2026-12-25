@@ -1,0 +1,599 @@
+"""Tests for the folder a gate run leaves, through the two surfaces that ask for one.
+
+The checks are real commands. Each one is a small script beside the workspace, so nothing in
+the workspace is the test's own and an empty workspace afterwards says that convoy wrote
+nothing there.
+"""
+
+import asyncio
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import pytest
+from clocks import HANG_GUARD_SECONDS, start_check_timeouts_when
+from survivors import wait_for_file
+from typer.testing import CliRunner
+
+import convoy.interface.cli as cli
+import convoy.interface.gate_runner as gate_runner
+import convoy.interface.gate_service as gate_service
+import convoy.interface.mcp.server as srv
+from convoy.core.spec import Check, GateSpec
+from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
+
+runner = CliRunner()
+
+_PASS = 'print("fine")'
+_MANY_LINES = 5000
+_NOISY_RED = f"""\
+import sys
+print('the failure: expected 3, got 4')
+for number in range({_MANY_LINES}):
+    print('other line', number)
+sys.exit(1)
+"""
+
+
+@dataclass
+class _Gate:
+    """A workspace, a gate file whose checks are scripts, and the ways to run it."""
+
+    root: Path
+    checks: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.workspace.mkdir()
+
+    @property
+    def workspace(self) -> Path:
+        return self.root / 'workspace'
+
+    @property
+    def file(self) -> Path:
+        return self.root / 'gate.toml'
+
+    def check(self, name: str, script: str, *, extra: str = '') -> None:
+        path = self.root / f'check-{len(self.checks)}.py'
+        path.write_text(script, encoding='utf-8')
+        self.checks.append(
+            f'[[checks]]\nname = \'{name}\'\nrun = \'"{sys.executable}" "{path}"\'\n'
+            f'blocking = true\nindependent = false\n{extra}'
+        )
+        self.file.write_text(
+            '[series]\nid = "recorded"\n\n' + '\n'.join(self.checks), encoding='utf-8'
+        )
+
+    def arguments(self, *arguments: str | Path) -> list[str]:
+        return ['gate', str(self.file), '-w', str(self.workspace), *map(str, arguments)]
+
+    def run(self, *arguments: str | Path) -> tuple[int, dict[str, Any], str]:
+        """``convoy gate --json``: the exit code, the printed object and stderr."""
+        result = runner.invoke(cli.app, self.arguments('--json', *arguments))
+        assert result.stdout, result.stderr
+        return result.exit_code, json.loads(result.stdout), result.stderr
+
+    def call(self, **arguments: Any) -> dict[str, Any]:
+        """The same gate through ``convoy_gate``."""
+        return asyncio.run(srv.convoy_gate(str(self.workspace), str(self.file), **arguments))
+
+
+@pytest.fixture
+def gate(tmp_path: Path) -> _Gate:
+    return _Gate(tmp_path)
+
+
+def _records_root() -> Path:
+    """Where the suite's gates make their default folders."""
+    return Path(os.environ['CONVOY_GATE_LOG_ROOT'])
+
+
+def _results(folder: Path) -> list[dict[str, Any]]:
+    """The entries of ``results.jsonl``, each without the version its line begins with."""
+    entries = []
+    for line in (folder / 'results.jsonl').read_text(encoding='utf-8').splitlines():
+        entry = json.loads(line)
+        assert next(iter(entry)) == 'schema_version'
+        assert entry.pop('schema_version') == 1
+        entries.append(entry)
+    return entries
+
+
+def _records(envelope: dict[str, Any]) -> list[dict[str, str]]:
+    return [item for item in envelope['advisories'] if item['kind'] == 'record']
+
+
+def _files(folder: Path) -> set[str]:
+    return {path.relative_to(folder).as_posix() for path in folder.rglob('*') if not path.is_dir()}
+
+
+def _ran(marker: Path) -> str:
+    return f'open({str(marker)!r}, "w").close()'
+
+
+# --- what a run leaves --------------------------------------------------------------------
+
+
+def test_a_reds_whole_output_is_in_the_file_its_entry_names(gate: _Gate) -> None:
+    gate.check('noisy', _NOISY_RED)
+    code, envelope, stderr = gate.run()
+
+    (entry,) = envelope['checks']
+    folder = Path(envelope['log_dir'])
+    assert code == EXIT_BLOCKED
+    assert folder.is_absolute()
+    assert folder.name.startswith('convoy-gate-')
+    assert str(folder) in stderr
+    assert 'the failure' not in entry['output_tail']
+    assert entry['output_truncated'] is True
+    assert Path(entry['output_path']) == folder / 'checks' / '01-noisy.log'
+    lines = Path(entry['output_path']).read_text(encoding='utf-8').splitlines()
+    assert lines[:2] == ['stdout:', 'the failure: expected 3, got 4']
+    assert lines.count(f'other line {_MANY_LINES - 1}') == 1
+    assert len(lines) == _MANY_LINES + 3
+    assert _records(envelope) == []
+    assert list(gate.workspace.iterdir()) == []
+
+
+def test_the_default_folder_differs_per_run_and_over_mcp(
+    gate: _Gate, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gate.check('ok', _PASS)
+    first, second = gate.call(), gate.call()
+    assert first['log_dir'] != second['log_dir']
+    captured = capsys.readouterr()
+    for envelope in (first, second):
+        assert _files(Path(envelope['log_dir'])) == {
+            'checks/01-ok.log',
+            'results.jsonl',
+            'envelope.json',
+        }
+        assert envelope['log_dir'] in captured.err
+    assert captured.out == '', 'the stdio server owns stdout'
+
+
+def test_a_log_holds_both_streams_as_convoy_decoded_them(gate: _Gate, tmp_path: Path) -> None:
+    gate.check(
+        'streams',
+        'import sys\n'
+        'sys.stdout.buffer.write(b"  caf\\xc3\\xa9 \\xff\\r\\nno line end")\n'
+        'sys.stderr.buffer.write(b"\\nto stderr\\n\\n")\n',
+    )
+    _, envelope, _ = gate.run('--log-dir', tmp_path / 'logs')
+    log = Path(envelope['checks'][0]['output_path']).read_bytes()
+    assert log == ('stdout:\n  caf\u00e9 \ufffd\nno line end\nstderr:\n\nto stderr\n\n'.encode())
+    assert envelope['checks'][0]['output_truncated'] is False
+
+
+def test_the_whole_envelope_is_recorded_whatever_the_caller_asked_for(
+    gate: _Gate, tmp_path: Path
+) -> None:
+    gate.check('ok', _PASS)
+    _, printed, _ = gate.run('--log-dir', tmp_path / 'json')
+    recorded = (tmp_path / 'json' / 'envelope.json').read_bytes()
+    assert json.loads(recorded) == printed
+    assert b'\r' not in recorded
+
+    for mode, arguments in (('brief', ['--brief']), ('plain', [])):
+        folder = tmp_path / mode
+        result = runner.invoke(cli.app, gate.arguments('--log-dir', folder, *arguments))
+        assert result.exit_code == EXIT_OK
+        assert str(folder) in result.stderr
+        assert str(folder) not in result.stdout
+        envelope = json.loads((folder / 'envelope.json').read_text(encoding='utf-8'))
+        assert envelope['log_dir'] == str(folder)
+        assert [entry['name'] for entry in envelope['checks']] == ['ok']
+
+    assert 'log_dir' not in gate.call(brief=True, log_dir=str(tmp_path / 'mcp-brief'))
+    assert (tmp_path / 'mcp-brief' / 'envelope.json').is_file()
+
+
+def test_results_hold_the_entry_of_every_finished_check_past_the_cap(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ('one', 'two', 'three'):
+        gate.check(name, _PASS)
+    _, whole, _ = gate.run('--log-dir', tmp_path / 'whole')
+    assert _results(tmp_path / 'whole') == whole['checks']
+
+    monkeypatch.setattr(gate_service, '_CHECK_CAP', 1)
+    _, cut, _ = gate.run('--log-dir', tmp_path / 'cut')
+    assert [entry['name'] for entry in cut['checks']] == ['one']
+    assert [entry['name'] for entry in _results(tmp_path / 'cut')] == ['one', 'two', 'three']
+
+
+def test_a_log_is_named_by_position_and_a_safe_short_name(gate: _Gate, tmp_path: Path) -> None:
+    gate.check('skipped', _PASS, extra='phases = ["other"]\n')
+    gate.check('../a b:\u00e7/..\\con', _PASS, extra='phases = ["this"]\n')
+    gate.check('Az0._-' + 'x' * 300, _PASS, extra='phases = ["this"]\n')
+    _, envelope, _ = gate.run('--log-dir', tmp_path / 'logs', '--phase', 'this')
+    first, second = (Path(entry['output_path']) for entry in envelope['checks'])
+    assert first.name == '01-.._a_b___.._con.log'
+    assert second.name.startswith('02-Az0._-xxx')
+    assert len(second.name) < 100
+    assert first.parent == second.parent == tmp_path / 'logs' / 'checks'
+    assert first.is_file()
+    assert second.is_file()
+
+
+def test_the_log_of_a_timed_out_check_holds_what_was_read(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    printed = tmp_path / 'printed'
+    gate.check(
+        'hangs',
+        f'import time\nprint("before the limit", flush=True)\n{_ran(printed)}\n'
+        f'time.sleep({HANG_GUARD_SECONDS})\n',
+        extra='\n[governance]\ntimeout_seconds = 1\n',
+    )
+    start_check_timeouts_when(monkeypatch, lambda: wait_for_file(printed))
+    _, envelope, _ = gate.run('--log-dir', tmp_path / 'logs')
+    (entry,) = envelope['checks']
+    assert entry['timed_out'] is True
+    assert 'before the limit' in Path(entry['output_path']).read_text(encoding='utf-8')
+
+
+def test_a_check_whose_command_never_ran_has_a_line_and_no_log(tmp_path: Path) -> None:
+    """The surfaces refuse this one before the folder exists; a guard can still trip later."""
+    from convoy.interface.gate_record import GateRecorder
+
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+    command = f'"{sys.executable}" -c "print(1)"'
+    refused = Check(name='held-out', run=command, blocking=True, independent=True)
+    recorder = GateRecorder(tmp_path / 'logs')
+    recorder.open(workspace)
+    gate_runner.SubprocessGateRunner(recorder=recorder).run(
+        workspace, [refused, Check(name='ok', run=command, blocking=True)]
+    )
+    assert recorder.close() == ()
+    first, second = _results(tmp_path / 'logs')
+    assert (first['name'], first['output_path'], first['output_truncated']) == (
+        'held-out',
+        None,
+        False,
+    )
+    assert Path(second['output_path']).name == '02-ok.log'
+    assert _files(tmp_path / 'logs') == {'results.jsonl', 'checks/02-ok.log'}
+
+
+def test_a_killed_gate_leaves_its_finished_checks(gate: _Gate, tmp_path: Path) -> None:
+    started, release = tmp_path / 'started', tmp_path / 'release'
+    folder = tmp_path / 'new' / 'logs'
+    gate.check('first', _PASS)
+    gate.check(
+        'second',
+        f'import pathlib, time\n{_ran(started)}\n'
+        f'end = time.monotonic() + {HANG_GUARD_SECONDS}\n'
+        f'while not pathlib.Path({str(release)!r}).exists() and time.monotonic() < end:\n'
+        '    time.sleep(0.05)\n',
+    )
+    stderr = tmp_path / 'stderr'
+    with stderr.open('wb') as stderr_file:
+        process = subprocess.Popen(
+            [sys.executable, '-m', 'convoy', *gate.arguments('--log-dir', folder)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=stderr_file,
+        )
+        try:
+            wait_for_file(started, process)
+            told = stderr.read_text(encoding='utf-8')
+            before_the_kill = _results(folder)
+        finally:
+            process.kill()
+            process.wait(HANG_GUARD_SECONDS)
+            release.touch()
+    assert str(folder) in told, 'the folder is named before the checks run'
+    assert [entry['name'] for entry in before_the_kill] == ['first']
+    assert _results(folder) == before_the_kill
+    assert _files(folder) == {'results.jsonl', 'checks/01-first.log'}
+
+
+# --- a folder that is refused -------------------------------------------------------------
+
+
+@pytest.mark.parametrize('where', ['workspace', 'inside', 'inside-by-dots', 'in-use', 'a-file'])
+def test_a_named_folder_that_cannot_serve_is_refused_before_any_check(
+    gate: _Gate, tmp_path: Path, where: str
+) -> None:
+    used = tmp_path / 'used'
+    used.mkdir()
+    (used / 'kept.txt').write_text('kept', encoding='utf-8')
+    folder = {
+        'workspace': gate.workspace,
+        'inside': gate.workspace / 'new' / 'logs',
+        'inside-by-dots': used / '..' / 'workspace' / 'logs',
+        'in-use': used,
+        'a-file': used / 'kept.txt',
+    }[where]
+    marker = tmp_path / 'ran'
+    gate.check('marks', _ran(marker))
+
+    code, envelope, stderr = gate.run('--log-dir', folder)
+    assert code == EXIT_USAGE
+    assert envelope['outcome'] == 'usage'
+    assert envelope['error_kind'] == 'spec'
+    assert envelope['log_dir'] is None
+    assert str(folder) in stderr
+    over_mcp = gate.call(log_dir=str(folder))
+    assert over_mcp == envelope
+    assert not marker.exists()
+    assert list(gate.workspace.iterdir()) == []
+    assert _files(used) == {'kept.txt'}
+
+
+def test_a_workspace_given_as_a_relative_path_still_holds_no_record(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.check('ok', _PASS)
+    monkeypatch.chdir(gate.workspace)
+    folder = str(gate.workspace / 'logs')
+    result = runner.invoke(cli.app, ['gate', str(gate.file), '-w', '.', '--log-dir', folder])
+    assert result.exit_code == EXIT_USAGE
+    assert list(gate.workspace.iterdir()) == []
+
+
+def test_a_named_folder_that_exists_and_is_empty_is_used(gate: _Gate, tmp_path: Path) -> None:
+    gate.check('ok', _PASS)
+    (tmp_path / 'logs').mkdir()
+    code, envelope, _ = gate.run('--log-dir', tmp_path / 'logs')
+    assert code == EXIT_OK
+    assert envelope['log_dir'] == str(tmp_path / 'logs')
+
+
+def test_a_relative_folder_resolves_against_the_working_directory(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.check('ok', _PASS)
+    monkeypatch.chdir(tmp_path)
+    _, envelope, _ = gate.run('--log-dir', 'logs')
+    assert envelope['log_dir'] == str(tmp_path / 'logs')
+    assert Path(gate.call(log_dir='others')['log_dir']) == tmp_path / 'others'
+
+
+def test_every_other_refusal_comes_before_the_folder(gate: _Gate, tmp_path: Path) -> None:
+    gate.check('ok', _PASS)
+    folder = tmp_path / 'logs'
+    code, envelope, stderr = gate.run('--log-dir', folder, '--phase', 'nope')
+    assert (code, envelope['error_kind'], envelope['log_dir']) == (EXIT_USAGE, 'spec', None)
+    assert str(folder) not in stderr
+
+    gate.workspace.rmdir()
+    over_mcp = gate.call(log_dir=str(folder))
+    assert (over_mcp['exit_code'], over_mcp['error_kind']) == (EXIT_USAGE, 'filesystem')
+    assert over_mcp['log_dir'] is None
+    assert not folder.exists()
+
+
+def test_a_usage_envelope_for_a_file_that_does_not_load_has_no_folder(
+    gate: _Gate, tmp_path: Path
+) -> None:
+    gate.file.write_text('[series]\nid = "no-checks"\n', encoding='utf-8')
+    _, envelope, _ = gate.run('--log-dir', tmp_path / 'logs')
+    assert envelope['log_dir'] is None
+    assert gate.call()['log_dir'] is None
+    assert not (tmp_path / 'logs').exists()
+
+
+# --- where the default folder is made -----------------------------------------------------
+
+
+@pytest.mark.parametrize('variable', ['unset', 'empty'])
+def test_the_default_folder_is_a_temporary_one(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
+    if variable == 'unset':
+        monkeypatch.delenv('CONVOY_GATE_LOG_ROOT')
+    else:
+        monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', '')
+    gate.check('ok', _PASS)
+    _, envelope, _ = gate.run()
+    folder = Path(envelope['log_dir'])
+    assert folder.name.startswith('convoy-gate-')
+    assert folder.parent == tmp_path
+
+
+def test_the_variable_names_the_folder_default_folders_are_made_in(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.check('ok', _PASS)
+    root = tmp_path / 'new' / 'records'
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(root))
+    _, named, _ = gate.run('--log-dir', tmp_path / 'named')
+    assert named['log_dir'] == str(tmp_path / 'named')
+    assert not root.exists(), 'the variable has no say beside a named folder'
+
+    _, envelope, _ = gate.run()
+    folders = [Path(envelope['log_dir']), Path(gate.call()['log_dir'])]
+    assert set(root.iterdir()) == set(folders)
+    assert len(set(folders)) == 2
+    assert all(folder.name.startswith('convoy-gate-') for folder in folders)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', 'relative')
+    _, envelope, _ = gate.run()
+    assert Path(envelope['log_dir']).parent == tmp_path / 'relative'
+
+
+@pytest.mark.parametrize('why', ['the-workspace', 'inside', 'a-file', 'below-a-file'])
+def test_a_variable_that_cannot_be_used_changes_no_exit_code(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    file = tmp_path / 'file'
+    file.write_text('kept', encoding='utf-8')
+    root = {
+        'the-workspace': gate.workspace,
+        'inside': gate.workspace / 'new' / 'records',
+        'a-file': file,
+        'below-a-file': file / 'records',
+    }[why]
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(root))
+    gate.check('ok', _PASS)
+    code, envelope, stderr = gate.run()
+    assert (code, envelope['outcome']) == (EXIT_OK, 'completed')
+    assert envelope['log_dir'] is None
+    assert envelope['checks'][0]['output_path'] is None
+    (advisory,) = _records(envelope)
+    assert 'CONVOY_GATE_LOG_ROOT' in advisory['message']
+    assert advisory['message'] in stderr
+    assert gate.call()['outcome'] == 'completed'
+    assert list(gate.workspace.iterdir()) == []
+    assert file.read_text(encoding='utf-8') == 'kept'
+
+
+@pytest.mark.parametrize('why', ['inside', 'cannot-be-made'])
+def test_a_gate_without_a_possible_default_folder_runs_without_a_record(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    monkeypatch.delenv('CONVOY_GATE_LOG_ROOT')
+    inside = gate.workspace / 'temporary'
+    if why == 'inside':
+        inside.mkdir()
+    # Absent, the folder new ones go into makes every ``mkdtemp`` fail.
+    monkeypatch.setattr(
+        tempfile, 'tempdir', str(inside if why == 'inside' else tmp_path / 'absent')
+    )
+    gate.check('noisy', _NOISY_RED)
+
+    code, envelope, stderr = gate.run()
+    assert code == EXIT_BLOCKED
+    assert envelope['log_dir'] is None
+    (entry,) = envelope['checks']
+    assert entry['output_path'] is None
+    assert entry['output_truncated'] is True
+    (advisory,) = _records(envelope)
+    assert set(advisory) == {'kind', 'where', 'message'}
+    assert advisory['message'] in stderr
+    if why == 'inside':
+        assert str(inside) in advisory['message']
+        assert list(inside.iterdir()) == []
+    assert not (tmp_path / 'absent').exists()
+
+
+# --- a write that fails once the checks run -----------------------------------------------
+
+
+def test_a_lost_file_changes_no_verdict_and_is_named(gate: _Gate, tmp_path: Path) -> None:
+    folder = tmp_path / 'logs'
+    gate.check('first', _PASS)
+    gate.check(
+        'breaks',
+        'import os, pathlib, shutil\n'
+        f'folder = pathlib.Path({str(folder)!r})\n'
+        'shutil.rmtree(folder / "checks")\n'
+        'os.remove(folder / "results.jsonl")\n'
+        '(folder / "envelope.json" / "in the way").mkdir(parents=True)\n',
+    )
+    code, envelope, stderr = gate.run('--log-dir', folder)
+    assert code == EXIT_OK
+    assert envelope['outcome'] == 'completed'
+    assert [entry['passed'] for entry in envelope['checks']] == [True, True]
+    assert envelope['checks'][1]['output_path'] is None
+    (advisory,) = _records(envelope)
+    for name in ('checks/01-first.log', 'checks/02-breaks.log', 'results.jsonl'):
+        assert name in advisory['message']
+    assert advisory['message'] in stderr
+    assert 'envelope.json' in stderr
+    assert _files(folder) == set(), 'no part of an envelope stays behind'
+
+
+def test_a_result_that_could_not_be_written_goes_in_with_the_next_one(
+    gate: _Gate, tmp_path: Path
+) -> None:
+    results = tmp_path / 'logs' / 'results.jsonl'
+    aside = tmp_path / 'aside'
+    gate.check('first', _PASS)
+    gate.check('takes', f'import os\nos.replace({str(results)!r}, {str(aside)!r})')
+    gate.check('gives', f'import os\nos.replace({str(aside)!r}, {str(results)!r})')
+    code, envelope, _ = gate.run('--log-dir', tmp_path / 'logs')
+    assert code == EXIT_OK
+    assert _results(tmp_path / 'logs') == envelope['checks']
+    assert _records(envelope) == []
+
+
+def test_half_a_line_left_by_a_failed_write_is_replaced(gate: _Gate, tmp_path: Path) -> None:
+    results = tmp_path / 'logs' / 'results.jsonl'
+    gate.check('first', _PASS)
+    gate.check('tears', f'with open({str(results)!r}, "ab") as file:\n    file.write(b\'{{"na\')')
+    _, envelope, _ = gate.run('--log-dir', tmp_path / 'logs')
+    assert _results(tmp_path / 'logs') == envelope['checks']
+
+
+def test_an_oserror_that_ends_the_gate_keeps_what_finished(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.check('first', _PASS)
+    gate.check('second', _PASS)
+    real_run = gate_runner.run_with_timeout
+
+    def vanishing(command: str, *arguments: Any, **options: Any) -> Any:
+        if 'check-1.py' in command:
+            raise OSError('mount vanished')
+        return real_run(command, *arguments, **options)
+
+    monkeypatch.setattr(gate_runner, 'run_with_timeout', vanishing)
+    code, envelope, _ = gate.run('--log-dir', tmp_path / 'cli')
+    assert (code, envelope['error_kind']) == (EXIT_USAGE, 'filesystem')
+    assert envelope['log_dir'] == str(tmp_path / 'cli')
+    assert gate.call(log_dir=str(tmp_path / 'mcp'))['log_dir'] == str(tmp_path / 'mcp')
+    for folder in (tmp_path / 'cli', tmp_path / 'mcp'):
+        assert [entry['name'] for entry in _results(folder)] == ['first']
+        assert _files(folder) == {'results.jsonl', 'checks/01-first.log'}
+
+
+@pytest.mark.parametrize('stream', ['absent', 'closed'])
+def test_a_gate_with_nowhere_to_name_its_folder_still_answers(
+    gate: _Gate,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    stream: str,
+) -> None:
+    gate.check('ok', _PASS)
+    if stream == 'absent':
+        monkeypatch.setattr(sys, 'stderr', None)
+    else:
+        with (tmp_path / 'closed').open('w', encoding='utf-8') as closed:
+            monkeypatch.setattr(sys, 'stderr', closed)
+    envelope = gate.call()
+    assert envelope['outcome'] == 'completed'
+    assert Path(envelope['log_dir'], 'envelope.json').is_file()
+    assert capsys.readouterr().out == ''
+
+
+# --- who does not record ------------------------------------------------------------------
+
+
+def test_a_gate_nobody_asked_to_record_leaves_no_folder(gate: _Gate) -> None:
+    before = set(_records_root().iterdir())
+    check = Check(name='ok', run=f'"{sys.executable}" -c "print(1)"', blocking=True)
+    spec = GateSpec(id='silent', checks=(check,), timeout_seconds=60)
+    outcome = gate_service.run_gate(spec, gate.workspace)
+    envelope = gate_service.gate_envelope(spec, gate.workspace, outcome)
+    assert envelope['log_dir'] is None
+    assert envelope['checks'][0]['output_path'] is None
+    assert _records(envelope) == []
+    assert set(_records_root().iterdir()) == before
+
+
+def test_the_suites_gates_record_under_the_sessions_directory(
+    gate: _Gate, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """In a child process too."""
+    gate.check('ok', _PASS)
+    child = subprocess.run(
+        [sys.executable, '-m', 'convoy', *gate.arguments('--json')],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding='utf-8',
+        check=True,
+    )
+    for envelope in (gate.run()[1], json.loads(child.stdout)):
+        assert Path(envelope['log_dir']).is_relative_to(tmp_path_factory.getbasetemp())

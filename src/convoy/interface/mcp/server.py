@@ -39,6 +39,7 @@ from convoy.core.governance import GovernanceError
 from convoy.core.spec import Series, SpecError, load_series
 from convoy.interface.detached import launch_detached
 from convoy.interface.drivers.headless import make_run_id
+from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_service import (
     gate_brief_envelope,
     gate_envelope,
@@ -356,14 +357,19 @@ async def convoy_run(
 
 
 def _gate_impl(
-    workspace: str, series_file: str | None, phases: list[str], brief: bool
+    workspace: str,
+    series_file: str | None,
+    phases: list[str],
+    brief: bool,
+    log_dir: str | None,
 ) -> dict[str, Any]:
     """Resolve and load the gate spec, run the checks once, shape a result (sync).
 
     Every failure returns a usage envelope, never raises: an exception escaping here
     becomes a protocol-level tool error with no ``outcome`` to branch on. ``OSError``
-    around ``run_gate`` is the workspace-shaped one — a path that is missing or a file
-    surfaces from ``Popen(cwd=...)``, and it is the single most likely caller mistake.
+    around ``run_gate`` is the workspace-shaped one — a path that is missing or a file,
+    refused as the run's folder is about to be made — and it is the single most likely
+    caller mistake.
     With no ``series_file`` the project spec is discovered from the workspace (the
     tool has no meaningful cwd of its own), the same rule as ``convoy gate``.
     """
@@ -390,13 +396,16 @@ def _gate_impl(
         spec = load_gate_spec_file(spec_path, os.environ, root=oracles_root)
     except (OSError, UnicodeDecodeError, SpecError) as exc:
         return gate_usage_envelope(exc, error_kind=error_kind(exc))
+    recorder = GateRecorder(None if log_dir is None else Path(log_dir))
     try:
-        outcome = run_gate(spec, Path(workspace), tuple(phases))
+        outcome = run_gate(spec, Path(workspace), tuple(phases), recorder=recorder)
     except (GateUsageError, OSError) as exc:
-        return gate_usage_envelope(exc, error_kind=error_kind(exc), series_id=spec.id)
-    if brief:
-        return gate_brief_envelope(outcome)
-    return gate_envelope(spec, Path(workspace), outcome)
+        return gate_usage_envelope(
+            exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir
+        )
+    envelope = gate_envelope(spec, Path(workspace), outcome)
+    recorder.write_envelope(envelope)
+    return gate_brief_envelope(outcome) if brief else envelope
 
 
 async def convoy_gate(
@@ -405,7 +414,7 @@ async def convoy_gate(
         Field(
             description=(
                 'Absolute path to the tree to gate — the workspace the check commands run '
-                'in. Convoy writes nothing, creates no branch and takes no lock, but the '
+                'in. Convoy writes nothing there, creates no branch and takes no lock, but the '
                 'check commands themselves run in the tree and may write (caches, build '
                 'output) — so never gate a workspace a convoy_run is actively driving: '
                 'its commit step stages the whole tree and can commit gate artifacts '
@@ -450,6 +459,19 @@ async def convoy_gate(
             )
         ),
     ] = False,
+    log_dir: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Optional folder for this run's record: each check's whole output, a line per "
+                'finished check in results.jsonl, and envelope.json. Created when absent; one '
+                'that is not empty, or that is the workspace or inside it, is a usage result. '
+                'Omitted, a new folder is made in $CONVOY_GATE_LOG_ROOT, else in the system '
+                'temporary folder; either way the envelope names it in log_dir. A relative path '
+                'resolves against the server working directory, so prefer absolute.'
+            )
+        ),
+    ] = None,
 ) -> dict[str, Any]:
     """Run a series' ``[[checks]]`` against a workspace once — the gate without the run.
 
@@ -462,22 +484,28 @@ async def convoy_gate(
     Returns the gate envelope: ``ok``, ``outcome`` (``completed`` | ``blocked`` |
     ``usage``), ``series_id``, ``workspace``, ``phases``, per-check verdicts with a
     failure ``detail`` a repair can be briefed with and a record of what ran (``command``,
-    ``duration_s``, and ``output_tail``, the labelled tail of the output kept on a pass as
-    on a red), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
-    failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when
-    green), ``counts``,
-    ``environment`` (``{shell, bash, lang}``: the shell the checks ran under and the host's
-    ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; on
-    Windows ``shell`` advisories for a ``bash`` that is the WSL launcher and for a check
-    opening with ``sh ``, ``bash `` or ``env ``), ``started_at`` and ``finished_at`` (ISO 8601,
-    UTC) and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not
-    a claim that the working tree was clean), the CLI-equivalent ``exit_code`` (0 green —
-    a non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.
+    ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
+    ``output_truncated``, true when that tail leaves output out, and ``output_path``, the file with
+    all of it), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
+    failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when green),
+    ``counts``, ``environment`` (``{shell, bash, lang}``: the shell the checks ran under and the
+    host's ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; on
+    Windows ``shell`` advisories for a ``bash`` that is the WSL launcher and for a check opening
+    with ``sh ``, ``bash `` or ``env ``, and a ``record`` advisory when the run's folder is absent
+    or lacks a file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
+    UTC) and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a
+    claim that the working tree was clean), the CLI-equivalent ``exit_code`` (0 green — a
+    non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
     ``ok``, ``outcome``, ``repair_brief`` and ``convoy_version`` come back. With no
     ``series_file`` the project's ``.convoy/gate.toml`` is discovered from the workspace.
+
+    LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30
+    minutes, run ``convoy gate --log-dir <dir>`` in a background shell instead and read the
+    folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
+    ``envelope.json`` appears only once the gate has ended.
     """
-    return await asyncio.to_thread(_gate_impl, workspace, series_file, phases or [], brief)
+    return await asyncio.to_thread(_gate_impl, workspace, series_file, phases or [], brief, log_dir)
 
 
 async def convoy_init(

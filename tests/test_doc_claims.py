@@ -568,6 +568,9 @@ _RUN_RECORD_FIELDS = (
     '`duration_s`',
     '`command`',
     '`output_tail`',
+    '`output_truncated`',
+    '`output_path`',
+    '`log_dir`',
     '`started_at`',
     '`finished_at`',
     '`head`',
@@ -591,3 +594,20 @@ def test_the_convoy_gate_tool_docstring_names_the_run_record_fields() -> None:
     for field in _RUN_RECORD_FIELDS:
         assert field.strip('`') in text, field
     assert 'not a claim that the working tree was clean' in text
+
+
+@pytest.mark.parametrize('where', ['skill', 'serving design', 'tool description'])
+def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
+    """A client may drop a long call, and ``convoy_gate`` has no ``detach`` to answer that."""
+    if where == 'tool description':
+        tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+        text = tools['convoy_gate'].description or ''
+    elif where == 'skill':
+        body = _text('skills', 'convoy', 'SKILL.md')
+        text = body.split('### `convoy_gate`', 1)[1].split('### `convoy_status`', 1)[0]
+    else:
+        text = _text('docs', 'design', '03-serving.md')
+    flat = ' '.join(text.split())
+    assert '30 minutes' in flat
+    assert 'convoy gate --log-dir <dir>' in flat
+    assert 'results.jsonl' in flat

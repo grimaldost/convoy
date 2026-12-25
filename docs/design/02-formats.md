@@ -1,8 +1,8 @@
 # convoy — C1/C3: the formats
 
-> Draft, 2026-07-03. convoy's two public formats — the **series spec** it reads
-> and the **telemetry** it writes. These are convoy's own, general-purpose, and
-> self-contained: any tool can author a series or consume the telemetry. Both are
+> Draft, 2026-07-03. convoy's public formats — the **series spec** it reads, the
+> **telemetry** a run writes and the **folder** a gate leaves. These are convoy's own, general-purpose, and
+> self-contained: any tool can author a series or consume the telemetry. All are
 > versioned; fields are added, never renamed or repurposed.
 
 ## The series spec — `series.toml`
@@ -382,6 +382,69 @@ without parsing telemetry:
 | `2` | infrastructure — an auth / quota / retry / timeout halt, re-runnable |
 | `3` | usage — a bad spec, an unreadable file, or a pre-flight problem |
 | `4` | budget — a spawn hit its `--max-budget-usd` cap |
+
+## The record of a gate — the run folder
+
+A `convoy gate` or `convoy_gate` run that starts its checks writes a folder of its own, outside the
+workspace ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)). `--log-dir DIR` (`log_dir` over
+MCP) names it; it is created with its parents, and a relative path resolves against the working
+directory of the process. Without it the folder is a new one, `convoy-gate-…`, in the system's
+temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. Convoy prints the path on stderr before
+the first check starts and never deletes the folder. The hook and `convoy run` write none.
+
+| File | What it holds |
+|---|---|
+| `checks/<NN>-<name>.log` | The whole output of a check whose command ran: a line `stdout:` and that stream, then a line `stderr:` and that stream |
+| `results.jsonl` | One line per finished check: `schema_version`, then the fields of the object the envelope's `checks` list holds for it. Each is written before the next check starts |
+| `envelope.json` | The full envelope, also when the caller asked for the brief one or for no JSON. It appears whole or not at all, once the gate has ended |
+
+- `NN` is the check's position in the selection, from `01`. The name keeps ASCII letters, digits,
+  `.`, `_` and `-`, has every other character replaced by `_`, and is cut at 60 characters.
+- All three are UTF-8 with `\n` line endings on every platform. A check's output is decoded as
+  UTF-8 with replacement, `\r\n` and `\r` are read as `\n`, and it is otherwise unaltered; a stdout
+  that ends inside a line gets a line break before `stderr:`. For a check that timed out, the file
+  holds what convoy had read when it stopped waiting.
+- `schema_version` is the first field of each line of `results.jsonl`, now `1`. It follows the
+  telemetry's rule: a field added later does not change it, and a reader ignores the fields it does
+  not know. The entries of the envelope itself do not have it.
+- A check that finished without its command running has its line in `results.jsonl`, with
+  `output_path` `null` and `output_truncated` `false`, and no log file. It still counts in `NN`.
+- `results.jsonl` has a line for every finished check, also past the number at which the envelope
+  cuts its `checks` list.
+- A folder with `results.jsonl` and no `envelope.json` belongs to a gate that is still running, was
+  stopped, or was ended by an error. Its lines are the checks that finished.
+
+In the envelope, `log_dir` is the absolute path of the folder, or `null` for a gate that ran without
+one. In a check's entry, `output_path` is the absolute path of its log, or `null`, and
+`output_truncated` is true when `output_tail` leaves out any of the output convoy read, surrounding
+blank space aside. The envelope's `truncated` is another thing: the checks its list leaves out. The
+usage envelope always has `log_dir`: the path when an error ended a gate whose folder existed, and
+`null` otherwise. The brief envelope has none of these.
+
+A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
+a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
+any other reason leaves no folder. The default folder refuses nothing: when it would lie inside the
+workspace or cannot be made, the gate runs without a record.
+
+`CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder in which the
+default folders are made, so that the records of many runs stand side by side:
+
+- It is created with its parents when absent, and a relative path resolves as one of `--log-dir`
+  does. An empty value counts as unset, and it has no say when `--log-dir` names the folder. It turns
+  no recording on: the hook and `convoy run` still write none.
+- Unset, the default is the system's temporary folder. A record holds the whole output of every
+  check and convoy deletes none, so without a choice it belongs there: many systems clean that
+  folder, and Windows does not by itself.
+- A server that keeps its results sets the variable, to a folder outside every workspace, and cleans
+  that folder itself. A gate started without the variable records elsewhere, so whoever reads the
+  common folder does not see it.
+- It refuses no gate. When the folder it names is the workspace or lies inside it, is a file, or
+  cannot be made, the gate runs without a record and the advisory names the variable.
+
+An advisory of kind `record`, repeated on stderr, says why a gate ran without a folder, or which
+files of the folder are missing or incomplete because a write failed. Neither changes a verdict or
+an exit code. A check whose log could not be written has `output_path` `null`. An `envelope.json`
+that could not be written is said on stderr alone.
 
 ## Versioning discipline
 

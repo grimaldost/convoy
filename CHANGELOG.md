@@ -13,6 +13,34 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+### Added
+
+- **(consumer-affecting) Each gate leaves a folder with its record (CONV-B83).** The envelope keeps
+  about 2,000 characters of a check's output, so a failure that printed early could not be read from
+  it, and a gate that was stopped, or whose MCP call was dropped, left nothing. Every `convoy gate`
+  and `convoy_gate` run that starts its checks now writes a folder outside the workspace: the whole
+  output of each check under `checks/`, `results.jsonl` with one line per finished check
+  (`schema_version`, now 1, then the envelope's entry), written before the next one starts, and
+  `envelope.json`, the full envelope. By default it is a new `convoy-gate-…` folder in the system's
+  temporary folder, or in the folder `CONVOY_GATE_LOG_ROOT` names in the environment convoy is
+  started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. Its path is printed
+  on stderr before the first check. A named folder that is not empty, that is the workspace or lies
+  inside it, or that cannot be made is a usage refusal (exit 3, `error_kind: spec`) before any check
+  runs; the default one, `CONVOY_GATE_LOG_ROOT` included, never refuses a gate. The envelope gains
+  `log_dir`, and each check entry `output_path` and `output_truncated`; the usage envelope gains
+  `log_dir`; an advisory of the new kind `record` says why a gate has no folder or which of its
+  files a failed write left out, with no effect on a verdict or an exit code. The brief envelope,
+  `detail`, `output_tail`, `repair_brief`, run telemetry and the hook are unchanged, and the hook
+  leaves no folder. Convoy never deletes one: many systems clean their temporary folder, Windows
+  does not by itself, and whoever sets the variable cleans that folder
+  ([ADR-0013](docs/adr/0013-a-gate-run-leaves-a-folder.md)).
+
+### Changed
+
+- **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
+  checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
+  because an MCP client may drop a call that long.
+
 ### Fixed
 
 - **A check that times out always ends (CONV-B82).** After killing a timed-out check, the gate

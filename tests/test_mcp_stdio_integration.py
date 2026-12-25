@@ -20,6 +20,7 @@ spends, which a test suite must not do.
 """
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,12 @@ independent = false
 
 async def _drive(demo: Path, gate_spec: Path) -> tuple[set[str], dict[str, dict[str, Any]]]:
     """Discover and call all four tools over one stdio session; return names and envelopes."""
-    params = StdioServerParameters(command=sys.executable, args=['-m', 'convoy.interface.mcp'])
+    # The client hands a server only a few variables by default, none of the suite's own.
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=['-m', 'convoy.interface.mcp'],
+        env={'CONVOY_GATE_LOG_ROOT': os.environ['CONVOY_GATE_LOG_ROOT']},
+    )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         advertised = {tool.name for tool in (await session.list_tools()).tools}
@@ -102,6 +108,7 @@ def test_every_tool_answers_over_a_real_stdio_server(tmp_path: Path) -> None:
     assert gate['ok'] is True
     assert gate['outcome'] == 'completed'
     assert gate['convoy_version'] == __version__
+    assert Path(gate['log_dir']).parent == Path(os.environ['CONVOY_GATE_LOG_ROOT'])
 
     # Nothing has run in this outputs dir, which is a state and not an error.
     status = envelopes['convoy_status']

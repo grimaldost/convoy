@@ -24,6 +24,7 @@ from convoy.interface.drivers.headless import (
     make_run_id,
 )
 from convoy.interface.fs_probe import isolation_result
+from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_scaffold import GateScaffoldError, scaffold_gate
 from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
@@ -344,7 +345,10 @@ def validate(
 
 
 def _gate_usage_exit(
-    exc: Exception, json_summary: bool, series_id: str | None = None
+    exc: Exception,
+    json_summary: bool,
+    series_id: str | None = None,
+    log_dir: str | None = None,
 ) -> typer.Exit:
     """Report a gate usage failure on both channels and build the ``EXIT_USAGE`` exit.
 
@@ -355,7 +359,11 @@ def _gate_usage_exit(
     """
     if json_summary:
         typer.echo(
-            json.dumps(gate_usage_envelope(exc, error_kind=error_kind(exc), series_id=series_id))
+            json.dumps(
+                gate_usage_envelope(
+                    exc, error_kind=error_kind(exc), series_id=series_id, log_dir=log_dir
+                )
+            )
         )
     typer.echo(str(exc), err=True)
     return typer.Exit(EXIT_USAGE)
@@ -416,6 +424,21 @@ def gate(
             ),
         ),
     ] = False,
+    log_dir: Annotated[
+        Path | None,
+        typer.Option(
+            '--log-dir',
+            help=(
+                "The folder for this run's record: each check's whole output under checks/, "
+                'results.jsonl with a line per finished check, and envelope.json. Created when '
+                'absent; one that is not empty, or that is the workspace or inside it, is '
+                'refused (usage). Without it, a new folder in $CONVOY_GATE_LOG_ROOT, else in the '
+                'system temporary folder. '
+                'Its path goes to stderr before the first check, and convoy never deletes it.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
     init: Annotated[
         bool,
         typer.Option(
@@ -469,7 +492,9 @@ def gate(
     ``blocked``), or exactly one JSON object under ``--json`` — on the usage paths too,
     where the object is the same usage envelope the MCP tool returns. Exit codes are
     the run's own: 0 green (a non-blocking red advises without blocking), 1 blocking
-    red, 3 usage. Convoy writes nothing to the workspace and takes no lock — but the
+    red, 3 usage. The run leaves a folder outside the workspace with each check's whole
+    output (``--log-dir``); a gate that is stopped leaves its finished checks there.
+    Convoy writes nothing to the workspace and takes no lock — but the
     check commands run in the tree and may write (caches, build output), so do not gate
     a workspace a ``convoy run`` is actively driving: beyond gating whatever that
     driver has checked out, the run's commit step stages the whole tree and can commit
@@ -561,15 +586,18 @@ def gate(
         elif status != 'trusted' and decision is not None:
             typer.echo(f'note: the hook is not armed for this project; to arm it, {hint}', err=True)
     phases = tuple(phase or ())
+    recorder = GateRecorder(log_dir)
     try:
-        outcome = run_gate(spec, target, phases)
+        outcome = run_gate(spec, target, phases, recorder=recorder)
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
     except OSError as exc:
         # A workspace vanishing mid-gate, a dead mount, an unspawnable shell: a usage
         # failure, never a traceback — and never exit 1, which would read as a blocking
         # red to a caller watching only the exit code (same rule as `run`).
-        raise _gate_usage_exit(exc, machine, spec.id) from exc
+        raise _gate_usage_exit(exc, machine, spec.id, recorder.log_dir) from exc
+    envelope = gate_envelope(spec, target, outcome)
+    recorder.write_envelope(envelope)
 
     for result in outcome.verdict.results:
         mark = 'ok ' if result.passed else 'RED'
@@ -581,7 +609,7 @@ def gate(
     if brief:
         typer.echo(json.dumps(gate_brief_envelope(outcome)))
     elif json_summary:
-        typer.echo(json.dumps(gate_envelope(spec, target, outcome)))
+        typer.echo(json.dumps(envelope))
     else:
         typer.echo('blocked' if outcome.verdict.blocking_red else 'completed')
     raise typer.Exit(outcome.exit_code)

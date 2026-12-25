@@ -135,8 +135,10 @@ def surviving_process(folder: Path, *, leaves_group: bool = True) -> Iterator[Su
             process.end()
 
 
-def wait_for_file(path: Path) -> None:
+def wait_for_file(path: Path, host: subprocess.Popen[bytes] | None = None) -> None:
+    """Return once *path* exists; the end of *host*, the process that makes it, ends the wait."""
     guard = time.monotonic() + HANG_GUARD_SECONDS
     while not path.exists():
+        assert host is None or host.poll() is None, f'the process ended without {path.name}'
         assert time.monotonic() < guard, f'{path.name} never appeared'
         time.sleep(0.02)

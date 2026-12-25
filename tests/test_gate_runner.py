@@ -426,3 +426,18 @@ def test_an_isolation_refused_result_has_no_duration_and_no_tail(tmp_path: Path)
     assert result.passed is False
     assert result.duration_s is None
     assert result.output_tail == ''
+
+
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+@pytest.mark.parametrize(('length', 'truncated'), [(2000, False), (2001, True)])
+def test_output_truncated_says_whether_the_tail_leaves_anything_out(
+    tmp_path: Path, stream: str, length: int, truncated: bool
+) -> None:
+    """Blank space around the output does not count, and the other stream stays silent."""
+    command = (
+        f'"{_PY}" -c "import sys; sys.{stream}.write(\' \' * 50 + \'x\' * {length} + chr(10))"'
+    )
+    result = _one(tmp_path, command)
+    assert result.output_truncated is truncated
+    assert (result.output_tail == f'{stream}:\n' + 'x' * length) is not truncated
+    assert result.output_path is None

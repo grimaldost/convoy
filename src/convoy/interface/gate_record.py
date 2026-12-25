@@ -1,0 +1,248 @@
+"""The folder a gate run leaves behind (shell).
+
+A verdict keeps about two thousand characters of what a check said, and a gate that is
+stopped returns none at all. ``convoy gate`` and ``convoy_gate`` therefore record each run in
+a folder of its own, outside the workspace:
+
+- ``checks/<NN>-<name>.log``: the whole output of a check that ran;
+- ``results.jsonl``: one line per finished check, on disk before the next one starts;
+- ``envelope.json``: the full envelope, absent when the gate did not reach its end.
+
+The record serves the reader and never the verdict. A folder the caller named and that cannot
+be used is refused before any check runs; after that, no failure here changes a result. The
+hook and the run driver ask for no record. Convoy never deletes a run folder (ADR-0013).
+"""
+
+import contextlib
+import errno
+import json
+import os
+import re
+import sys
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from convoy.core.advisory import Advisory
+from convoy.core.gate import CheckResult, LogDirError
+from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
+
+# The folder default folders are made in, instead of the system's temporary one. A server that
+# keeps its results sets it, outside every workspace, and cleans that folder itself.
+LOG_ROOT_ENV = 'CONVOY_GATE_LOG_ROOT'
+_FOLDER_PREFIX = 'convoy-gate-'
+_CHECKS = 'checks'
+_RESULTS = 'results.jsonl'
+_ENVELOPE = 'envelope.json'
+# The first field of every results line. As in the telemetry, a field added later keeps it.
+_RESULTS_SCHEMA_VERSION = 1
+
+_UNSAFE_IN_A_NAME = re.compile(r'[^A-Za-z0-9._-]')
+# Short enough that a log under a temporary folder stays inside the 260 characters Windows
+# allows a path by default.
+_NAME_CHARS = 60
+
+
+def check_entry(result: CheckResult) -> dict[str, Any]:
+    """What the envelope says of one check; a line of ``results.jsonl`` says it after a version."""
+    return {
+        'name': result.check.name,
+        'passed': result.passed,
+        'blocking': result.check.blocking,
+        'independent': result.check.independent,
+        'phases': list(result.check.phases),
+        'exit_code': result.exit_code,
+        'timed_out': result.timed_out,
+        'detail': result.detail,
+        'command': result.check.run,
+        'duration_s': result.duration_s,
+        'output_tail': result.output_tail,
+        'output_truncated': result.output_truncated,
+        'output_path': result.output_path,
+    }
+
+
+class GateRecorder:
+    """Records one gate run, in the folder *named* or in a new one of its own.
+
+    ``run_gate`` opens and closes it and the runner reports each check to it. The caller, who
+    shapes the envelope, hands that over last. Without a folder every call does nothing.
+    """
+
+    def __init__(self, named: Path | None = None) -> None:
+        self._named = named
+        self._folder: Path | None = None
+        self._logs: list[Path] = []
+        # Why each file of the folder is missing or incomplete, by its path inside it.
+        self._lost: dict[str, str] = {}
+        # Results are written at a known offset, so the next write repairs a failed one.
+        self._results_size = 0
+        self._unwritten = b''
+
+    @property
+    def log_dir(self) -> str | None:
+        """The absolute path of the run's folder; ``None`` while, or when, there is none."""
+        return None if self._folder is None else str(self._folder)
+
+    def open(self, workspace: Path) -> tuple[Advisory, ...]:
+        """Make the folder and name it on stderr; the advisory when the gate runs without one.
+
+        Raises :class:`~convoy.core.gate.LogDirError` for a named folder that cannot be used,
+        and ``NotADirectoryError`` for a workspace that is no directory, which would otherwise
+        surface at the first check, after the folder was made.
+        """
+        if not Path(workspace).is_dir():
+            raise NotADirectoryError(
+                errno.ENOTDIR, 'the workspace is not an existing directory', str(workspace)
+            )
+        if self._named is not None:
+            self._folder = _named_folder(self._named, Path(workspace))
+        else:
+            try:
+                self._folder = _default_folder(Path(workspace))
+            except OSError as exc:
+                return (_advise(f'the gate runs without a record: {exc}'),)
+        _say(f'gate record: {self._folder}')
+        return ()
+
+    def save_output(self, position: int, name: str, stdout: str, stderr: str) -> str | None:
+        """Write a check's whole output; the file's path, or ``None`` when that failed.
+
+        Each stream follows a line that names it, and one that ends inside a line gets a line
+        break before the next stream's name.
+        """
+        if self._folder is None:
+            return None
+        safe = _UNSAFE_IN_A_NAME.sub('_', name)[:_NAME_CHARS]
+        path = self._folder / _CHECKS / f'{position:02d}-{safe}.log'
+        separator = '' if not stdout or stdout.endswith('\n') else '\n'
+        try:
+            with path.open('x', encoding=TEXT_ENCODING, errors=TEXT_ERRORS, newline='\n') as log:
+                log.writelines(('stdout:\n', stdout, separator, 'stderr:\n', stderr))
+        except OSError as exc:
+            self._lost[f'{_CHECKS}/{path.name}'] = _reason(exc)
+            return None
+        self._logs.append(path)
+        return str(path)
+
+    def check_finished(self, result: CheckResult) -> None:
+        """Add the check's line to ``results.jsonl``, on disk when this returns."""
+        if self._folder is None:
+            return
+        line = {'schema_version': _RESULTS_SCHEMA_VERSION, **check_entry(result)}
+        self._unwritten += f'{json.dumps(line)}\n'.encode(TEXT_ENCODING)
+        try:
+            with (self._folder / _RESULTS).open('r+b') as results:
+                results.seek(self._results_size)
+                results.write(self._unwritten)
+                results.truncate()
+        except OSError as exc:
+            self._lost[_RESULTS] = _reason(exc)
+            return
+        self._lost.pop(_RESULTS, None)
+        self._results_size += len(self._unwritten)
+        self._unwritten = b''
+
+    def close(self) -> tuple[Advisory, ...]:
+        """The advisory naming each file that is missing or incomplete, once the checks ended."""
+        for log in self._logs:
+            if not log.is_file():
+                self._lost[f'{_CHECKS}/{log.name}'] = 'gone since it was written'
+        if not self._lost:
+            return ()
+        files = '; '.join(f'{name} ({reason})' for name, reason in sorted(self._lost.items()))
+        return (_advise(f'missing or incomplete, with no effect on any verdict: {files}'),)
+
+    def write_envelope(self, envelope: Mapping[str, Any]) -> None:
+        """Write the full envelope, whole or not at all; a failure is said on stderr."""
+        if self._folder is None:
+            return
+        target = self._folder / _ENVELOPE
+        partial = self._folder / f'{_ENVELOPE}.tmp'
+        try:
+            partial.write_bytes(f'{json.dumps(envelope)}\n'.encode(TEXT_ENCODING))
+            os.replace(partial, target)
+        except OSError as exc:
+            with contextlib.suppress(OSError):
+                partial.unlink()
+            _say(f'gate record: {target} could not be written ({_reason(exc)})')
+
+
+def _named_folder(named: Path, workspace: Path) -> Path:
+    """The folder the caller named, made ready for one run, or a refusal."""
+    try:
+        folder = named.resolve()
+        if _lies_inside(folder, workspace):
+            raise LogDirError(
+                f'the log dir {named} is the workspace or lies inside it; name one outside, '
+                f'where the record cannot change the tree that is judged'
+            )
+        folder.mkdir(parents=True, exist_ok=True)
+        if any(folder.iterdir()):
+            raise LogDirError(
+                f'the log dir {named} is not empty; name a new folder, so that one run never '
+                f'mixes with another'
+            )
+        _lay_out(folder)
+    except LogDirError:
+        raise
+    except (OSError, ValueError) as exc:
+        raise LogDirError(f'the log dir {named} cannot be used: {exc}') from exc
+    return folder
+
+
+def _default_folder(workspace: Path) -> Path:
+    """A new folder nobody named; ``OSError`` with the reason when there can be none."""
+    root = os.environ.get(LOG_ROOT_ENV)
+    if not root:
+        return _new_folder(_outside(Path(tempfile.gettempdir()), workspace))
+    try:
+        parent = _outside(Path(root), workspace)
+        parent.mkdir(parents=True, exist_ok=True)
+        return _new_folder(parent)
+    except OSError as exc:
+        raise OSError(f'${LOG_ROOT_ENV}={root} cannot be used: {exc}') from exc
+
+
+def _outside(parent: Path, workspace: Path) -> Path:
+    resolved = parent.resolve()
+    if _lies_inside(resolved, workspace):
+        raise OSError(f'the folder {resolved} is the workspace or lies inside it')
+    return resolved
+
+
+def _new_folder(parent: Path) -> Path:
+    folder = Path(tempfile.mkdtemp(prefix=_FOLDER_PREFIX, dir=parent))
+    _lay_out(folder)
+    return folder
+
+
+def _lies_inside(folder: Path, workspace: Path) -> bool:
+    return folder.is_relative_to(workspace.resolve())
+
+
+def _lay_out(folder: Path) -> None:
+    """Make what the checks will write into. Of two runs given one folder, the second fails."""
+    (folder / _CHECKS).mkdir()
+    (folder / _RESULTS).touch(exist_ok=False)
+
+
+def _advise(message: str) -> Advisory:
+    _say(f'gate record: {message}')
+    return Advisory(kind='record', where='log_dir', message=message)
+
+
+def _reason(exc: OSError) -> str:
+    return exc.strerror or str(exc)
+
+
+def _say(message: str) -> None:
+    """One line on stderr, or nothing: a host may have closed it or given convoy none.
+
+    ``print`` without a stream would fall back to stdout, which the stdio server owns.
+    """
+    if sys.stderr is None:
+        return
+    with contextlib.suppress(OSError, ValueError):
+        print(message, file=sys.stderr, flush=True)
