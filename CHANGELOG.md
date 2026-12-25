@@ -23,8 +23,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   (`schema_version`, now 1, then the envelope's entry), written before the next one starts, and
   `envelope.json`, the full envelope. By default it is a new `convoy-gate-…` folder in the system's
   temporary folder, or in the folder `CONVOY_GATE_LOG_ROOT` names in the environment convoy is
-  started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. Its path is printed
-  on stderr before the first check. A named folder that is not empty, that is the workspace or lies
+  started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. `~` at the start of
+  either is the home folder. The CLI prints the path on stderr before the first check; the MCP
+  server prints nothing and returns it. A named folder that is not empty, that is the workspace or lies
   inside it, or that cannot be made is a usage refusal (exit 3, `error_kind: spec`) before any check
   runs; the default one, `CONVOY_GATE_LOG_ROOT` included, never refuses a gate. The envelope gains
   `log_dir`, and each check entry `output_path` and `output_truncated`; the usage envelope gains
@@ -39,7 +40,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
-  because an MCP client may drop a call that long.
+  because an MCP client may drop a call that long. A call that may be dropped passes `log_dir`,
+  because otherwise only the answer names the folder.
 
 ### Fixed
 

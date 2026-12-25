@@ -135,7 +135,8 @@ gate-only file sets; a check that reads `timed out after <n>s` in a result ran p
 operator raises that key in the gate file. The hook's 1800 s timeout does not bound a file given
 only to `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
 minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
-its finished checks in `results.jsonl` in that folder.
+its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped,
+because otherwise only the answer names the folder.
 
 ### `convoy_status`
 

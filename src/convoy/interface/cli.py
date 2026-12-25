@@ -583,7 +583,7 @@ def gate(
         elif status != 'trusted' and decision is not None:
             say(f'note: the hook is not armed for this project; to arm it, {hint}')
     phases = tuple(phase or ())
-    recorder = GateRecorder(log_dir)
+    recorder = GateRecorder(log_dir, tell=say)
     try:
         outcome = run_gate(spec, target, phases, recorder=recorder)
     except GateUsageError as exc:

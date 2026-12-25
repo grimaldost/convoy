@@ -389,8 +389,9 @@ A `convoy gate` or `convoy_gate` run that starts its checks writes a folder of i
 workspace ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)). `--log-dir DIR` (`log_dir` over
 MCP) names it; it is created with its parents, and a relative path resolves against the working
 directory of the process. Without it the folder is a new one, `convoy-gate-…`, in the system's
-temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. Convoy prints the path on stderr before
-the first check starts and never deletes the folder. The hook and `convoy run` write none.
+temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. The CLI prints the path on stderr before
+the first check starts; over MCP only the answer has it, in `log_dir`. Convoy never deletes the
+folder. The hook and `convoy run` write none.
 
 | File | What it holds |
 |---|---|
@@ -428,7 +429,12 @@ usage envelope always has `log_dir`: the path when an error ended a gate whose f
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
 any other reason leaves no folder. The default folder refuses nothing: when it would lie inside the
-workspace or cannot be made, the gate runs without a record.
+workspace or cannot be made, the gate runs without a record. Outside the workspace is not outside
+the repository: a folder named inside the repository that holds the workspace shows up in its status.
+
+A named folder and `CONVOY_GATE_LOG_ROOT` may begin with `~`, the home folder of the user convoy runs
+as, alone or before a separator. When that is not known the folder is one that cannot be made.
+Nothing else is expanded: `$NAME` and `%NAME%` are taken literally, as is `~name`.
 
 `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder in which the
 default folders are made, so that the records of many runs stand side by side:
@@ -445,10 +451,11 @@ default folders are made, so that the records of many runs stand side by side:
 - It refuses no gate. When the folder it names is the workspace or lies inside it, is a file, or
   cannot be made, the gate runs without a record and the advisory names the variable.
 
-An advisory of kind `record`, repeated on stderr, says why a gate ran without a folder, or which
+An advisory of kind `record`, which the CLI repeats on stderr, says why a gate ran without a folder, or which
 files of the folder are missing or incomplete, because a write failed or because a check removed or
 changed a log. Neither changes a verdict or an exit code. A check whose log could not be written has
-`output_path` `null`. An `envelope.json` that could not be written is said on stderr alone.
+`output_path` `null`. An `envelope.json` that could not be written is said on stderr alone by the CLI,
+and over MCP by a `record` advisory in the answer. The brief envelope has no advisories.
 
 ## Versioning discipline
 

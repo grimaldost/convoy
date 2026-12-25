@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from clocks import HANG_GUARD_SECONDS, start_check_timeouts_when
+from pipes import full_pipe
 from survivors import wait_for_file
 from typer.testing import CliRunner
 
@@ -130,6 +131,22 @@ def _link(link: Path, target: Path) -> None:
         link.symlink_to(target)
 
 
+def _live_in(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    for variable in ('HOME', 'USERPROFILE'):
+        monkeypatch.setenv(variable, str(home))
+
+
+def _cannot_be_used(gate: _Gate, monkeypatch: pytest.MonkeyPatch, folder: str) -> None:
+    """*folder* refuses the gate as a named one, and leaves it without a record as the root."""
+    code, envelope, _ = gate.run('--log-dir', folder)
+    assert (code, envelope['error_kind'], envelope['log_dir']) == (EXIT_USAGE, 'spec', None)
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', folder)
+    code, envelope, _ = gate.run()
+    assert (code, envelope['log_dir']) == (EXIT_OK, None)
+    (advisory,) = _records(envelope)
+    assert 'CONVOY_GATE_LOG_ROOT' in advisory['message']
+
+
 def _unread(*arguments: str | Path) -> subprocess.CompletedProcess[bytes]:
     """``convoy`` in a process of its own, with a stderr whose reader has left."""
     reader, writer = os.pipe()
@@ -183,8 +200,8 @@ def test_the_default_folder_differs_per_run_and_over_mcp(
             'results.jsonl',
             'envelope.json',
         }
-        assert envelope['log_dir'] in captured.err
     assert captured.out == '', 'the stdio server owns stdout'
+    assert captured.err == '', 'its host may never read stderr'
 
 
 def test_a_log_holds_both_streams_as_convoy_decoded_them(gate: _Gate, tmp_path: Path) -> None:
@@ -481,6 +498,64 @@ def test_a_usage_envelope_for_a_file_that_does_not_load_has_no_folder(
     assert not (tmp_path / 'logs').exists()
 
 
+@pytest.mark.parametrize('named_by', ['log-dir', 'mcp', 'variable'])
+def test_a_tilde_at_the_start_is_the_home_folder(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_by: str
+) -> None:
+    gate.check('ok', _PASS)
+    home = tmp_path / 'home'
+    _live_in(monkeypatch, home)
+    monkeypatch.chdir(tmp_path)
+    if named_by == 'variable':
+        monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', '~/records')
+        _, envelope, _ = gate.run()
+        assert Path(envelope['log_dir']).parent == home / 'records'
+    else:
+        if named_by == 'mcp':
+            envelope = gate.call(log_dir='~/records')
+        else:
+            _, envelope, _ = gate.run('--log-dir', '~/records')
+        assert envelope['log_dir'] == str(home / 'records')
+    assert not (tmp_path / '~').exists()
+
+
+@pytest.mark.parametrize('name', ['~somebody', '$PLACE', '%PLACE%', 'a~'])
+def test_nothing_else_in_a_folder_name_is_expanded(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    gate.check('ok', _PASS)
+    monkeypatch.setenv('PLACE', str(tmp_path / 'expanded'))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', f'{name}/records')
+    _, envelope, _ = gate.run()
+    assert Path(envelope['log_dir']).parent == tmp_path / name / 'records'
+    _, envelope, _ = gate.run('--log-dir', f'{name}/named')
+    assert envelope['log_dir'] == str(tmp_path / name / 'named')
+
+
+@pytest.mark.parametrize('home', ['unknown', 'relative'])
+def test_a_home_folder_that_is_not_known_cannot_be_used(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, home: str
+) -> None:
+    gate.check('ok', _PASS)
+    monkeypatch.chdir(tmp_path)
+    if home == 'relative':
+        _live_in(monkeypatch, Path('relative'))
+    else:
+        monkeypatch.setattr(os.path, 'expanduser', lambda path: path)
+    _cannot_be_used(gate, monkeypatch, '~/records')
+    assert not (tmp_path / '~').exists()
+    assert not (tmp_path / 'relative').exists()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows makes a folder in a device')
+def test_a_folder_that_is_not_there_once_made_cannot_be_used(
+    gate: _Gate, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate.check('ok', _PASS)
+    _cannot_be_used(gate, monkeypatch, 'nul')
+
+
 # --- where the default folder is made -----------------------------------------------------
 
 
@@ -742,26 +817,6 @@ def test_an_oserror_that_ends_the_gate_keeps_what_finished(
         assert _files(folder) == {'results.jsonl', 'checks/01-first.log'}
 
 
-@pytest.mark.parametrize('stream', ['absent', 'closed'])
-def test_a_gate_with_nowhere_to_name_its_folder_still_answers(
-    gate: _Gate,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    tmp_path: Path,
-    stream: str,
-) -> None:
-    gate.check('ok', _PASS)
-    if stream == 'absent':
-        monkeypatch.setattr(sys, 'stderr', None)
-    else:
-        with (tmp_path / 'closed').open('w', encoding='utf-8') as closed:
-            monkeypatch.setattr(sys, 'stderr', closed)
-    envelope = gate.call()
-    assert envelope['outcome'] == 'completed'
-    assert Path(envelope['log_dir'], 'envelope.json').is_file()
-    assert capsys.readouterr().out == ''
-
-
 # --- the verdict stands, whatever happened to the place it is told in ---------------------
 
 
@@ -855,6 +910,52 @@ def test_a_captured_stderr_holds_no_colour_codes(gate: _Gate) -> None:
     assert b'not blue' in result.stderr
     assert b'\033' not in result.stderr
     assert '\033[31mnot blue' in json.loads(result.stdout)['checks'][0]['detail']
+
+
+# --- the server says nothing on its stderr ------------------------------------------------
+
+_CALL = """\
+import asyncio, json, sys
+from convoy.interface.mcp.server import convoy_gate
+print(json.dumps(asyncio.run(convoy_gate(**json.loads(sys.argv[1])))))
+"""
+
+
+@pytest.mark.parametrize('what', ['folder', 'no-folder', 'lost-envelope'])
+def test_convoy_gate_answers_beside_a_stderr_that_takes_nothing_more(
+    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    """A host may never read it. A write then does not fail, it waits."""
+    logs = tmp_path / 'logs'
+    call = {'workspace': str(gate.workspace), 'series_file': str(gate.file)}
+    if what == 'lost-envelope':
+        gate.check('takes', f'open({str(logs / "envelope.json.tmp")!r}, "w").close()')
+        call['log_dir'] = str(logs)
+    else:
+        gate.check('ok', _PASS)
+    if what == 'no-folder':
+        monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(gate.workspace))
+    with full_pipe() as writer:
+        answer = subprocess.run(
+            [sys.executable, '-c', _CALL, json.dumps(call)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            timeout=HANG_GUARD_SECONDS,
+            check=True,
+        )
+    envelope = json.loads(answer.stdout)
+    assert envelope['outcome'] == 'completed'
+    messages = [advisory['message'] for advisory in _records(envelope)]
+    if what == 'folder':
+        assert messages == []
+        assert Path(envelope['log_dir'], 'envelope.json').is_file()
+    elif what == 'no-folder':
+        assert envelope['log_dir'] is None
+        assert 'CONVOY_GATE_LOG_ROOT' in messages[0]
+    else:
+        assert not (logs / 'envelope.json').exists()
+        assert str(logs / 'envelope.json') in messages[0]
 
 
 # --- who does not record ------------------------------------------------------------------

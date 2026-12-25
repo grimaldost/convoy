@@ -1322,17 +1322,21 @@ keeps its signature; without it `log_dir` and `output_path` are `null` with no a
   deletes a run folder and writes nothing in the workspace.
 - `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder the default
   folders are made in, instead of the temporary one; a value that cannot be used is the default
-  folder's case above, and the advisory names the variable.
+  folder's case above, and the advisory names the variable. `~` at the start of it, or of a named
+  folder, is the home folder.
 - `checks/<NN>-<name>.log` holds each check's whole stdout and stderr (name made safe for a path and
   bounded); `results.jsonl` gets each check's envelope entry after a `schema_version`, flushed
   before the next check starts; `envelope.json` is the full envelope, written through a temporary
   name.
-- The path goes to stderr before the first check. The envelope gains `log_dir`, and each check
+- The CLI prints the path on stderr before the first check; the MCP server prints nothing, since a
+  host may never read its stderr, and the tool description tells a caller that may lose the call to
+  pass `log_dir`. The envelope gains `log_dir`, and each check
   `output_path` and `output_truncated`; `truncated`, `detail`, `output_tail`, the brief
   envelope and telemetry are unchanged by this row.
 - A write that fails after the checks start changes no verdict or exit code. A check whose
   output file failed has `output_path` `null`, and a `record` advisory names each missing or
-  incomplete file, `results.jsonl` included; a failed `envelope.json` is said on stderr. When an
+  incomplete file, `results.jsonl` included; a failed `envelope.json` is said on stderr
+  by the CLI and in an advisory over MCP. When an
   `OSError` ends a gate whose folder exists, `results.jsonl` keeps the finished checks, there is
   no `envelope.json`, and the usage envelope carries `log_dir`.
 - An autouse fixture in `tests/conftest.py` points the default folder at the test session's
