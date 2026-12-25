@@ -14,9 +14,10 @@ deletes. Both earlier fixes for the class were prose — a PR-template line and 
 rule. AGENTS.md already carries the right rule ("if docs and code diverge, code wins"); what
 was missing was something that fails.
 
-What it does NOT do: read prose for meaning, count words, or check that a claim is well
-phrased. It asks only whether each name the code publishes appears where the document
-promises to list them, and whether a stated count matches the real one.
+What it does NOT do: read prose for meaning or check that a claim is well phrased. It asks
+only whether each name the code publishes appears where the document promises to list them,
+and whether a stated count matches the real one. The one word count is the authoring guide's
+budget, which the guide states in its own header.
 """
 
 import asyncio
@@ -761,3 +762,32 @@ def test_the_manual_marks_as_required_what_the_tools_require() -> None:
         section = arguments.split(f'### `{tool.name}`', 1)[1].split('\n### ', 1)[0]
         marked = set(re.findall(r'^- `(\w+)` \(required\)', section, re.MULTILINE))
         assert marked == set(tool.input_schema.get('required', [])), tool.name
+
+
+def test_the_authoring_guide_stays_within_its_word_budget() -> None:
+    text = _text('docs', 'authoring-series.md')
+    stated = re.search(r'Word budget: ([\d,]+) words', text)
+    assert stated, 'the guide no longer states its budget in its header'
+    budget = int(stated[1].replace(',', ''))
+    words = len(text.split())  # what `wc -w` counts
+    assert words <= budget, f'{words} words, budget {budget}: fold or retire something'
+
+
+def test_the_authoring_guide_says_how_to_prove_an_independent_check() -> None:
+    paragraphs = _text('docs', 'authoring-series.md').split('\n\n')
+    (found,) = [p for p in paragraphs if p.startswith('**Judge before defendant.**')]
+    flat = ' '.join(found.split())
+    for rule in (
+        'on the base',
+        '`pin_failed` true did not run',
+        'invariant',
+        'written another way',
+        'repository declares',
+        'behaviour',
+        '`write_bytes`',
+    ):
+        assert rule in flat, rule
+    # The recipe sends its reader there before the first dispatch.
+    step = _text('docs', 'recipes', 'workflow-gate.md').split('## Step 1')[1].split('\n## ')[0]
+    assert '../authoring-series.md' in step
+    assert 'Judge before defendant' in step

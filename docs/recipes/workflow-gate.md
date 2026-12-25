@@ -41,6 +41,10 @@ named in that section pin it.
 
 ## Step 1: write the gate
 
+Before the first dispatch, read "Judge before defendant" in
+[authoring-series.md](../authoring-series.md): it says how to write an independent check and
+prove it.
+
 Create `.convoy/gate.toml` in the project root. This is a small but complete shape: a gate-only
 file with a `[series]` id, an optional `[governance]` timeout and three `[[checks]]`, one for every
 agent and one each for two phases:
