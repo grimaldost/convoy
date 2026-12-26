@@ -625,10 +625,11 @@ least one entry.
   CLI only *warns* on a level it does not know and then runs at its own default, so an
   unchecked typo would leave the series file and the ledger both naming a level nothing ran
   at. The resolved value is recorded on each `spawn_complete` line.
-- **Required vs optional.** Every field in the table is required except twelve, which
+- **Required vs optional.** Every field in the table is required except thirteen, which
   default: `[[checks]].independent` (`false`), `[[checks]].asset` (`''`, unused),
   `[[checks]].repair_hint` (`''`, no hint), `[[checks]].phases` (`[]`, gates every PR),
-  `[[checks]].phases_from` (unset), `[[checks]].env` and `.pins` (`{}`),
+  `[[checks]].phases_from` (unset), `[[checks]].timeout_seconds` (unset, `[governance]`'s),
+  `[[checks]].env` and `.pins` (`{}`),
   `[[prs]].depends_on` (`[]`), `[[prs]].model` / `.tier` / `.effort` (unset, inherit
   `[governance]`), and `[review].blocking` (`false`, reserved).
   `[[checks]].name`/`run`/`blocking` are all required.

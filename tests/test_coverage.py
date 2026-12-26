@@ -74,8 +74,9 @@ def test_a_change_to_what_the_check_is_changes_its_definition(other: dict[str, s
         {'check': 'phases = ["x"]'},
         {'check': 'repair_hint = "run it"'},
         {'check': 'pins = {}'},
+        {'check': 'timeout_seconds = 5'},
     ],
-    ids=['phases', 'repair_hint', 'an empty table of pins'],
+    ids=['phases', 'repair_hint', 'an empty table of pins', 'timeout_seconds'],
 )
 def test_what_does_not_decide_the_result_is_not_in_the_definition(other: dict[str, str]) -> None:
     assert definition(_loaded(**other)) == definition(_loaded())

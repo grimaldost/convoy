@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, start_check_timeouts_when
+from clocks import HANG_GUARD_SECONDS, start_timeouts_when
 from pipes import full_pipe
 from survivors import wait_for_file
 from typer.testing import CliRunner
@@ -279,7 +279,7 @@ def test_the_log_of_a_timed_out_check_holds_what_was_read(
         f'time.sleep({HANG_GUARD_SECONDS})\n',
         extra='\n[governance]\ntimeout_seconds = 1\n',
     )
-    start_check_timeouts_when(monkeypatch, lambda: wait_for_file(printed))
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(printed))
     _, envelope, _ = gate.run('--log-dir', tmp_path / 'logs')
     (entry,) = envelope['checks']
     assert entry['timed_out'] is True

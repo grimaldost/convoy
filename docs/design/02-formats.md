@@ -617,6 +617,7 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 | `pin_failed` | `true` | A pinned file is why the command did not run. `false` for any other reason, and for every command that ran |
 | `exit_code` | `null` | There was no command to exit. A timeout has `null` too, with `timed_out` `true` |
 | `timed_out` | `false` | No time limit ran out |
+| `timeout_seconds` | a number | The limit the command would have had |
 | `duration_s` | `null` | No command ran. For one that ran, a timeout included, it is a number: this is the key that tells the two apart |
 | `output_tail` | `""` | There was no output to keep. A command that printed nothing has `""` too |
 | `output_truncated` | `false` | Nothing was left out, since nothing was printed |
@@ -800,7 +801,8 @@ object:
   check says so of an `asset` whose path, once expanded, is not that of a pin;
 - a pinned file that has changed since the gate while its pin has not. No file of a check is opened, and
   the result stands for the bytes that were pinned;
-- a changed value of a `${CONVOY_*}` variable, since `run` is compared as written.
+- a changed value of a `${CONVOY_*}` variable, since `run` is compared as written;
+- a changed `timeout_seconds` of a check, which is not part of its `definition`.
 
 **Coverage, not authorship.** Any program of the same user can write such a file. Whoever merges runs
 the gate on the merged tree, or takes only envelopes a judge wrote where the implementer cannot. The

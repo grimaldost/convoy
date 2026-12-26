@@ -76,10 +76,6 @@ def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], obj
     monkeypatch.setattr(proc_module, '_ends_within', ends_within)
 
 
-# The same function under the name the tests of checks alone use.
-start_check_timeouts_when = start_timeouts_when
-
-
 def let_the_kill_finish(monkeypatch: pytest.MonkeyPatch, *, drain_seconds: float) -> None:
     """Give the kill command all the time it needs, and the drain after it *drain_seconds*.
 

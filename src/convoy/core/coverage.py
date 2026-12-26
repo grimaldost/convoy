@@ -31,7 +31,8 @@ def definition(check: Check) -> str:
 
     Over the text of the file before ``${CONVOY_*}`` expands, so that two machines with their
     own paths give one check one definition. Of the environment only the names: a digest of a
-    short secret can be guessed, so a changed value is not noticed.
+    short secret can be guessed, so a changed value is not noticed. Nor is a changed
+    ``timeout_seconds``: a limit says how long to wait for a check and not what it asks.
     """
     written = check.written or CheckText(run=check.run, asset=check.asset, pins=check.pins)
     what = {

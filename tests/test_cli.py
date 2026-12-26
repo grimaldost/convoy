@@ -1903,11 +1903,11 @@ _GATE_WHOSE_TIMEOUTS_WAIT = """\
 import sys
 from pathlib import Path
 import pytest
-from clocks import start_check_timeouts_when
+from clocks import start_timeouts_when
 from survivors import wait_for_file
 from convoy.interface.cli import main
 ready = Path(sys.argv.pop(1))
-start_check_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
+start_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
 main()
 """
 
@@ -2296,7 +2296,7 @@ def test_gate_says_the_keys_it_does_not_read_and_keeps_its_verdict(
     told = [a for a in json.loads(result.stdout)['advisories'] if a['kind'] == 'spec']
     messages = [a['message'] for a in told]
     _says_the_unread_names('\n'.join(messages))
-    for name in ("'timeout_seconds'", "'notes'"):
+    for name in ("'retries'", "'notes'"):
         assert sum(name in message for message in messages) == 1
 
 
