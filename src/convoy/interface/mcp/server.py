@@ -461,8 +461,9 @@ async def convoy_gate(
                 'convoy_version} instead of the full one — for reading the verdict inside a '
                 'model turn '
                 'with nothing else in it. It tells neither the phases nor the counts, so '
-                'completed there may speak for a part of the checks. Usage results are '
-                'unchanged.'
+                'completed there may speak for a part of the checks. Nor does it name the '
+                'run folder or carry a record advisory: pass log_dir with brief to keep the '
+                'record. Usage results are unchanged.'
             )
         ),
     ] = False,
@@ -474,7 +475,8 @@ async def convoy_gate(
                 'finished check in results.jsonl, and envelope.json. Created when absent; one '
                 'that is not empty, or that is the workspace or inside it, is a usage result. '
                 'Omitted, a new folder is made in $CONVOY_GATE_LOG_ROOT, else in the system '
-                'temporary folder; either way the envelope names it in log_dir. A relative path '
+                'temporary folder; either way the full envelope names it in log_dir, and the '
+                'brief one does not. A relative path '
                 'resolves against the server working directory, so prefer absolute.'
             )
         ),
@@ -528,7 +530,7 @@ async def convoy_gate(
     minutes, run ``convoy gate --log-dir <dir>`` in a background shell instead and read the
     folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
     ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
-    dropped: only the answer names the folder otherwise.
+    dropped or is ``brief``: only the full answer names the folder otherwise.
     """
     return await asyncio.to_thread(
         _gate_impl, workspace, series_file, phases or [], brief, log_dir, checks or []

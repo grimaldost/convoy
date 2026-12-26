@@ -26,8 +26,9 @@ PR-sized tasks plus the governance and gate that apply to them.
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
 a key of a `[[checks]]` table that is not, is not refused for that: a file that is accepted
-otherwise loads and runs as if it were absent, while a required table under a mistyped name
-(`[[check]]`, or `[gouvernance]` in a series) is refused as missing, with no suggestion.
+otherwise loads and runs as if it were absent. A required table under a mistyped name and under
+no right one (`[[check]]` with no `[[checks]]`, or `[gouvernance]` for `[governance]` in a
+series) is refused as missing, with no suggestion; a `[[check]]` beside `[[checks]]` is not run.
 `convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in an advisory
 of kind `spec`, with the nearest known name when one is close; for `timeout_seconds` on a
 check it says that a check has no limit of its own and that `[governance] timeout_seconds`
@@ -512,7 +513,7 @@ workspace ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)). `--log-dir DI
 MCP) names it; it is created with its parents, and a relative path resolves against the working
 directory of the process. Without it the folder is a new one, `convoy-gate-…`, in the system's
 temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. The CLI prints the path on stderr before
-the first check starts; over MCP only the answer has it, in `log_dir`. Convoy never deletes the
+the first check starts; over MCP only the full answer has it, in `log_dir`. Convoy never deletes the
 folder. The hook and `convoy run` write none.
 
 | File | What it holds |
@@ -556,7 +557,9 @@ the repository: a folder named inside the repository that holds the workspace sh
 
 A named folder and `CONVOY_GATE_LOG_ROOT` may begin with `~`, the home folder of the user convoy runs
 as, alone or before a separator. When that is not known the folder is one that cannot be made.
-Nothing else is expanded: `$NAME` and `%NAME%` are taken literally, as is `~name`.
+Convoy expands nothing else, and `./~` counts as `~`: over MCP, and in `CONVOY_GATE_LOG_ROOT`,
+`$NAME`, `%NAME%` and `~name` are taken literally, while on Windows the command-line parser
+expands `~name`, `$NAME`, `%NAME%` and wildcards in every argument before convoy sees them.
 
 `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder in which the
 default folders are made, so that the records of many runs stand side by side:
