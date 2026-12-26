@@ -868,6 +868,9 @@ def run_gate(
       repair loop keyed on ``independent_red`` at a spec misconfiguration it cannot
       fix.
 
+    A pinned file that is not as pinned is no refusal: it is a red of the check that pins it
+    (:func:`~convoy.interface.pin_probe.pin_result`), and the others keep their verdict.
+
     With a *recorder* the run leaves a folder, made after those refusals, so that a refused
     gate leaves none. Two refusals more are the recorder's, still before any check: a
     workspace that is no directory (``NotADirectoryError``) and a named folder that cannot be
@@ -991,11 +994,13 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     (:attr:`GateOutcome.partial`); ``outcome``, ``ok`` and ``exit_code`` speak for the
     checks that ran. Every selected check appears (capped at ``_CHECK_CAP`` with the run envelope's
     ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
-    verdict, the structured failure facts (``exit_code``, ``timed_out``) and the prose ``detail`` a
-    repair can be briefed with, and a record of what ran: ``command`` (the check's ``run``),
+    verdict, the structured failure facts (``exit_code``, ``timed_out``, and ``pin_failed``, true
+    when a pinned file is why the command did not run) and the prose ``detail`` a repair can be
+    briefed with, and a record of what ran: ``command`` (the check's ``run``),
     ``env_names`` (the sorted names the file set in its environment, never a value),
-    ``duration_s`` (wall time in seconds; ``null`` for a check that never ran), ``output_tail`` (the
-    labelled, bounded tails of its output, kept on a pass as on a red), ``output_truncated``
+    ``duration_s`` (wall time in seconds; ``null`` for a command that did not run),
+    ``output_tail`` (the labelled, bounded tails of its output, kept on a pass as on a red),
+    ``output_truncated``
     (whether that tail leaves out any of it) and ``output_path`` (the file with all of it, ``null``
     when there is none). ``log_dir`` is the folder the run left, ``null`` for a run without one. The
     envelope itself records ``started_at`` and ``finished_at`` (ISO 8601, UTC, around the checks'
@@ -1025,7 +1030,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
 
     ``repair_brief`` is deliberately uncapped, unlike the neighbouring ``checks`` list:
     the list is a record, and a record can report what it dropped, while the brief is an
-    instruction to repair every blocking red. A brief missing some of them would send a
+    instruction that covers every blocking red. A brief missing some of them would send a
     fix at part of the problem while reading as the whole of it. A gate wide enough for
     the size to matter has a spec problem the cap would only hide.
     """

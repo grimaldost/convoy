@@ -82,6 +82,7 @@ _KNOWN_CHECK_KEYS = frozenset(
         'phases',
         'phases_from',
         'env',
+        'pins',
     }
 )
 # Said of an unread check key instead of the nearest name, when there is more to say.
@@ -210,7 +211,7 @@ class Check:
     # enforced at gate time (fail-closed), not at spec-load; empty when unused.
     asset: str = ''
     # Repo-declared repair recipe for THIS check — a command or one-line instruction
-    # appended verbatim to the fix brief when the check fails. The repo knows its
+    # appended verbatim to the fix brief when the check runs and fails. The repo knows its
     # regeneration recipes; without a declared one, whether a fix spawn infers the
     # right command from the failure text is luck. Empty when unused.
     repair_hint: str = ''
@@ -226,9 +227,15 @@ class Check:
     # merged at load. Always a :class:`CheckEnv`, whose text shows no value: a plain
     # mapping given here is copied into one.
     env: CheckEnv = field(default_factory=CheckEnv)
+    # The files this check rests on, each path (expanded) with the SHA-256 its bytes must have,
+    # in lower case; sorted, since a table has no order, and pairs so that the check hashes. A
+    # plain mapping given here is read into them. The files are hashed at gate time
+    # (``interface.pin_probe``).
+    pins: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'env', CheckEnv(dict(self.env)))
+        object.__setattr__(self, 'pins', tuple(sorted(dict(self.pins).items())))
 
 
 # What a gate-only invocation waits on a check for when the file names no timeout.
@@ -597,7 +604,7 @@ _SHELL_SYNTAX = re.compile('[\x00-\x1f"\'`$;&|<>]')
 
 
 def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
-    """Expand ``${CONVOY_*}`` references in a check's ``run``, ``asset`` or ``env`` from *env*.
+    """Expand ``${CONVOY_*}`` in a check's ``run`` or ``asset``, an ``env`` value or a pinned path.
 
     Only the braced form of a ``CONVOY_``-prefixed name expands; ``$NAME`` and ``%NAME%``
     pass through untouched, so a command keeps its own shell syntax on either platform,
@@ -713,6 +720,39 @@ def _merged_env(shared: Mapping[str, str], own: Mapping[str, str]) -> dict[str, 
     return {**kept, **own}
 
 
+_SHA256 = re.compile('[0-9A-Fa-f]{64}')
+
+
+def _parse_pins(data: Mapping[str, Any], env: Mapping[str, str], where: str) -> dict[str, str]:
+    """The ``pins`` table of a check: each path expanded, each digest in lower case."""
+    if 'pins' not in data:
+        return {}
+    table = data['pins']
+    if not isinstance(table, Mapping):
+        raise SpecError(
+            f'{where}: {"pins"!r} must be a table of "path" = "sha256", got {type(table).__name__}'
+        )
+    pins: dict[str, str] = {}
+    for written, digest in cast('Mapping[str, Any]', table).items():
+        if not (isinstance(digest, str) and _SHA256.fullmatch(digest)):
+            raise SpecError(
+                f'{where}: the pin of {written!r} must be a SHA-256 digest, 64 hexadecimal '
+                + (
+                    'characters, got a table; a path with a dot has to be quoted'
+                    if isinstance(digest, Mapping)
+                    else f'characters, got {digest!r}'
+                )
+            )
+        path = expand_env(written, env, where, 'pins')
+        if not path.strip():
+            raise SpecError(f'{where}: {"pins"!r} has a blank path')
+        if path in pins:
+            # A table holds one of the two, so the other digest would go unchecked.
+            raise SpecError(f'{where}: {"pins"!r} names {path!r} twice once expanded')
+        pins[path] = digest.lower()
+    return pins
+
+
 def _parse_check(
     data: Mapping[str, Any], index: int, env: Mapping[str, str], shared: Mapping[str, str]
 ) -> Check:
@@ -741,6 +781,7 @@ def _parse_check(
         repair_hint='' if repair_hint is None else repair_hint,
         phases=phases,
         env=CheckEnv(_merged_env(shared, _parse_env(data, env, where, f'{where}.env'))),
+        pins=tuple(_parse_pins(data, env, where).items()),
     )
 
 
@@ -1145,7 +1186,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
 def _check_table(check: Check) -> dict[str, Any]:
     """One ``[[checks]]`` table for ``dump_series``.
 
-    ``asset``, ``repair_hint``, ``phases`` and ``env`` are omitted when empty (each
+    ``asset``, ``repair_hint``, ``phases``, ``env`` and ``pins`` are omitted when empty (each
     re-parses as its own empty default), so a check that never used them round-trips to the
     same minimal table. ``phases`` is the resolved list, so no ``phases_from`` is written.
     ``env`` is the merged one, values included, so no ``[env]`` is written: the dump is a
@@ -1165,6 +1206,8 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['phases'] = list(check.phases)
     if check.env:
         table['env'] = dict(check.env)
+    if check.pins:
+        table['pins'] = dict(check.pins)
     return table
 
 

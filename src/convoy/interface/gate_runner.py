@@ -24,6 +24,7 @@ from typing import Protocol
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
 from convoy.interface.fs_probe import isolation_result
+from convoy.interface.pin_probe import pin_result
 from convoy.interface.proc import ProcResult, run_with_timeout
 
 # How much of a failing command's captured output to keep in the detail. Enough
@@ -105,7 +106,9 @@ class SubprocessGateRunner:
         A blocking independent check is first guarded by
         ``isolation_result(workspace, check)``: if that returns a
         ``CheckResult``, isolation failed, so the command is **not** run and that
-        failing result is recorded (fail-closed). Otherwise the command runs via
+        failing result is recorded (fail-closed). Then the files the check pins are
+        hashed, and ``pin_result(workspace, check)`` does the same for one that is not
+        as pinned. Otherwise the command runs via
         ``run_with_timeout`` under :func:`gate_env` — the host environment minus
         the variables that would make a launcher print a mismatch warning ahead
         of the check's own output, with the check's ``env`` over it.
@@ -113,15 +116,20 @@ class SubprocessGateRunner:
         nonzero. On a red the ``detail`` is a short, useful note (the timeout, or
         the tail of stderr/stdout); on a pass it is empty. Every command that ran also
         records its wall time in ``duration_s`` and the labelled tails of its output in
-        ``output_tail``, on a pass as on a red; an isolation-refused result keeps
-        ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
+        ``output_tail``, on a pass as on a red; the result of a command that was not run
+        keeps ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
         output goes to it and every finished check is reported to it before the next one
         starts. Returns one ``CheckResult`` per check, in the given order.
         """
         results: list[CheckResult] = []
         for position, check in enumerate(checks, start=1):
-            # Fail-closed: never run a check whose independence isn't backed.
-            result = isolation_result(workspace, check) or self._run_one(workspace, check, position)
+            # Fail-closed: never run a check whose independence isn't backed, or whose own
+            # files are not the ones its author pinned.
+            result = (
+                isolation_result(workspace, check)
+                or pin_result(workspace, check)
+                or self._run_one(workspace, check, position)
+            )
             if self._recorder is not None:
                 self._recorder.check_finished(result)
             results.append(result)

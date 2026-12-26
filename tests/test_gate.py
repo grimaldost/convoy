@@ -15,6 +15,7 @@ on the dataclass.
 
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 from hypothesis import given
@@ -125,7 +126,8 @@ def _results(draw: st.DrawFn) -> tuple[CheckResult, ...]:
         independent = draw(_BOOL)
         passed = draw(_BOOL)
         check = _check(f'c{i}', blocking=blocking, independent=independent)
-        out.append(_result(check, passed=passed))
+        result = _result(check, passed=passed)
+        out.append(replace(result, pin_failed=not passed and draw(_BOOL)))
     return tuple(out)
 
 
@@ -140,6 +142,7 @@ def _mark_all_independent(results: tuple[CheckResult, ...]) -> tuple[CheckResult
             ),
             passed=r.passed,
             detail=r.detail,
+            pin_failed=r.pin_failed,
         )
         for r in results
     )
@@ -154,6 +157,17 @@ def test_independence_never_suppresses_blocking_red(results: tuple[CheckResult, 
     # And a blocking failure anywhere always means blocking_red, directly.
     expected = any(not r.passed and r.check.blocking for r in results)
     assert baseline == expected
+
+
+@given(_results())
+def test_a_red_is_independent_exactly_when_an_independent_blocking_check_ran_and_failed(
+    results: tuple[CheckResult, ...],
+) -> None:
+    verdict = decide(results)
+    ran_and_failed = [r for r in results if not r.passed and not r.pin_failed]
+    expected = any(r.check.blocking and r.check.independent for r in ran_and_failed)
+    assert verdict.independent_red == expected
+    assert verdict.blocking_red or not verdict.independent_red
 
 
 # --- phase scoping (checks_for) ----------------------------------------------
@@ -287,6 +301,56 @@ def test_repair_brief_marks_an_independent_red_as_trustworthy() -> None:
     check = Check(name='oracle', run='true', blocking=True, independent=True)
     verdict = decide([CheckResult(check=check, passed=False, detail='exited 1')])
     assert 'independent' in repair_brief(verdict)
+
+
+# --- a pin that failed --------------------------------------------------------------------
+
+
+def _pin_failure(name: str, *, blocking: bool = True, hint: str = '') -> CheckResult:
+    check = Check(name=name, run='x', blocking=blocking, independent=True, repair_hint=hint)
+    detail = f'pin failed: /held-out/{name}.py'
+    return CheckResult(check=check, passed=False, detail=detail, pin_failed=True)
+
+
+def test_a_failed_pin_blocks_and_is_no_independent_red() -> None:
+    verdict = decide([_pin_failure('oracle')])
+    assert verdict.blocking_red is True
+    assert verdict.independent_red is False
+
+
+def test_a_failed_pin_hides_no_independent_red_beside_it() -> None:
+    red = _result(_check('other', blocking=True, independent=True), passed=False)
+    assert decide([_pin_failure('oracle'), red]).independent_red is True
+
+
+def test_a_brief_of_pin_failures_alone_opens_by_giving_the_implementer_nothing() -> None:
+    first, _, rest = repair_brief(decide([_pin_failure('oracle', hint='hint-x')])).partition('\n')
+    assert first.startswith('Nothing here is for the implementer to repair')
+    # A pinned file may lie in the workspace, and then only the implementer's own undoing helps.
+    assert 'except a file named below that the implementer changed' in first
+    assert first.endswith('it puts that file back as it was, and never edits the pin.')
+    assert '## Failing checks to repair' not in rest
+    assert '- oracle: pin failed: /held-out/oracle.py' in rest
+    assert 'For the operator' in rest
+    assert 'edits neither the pinned file nor the pin, with one exception' in rest
+    assert 'puts that file back as it was' in rest
+    assert 'hint-x' not in rest
+
+
+def test_a_brief_lists_pin_failures_after_the_reds_to_repair() -> None:
+    suite = _hinted('suite', 'hint-suite')
+    red = CheckResult(check=suite, passed=False, detail='exited 1')
+    alone = repair_brief(decide([red]))
+    both = repair_brief(
+        decide([_pin_failure('oracle'), _pin_failure('advice', blocking=False), red])
+    )
+    # What the implementer repairs is worded as it is without a pin failure.
+    assert both.startswith(alone + '\n\n## ')
+    operator = both.removeprefix(alone)
+    assert '- oracle: pin failed' in operator
+    assert 'edits neither the pinned file nor the pin, with one exception' in operator
+    assert 'puts that file back as it was' in operator
+    assert 'advice' not in both
 
 
 # --- shell_advisories ---------------------------------------------------------------------

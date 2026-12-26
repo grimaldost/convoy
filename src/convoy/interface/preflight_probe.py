@@ -1,17 +1,19 @@
 """Filesystem pre-flight probes (shell): the pre-run checks that must touch disk.
 
 Composes the pure ``core.preflight.structural_problems`` with filesystem checks — each
-PR's prompt file exists, ``[paths]`` are usable and out-of-tree, and every blocking
+PR's prompt file exists, ``[paths]`` are usable and out-of-tree, every blocking
 independent check's asset is isolated (reusing ``fs_probe.isolation_result``) — into one
 list of :class:`~convoy.core.preflight.Problem`. Used by ``convoy validate`` and by
 ``convoy run`` before any git mutation, so a misconfigured series fails fast and whole
 rather than half-executing and leaving a partially-branched tree behind.
 
 The result is a :class:`~convoy.core.preflight.PreflightReport`: the blocking problems that
-decide runnability, plus the non-blocking advisories that do not.
+decide runnability, plus the non-blocking advisories that do not. :func:`check_pins` is not part
+of it: ``convoy validate`` alone asks for it.
 """
 
 import hashlib
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from convoy.core.preflight import (
@@ -23,9 +25,10 @@ from convoy.core.preflight import (
     structural_problems,
     ungated_prs,
 )
-from convoy.core.spec import Series
+from convoy.core.spec import Check, Series
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.git import Git
+from convoy.interface.pin_probe import outside_pin_problem
 
 
 def check_prompts(series: Series) -> list[Problem]:
@@ -324,6 +327,29 @@ def check_isolation(series: Series, workspace: Path) -> list[Problem]:
                 Problem(kind='isolation', where=f'[[checks]] {check.name!r}', message=result.detail)
             )
     return problems
+
+
+def check_pins(
+    checks: Sequence[Check], workspace: Path
+) -> tuple[tuple[Problem, ...], tuple[Advisory, ...]]:
+    """What to say of each check that pins a file outside *workspace* which is not as pinned.
+
+    Such a file changes with no work in the workspace. For a check that blocks, the gate would
+    be red whatever the work is: a Problem. For one that does not, the gate can pass without
+    it: an Advisory. A file inside is judged at gate time alone.
+
+    ``convoy validate`` alone asks for it. :func:`preflight` leaves it out, so a run and its dry
+    run do not carry it: the runner is frozen (ADR-0011), and finds a drifted file at its gate.
+    """
+    told = [
+        (check.blocking, f'[[checks]] {check.name!r}', message)
+        for check in checks
+        if (message := outside_pin_problem(workspace, check)) is not None
+    ]
+    return (
+        tuple(Problem('pins', where, message) for blocks, where, message in told if blocks),
+        tuple(Advisory('pins', where, message) for blocks, where, message in told if not blocks),
+    )
 
 
 def preflight(series: Series, workspace: Path) -> PreflightReport:

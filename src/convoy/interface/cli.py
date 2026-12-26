@@ -56,7 +56,7 @@ from convoy.interface.gate_service import (
 )
 from convoy.interface.git import Git, GitError
 from convoy.interface.hook import run_hook
-from convoy.interface.preflight_probe import preflight
+from convoy.interface.preflight_probe import check_pins, preflight
 from convoy.interface.reporter import NullReporter, Reporter, StderrReporter
 from convoy.interface.run_service import (
     PreflightError,
@@ -197,8 +197,10 @@ def _validate_gate_only_or_exit(
     the pair of refusals ``convoy gate`` can decide from the spec alone: a selection with
     no blocking check assures nothing, and a blocking independent check whose oracle is
     in-tree or absent makes the gate self-graded. Both are told before the checks cost
-    anything, in the gate's own words. The refusals that depend on a selection are left to
-    the gate, which alone takes ``--phase`` and ``--check``.
+    anything, in the gate's own words, and with them a pinned file outside the workspace that
+    is not as pinned: a problem for a check that blocks, an advisory for one that does not. The
+    refusals that depend on a selection are left to the gate, which alone takes ``--phase`` and
+    ``--check``.
 
     When both loaders refuse, ``series_error`` is reported unchanged — a file that meant
     to be a series should not be told it is a bad gate.
@@ -223,11 +225,15 @@ def _validate_gate_only_or_exit(
         raise typer.Exit(EXIT_USAGE)
     target = _workspace_or_exit(workspace)
     refused = [result for check in spec.checks if (result := isolation_result(target, check))]
-    if refused:
-        problems = [
-            Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
-            for r in refused
-        ]
+    problems = [
+        Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
+        for r in refused
+    ]
+    pin_problems, pin_advisories = check_pins(spec.checks, target)
+    problems += pin_problems
+    if pin_advisories:
+        say(format_advisories(pin_advisories))
+    if problems:
         say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
     warning = _gate_budget_warning(len(spec.checks), spec.timeout_seconds)
@@ -320,21 +326,25 @@ def validate(
 ) -> None:
     """Validate a series without running it: structure, model resolution, paths, gate isolation.
 
-    The filesystem checks — ``[paths]`` existence, ``outputs`` out-of-tree, and
-    independent-check asset isolation — are evaluated against ``--workspace`` (default:
-    the current directory), so validate against the same tree you will run against.
+    The filesystem checks — ``[paths]`` existence, ``outputs`` out-of-tree,
+    independent-check asset isolation, and pinned files outside the workspace — are
+    evaluated against ``--workspace`` (default: the current directory), so validate against
+    the same tree you will run against.
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
     would refuse while a check is scoped, a top-level name or check key convoy does not
-    read) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the
-    exit stays 0, because an advisory describes an unusual series, not an invalid one.
+    read, a pinned file that is not as pinned for a check that does not block) print to
+    stderr and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0,
+    because an advisory describes an unusual series, not an invalid one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
     input ``convoy gate`` accepts — is validated as the gate it is rather than rejected
     as a series missing its orchestration sections. It gets the two refusals that stay
     decidable without a run, both in ``convoy gate``'s own words: the selection must
     contain a blocking check, and every blocking independent check must back its
-    isolation. Stdout then says ``ok (gate-only)``, naming the narrower answer.
+    isolation. It is refused too, as a series is, when a check that blocks pins a file outside
+    the workspace that is not as pinned. Stdout otherwise says ``ok (gate-only)``, naming the
+    narrower answer.
 
     The narrower answer is only ever given to a file that is actually gate-shaped. A
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is an
@@ -351,14 +361,22 @@ def validate(
     except SpecError as series_error:
         _validate_gate_only_or_exit(text, workspace, series_error, series_file)
         return
-    report = preflight(series, _workspace_or_exit(workspace))
-    # The unread keys and the unlisted phases are said here alone, not by the pre-flight, so
-    # no run report has them.
-    advisories = (*unread_key_advisories(text), *report.advisories, *unlisted_phases(series))
+    target = _workspace_or_exit(workspace)
+    report = preflight(series, target)
+    pin_problems, pin_advisories = check_pins(series.checks, target)
+    # The unread keys, the unlisted phases and the pins are said here alone, not by the
+    # pre-flight, so no run report has them.
+    advisories = (
+        *unread_key_advisories(text),
+        *report.advisories,
+        *unlisted_phases(series),
+        *pin_advisories,
+    )
     if advisories:
         say(format_advisories(advisories))
-    if not report.clean:
-        say(format_problems(report.problems))
+    problems = (*report.problems, *pin_problems)
+    if problems:
+        say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
     typer.echo('ok')
 
@@ -1073,7 +1091,8 @@ def hook() -> None:
     it may not stop yet — one repair round, then it may stop; read-only subagents are
     not gated. On ``PostToolUse`` for ``Agent``/``Task`` (the messenger, synchronous
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
-    shown to the orchestrator, its cue to dispatch a fix subagent. Nothing happens
+    shown to the orchestrator, its cue to dispatch a fix subagent. When every blocking red is
+    a failed pin, neither leg asks for a fix: the brief is the operator's. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
     upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
     ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this

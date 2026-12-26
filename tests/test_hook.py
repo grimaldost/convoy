@@ -435,6 +435,102 @@ def test_a_residual_red_on_the_retry_lets_the_subagent_stop(tmp_path: Path) -> N
     assert result.record['blocked_stop'] is False
 
 
+def _pinned_check(helper: Path, *, blocking: bool = True) -> str:
+    """A check that would pass, kept from running by a pin that *helper* does not match."""
+    check = _check('oracle', _OK) + f"pins = {{ '{helper}' = '{'ab' * 32}' }}\n"
+    return check if blocking else check.replace('blocking = true', 'blocking = false')
+
+
+@pytest.fixture
+def drifted(tmp_path: Path) -> Path:
+    helper = tmp_path / 'helper.py'
+    helper.write_bytes(b'drifted')
+    return helper
+
+
+def _asks_for_no_fix(stderr: str) -> None:
+    header = stderr.splitlines()[0]
+    assert 'BLOCKED' in header
+    assert 'operator' in header
+    assert 'back as it was' in header
+    for asked in ('repair', 'fix', "fails the project's gate"):
+        assert asked not in header.lower(), asked
+    _, said, brief = stderr.partition('Nothing here is for the implementer to repair')
+    assert said
+    assert 'puts that file back as it was' in brief
+    assert 'Failing checks to repair' not in brief
+    assert 'helper.py' in brief
+
+
+def test_a_failed_pin_alone_asks_neither_the_subagent_nor_the_orchestrator_for_a_fix(
+    tmp_path: Path, drifted: Path
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _pinned_check(drifted))
+    env = _env_trusting(tmp_path, root)
+    # The judge, the messenger that gates for want of a verdict, and then one that reuses it.
+    judged = decide(_stop_payload(root, None), env)
+    gated = decide(_payload(root), env)
+    assert (gated.exit_code, judged.exit_code) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_FEEDBACK)
+    _asks_for_no_fix(gated.stderr)
+    _asks_for_no_fix(judged.stderr)
+    assert judged.record is not None
+    assert judged.record['independent_red'] is False
+
+    stored = {
+        **judged.record,
+        'ts': datetime.now(UTC).isoformat(timespec='seconds'),
+        'agent_id': 'a1b909db97960854e',
+        'session_id': 'session-0000',
+    }
+    (root / '.convoy' / 'hook.log').write_text(json.dumps(stored) + '\n', encoding='utf-8')
+    reused = decide(_payload(root), env)
+    assert reused.record is not None
+    assert reused.record['reused_from'] == stored['ts']
+    _asks_for_no_fix(reused.stderr)
+
+
+def test_a_red_beside_a_failed_pin_is_still_asked_to_be_repaired(
+    tmp_path: Path, drifted: Path
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _pinned_check(drifted), _check('bad', _RED))
+    env = _env_trusting(tmp_path, root)
+    assert 'Repair it' in decide(_stop_payload(root, None), env).stderr
+    assert 'dispatch a fix subagent' in decide(_payload(root), env).stderr
+
+
+def test_a_failed_pin_that_does_not_block_leaves_the_header_to_the_red_that_does(
+    tmp_path: Path, drifted: Path
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _pinned_check(drifted, blocking=False), _check('bad', _RED))
+    result = decide(_stop_payload(root, None), _env_trusting(tmp_path, root))
+    assert 'Repair it' in result.stderr
+
+
+def test_the_log_says_of_each_check_whether_a_pin_failed_when_the_gate_has_pins(
+    tmp_path: Path, drifted: Path
+) -> None:
+    pinned, plain = tmp_path / 'pinned', tmp_path / 'plain'
+    _project(pinned, _pinned_check(drifted), _check('ok', _OK))
+    _project(plain, _check('ok', _OK))
+    with_pins = decide(_stop_payload(pinned, None), _env_trusting(tmp_path, pinned)).record
+    without = decide(_stop_payload(plain, None), _env_trusting(tmp_path, plain)).record
+    assert with_pins is not None and without is not None
+    assert [check['pin_failed'] for check in with_pins['checks']] == [True, False]
+    # A gate file that uses none of it leaves the line it always left.
+    assert list(without['checks'][0]) == [
+        'name',
+        'passed',
+        'blocking',
+        'independent',
+        'exit_code',
+        'timed_out',
+        'detail',
+    ]
+
+
 def test_a_green_stop_is_silent_and_recorded(tmp_path: Path) -> None:
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))

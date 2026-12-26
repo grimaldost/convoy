@@ -21,6 +21,7 @@ promises to list them, and whether a stated count matches the real one.
 
 import asyncio
 import functools
+import hashlib
 import json
 import os
 import re
@@ -590,6 +591,91 @@ def test_the_convoy_gate_tool_docstring_names_the_run_record_fields() -> None:
     for field in _RUN_RECORD_FIELDS:
         assert field.strip('`') in text, field
     assert 'not a claim that the working tree was clean' in text
+
+
+@pytest.mark.parametrize(
+    'parts',
+    [
+        ('skills', 'convoy', 'SKILL.md'),
+        ('docs', 'design', '01-gate.md'),
+        ('docs', 'design', '02-formats.md'),
+        ('docs', 'design', '03-serving.md'),
+        ('src', 'convoy', 'interface', 'mcp', 'server.py'),
+    ],
+)
+def test_the_gate_docs_name_the_field_that_tells_a_failed_pin(parts: tuple[str, ...]) -> None:
+    assert 'pin_failed' in _text(*parts)
+
+
+def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    assert '## Pinned files' in flat
+    section = flat.split('## Pinned files', 1)[1].split(' ## ', 1)[0]
+    for said in (
+        '`pins`',
+        '${CONVOY_*}',
+        'as they are on disk',
+        'belongs outside the workspace',
+        # Git converts wherever it checks out, a folder outside the workspace included.
+        'in any checkout, that of a held-out folder included',
+        '`-text`',
+        '`.gitattributes`',
+        'no checkout',
+        'convoy gate --trust` again',
+        'out of reach, or trusted by hash where the hash is enforced',
+        'and not in `convoy gate`',
+        'A change after that is not seen',
+        '`independent_red`',
+        'stays a refusal of the whole gate',
+        'to put that file back as it was',
+        "A run's telemetry does not carry `pin_failed`",
+        "shown a pinned file's path and both digests",
+        'does not look at pins',
+    ):
+        assert said in section, said
+    assert 'neither the conversion' not in section
+
+
+def test_the_command_the_formats_document_gives_for_a_digest_prints_it(tmp_path: Path) -> None:
+    section = _text('docs', 'design', '02-formats.md').split('## Pinned files', 1)[1]
+    given = re.search(r'python -c "([^"]+)" <file>', section)
+    assert given, 'the section gives no command'
+    file = tmp_path / 'helper.py'
+    file.write_bytes(b'VALUE = 1\r\n')
+    command = [sys.executable, '-c', given[1], str(file)]
+    printed = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    assert printed.strip() == hashlib.sha256(b'VALUE = 1\r\n').hexdigest()
+
+
+def test_the_recipe_sends_a_brief_that_is_the_operators_to_the_operator() -> None:
+    residual = _text('docs', 'recipes', 'workflow-gate.md').split('## A residual red', 1)[1]
+    flat = ' '.join(residual.split('\n## ', 1)[0].split())
+    assert '`Nothing here is for the implementer to repair`' in flat
+    assert 'goes to the operator' in flat
+
+
+@pytest.mark.parametrize(
+    'parts', [('docs', 'design', '02-formats.md'), ('skills', 'convoy', 'SKILL.md')]
+)
+def test_the_docs_say_that_a_failed_pin_leaves_the_repair_hint_out(parts: tuple[str, ...]) -> None:
+    assert 'runs and fails (a failed pin leaves it out)' in ' '.join(_text(*parts).split())
+
+
+def test_the_formats_document_says_what_each_result_field_means_for_a_check_not_run() -> None:
+    """The lines are read back later, where a null or a false must not pass for a result."""
+    flat = _text('docs', 'design', '02-formats.md')
+    record = flat.split('## The record of a gate', 1)[1].split('\n## ', 1)[0]
+    for row in (
+        '| `passed` | `false` |',
+        '| `pin_failed` | `true` |',
+        '| `exit_code` | `null` |',
+        '| `timed_out` | `false` |',
+        '| `duration_s` | `null` |',
+        '| `output_tail` | `""` |',
+        '| `output_truncated` | `false` |',
+        '| `output_path` | `null` |',
+    ):
+        assert row in record, row
 
 
 @pytest.mark.parametrize('where', ['skill', 'serving design', 'tool description'])
