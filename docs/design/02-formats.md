@@ -37,9 +37,10 @@ and `convoy validate` print them on stderr, and they change no verdict and no ex
 The brief envelope, the hook's output and a run's report do not carry them, and neither does a
 refusal, whose usage envelope has no advisories. So a check that says `phase = "core"` where
 `phases` was meant, in a gate asked for that phase, is answered by the refusal of the phase
-alone: `convoy gate` has named the key on stderr, and `convoy_gate` names it nowhere. Where
-`[[prs]]` declares `core` in a file with `phases_from`, the gate knows the phase and runs, the
-misspelt check with it since it is unscoped, and names the key in its advisories. Keys inside
+alone when nothing else makes the phase known: `convoy gate` has named the key on stderr, and
+`convoy_gate` names it nowhere. The phase is known when another check lists it, or when
+`[[prs]]` declares it in a file with `phases_from`; the gate then runs, the misspelt check with
+it since it is unscoped, and names the key in its advisories. Keys inside
 `[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such
 advisory. Under `[governance]`, a full series with an unknown key is refused by `validate` and
 `run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
@@ -123,9 +124,11 @@ Per-PR governance follows four rules:
   reached one and a **blocking** check does not gate its phase, it would be integrated without
   the check: the file is refused, naming the check, the PR and the reached PR it follows. Move
   its table after that one or list its phase in `phases`; where leaving it out is meant, list
-  the wanted tags in `phases` and drop `phases_from`. A check that does not block refuses no
-  follower. The opposite case is allowed: a reached PR that `depends_on` runs before the named
-  phase is still gated, and is red there if the phase has not landed. A check is selected by
+  the wanted tags in `phases` and drop `phases_from` (the gate then forgets the phase of the PR
+  left out, unless a check lists it or another check keeps `phases_from`). A check that does not
+  block refuses no follower. A tag the check lists that no `[[prs]]` declares is refused first,
+  by both loaders. The opposite case is allowed: a reached PR that `depends_on` runs before the
+  named phase is still gated, and is red there if the phase has not landed. A check is selected by
   tag, so an earlier PR carrying the same tag as a later one is gated too. Both loaders resolve
   the key when the file loads, into the check's `phases`: the listed tags first, then the others
   in file order, without repeats. Selection, the envelope and the hook see `phases` alone, and a
@@ -141,7 +144,10 @@ Per-PR governance follows four rules:
   table declares, and takes the checks a run takes for it: a tag only `[[prs]]` declares runs
   the unscoped checks, and is refused like any selection when none of them is blocking.
   Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
-  dumped file holds no `phases_from`, so it no longer declares the others.
+  dumped file holds no `phases_from`, so it no longer declares the others. Phases of
+  `[[prs]]` that differ only in case or in spaces at their ends are different phases; in a file
+  with the key, the gate's envelope and `convoy validate` name them, and their PRs, in a `spec`
+  advisory.
 - **A `phases` tag no PR declares is a load-time-adjacent pre-flight error.** A typo
   would reduce the check to gating nothing, and a check that never runs is worse than a
   missing one, because the series still looks gated. In a file with `phases_from` the gate
@@ -253,8 +259,9 @@ depends_on = ["pr-1-lexer"]            # no per-PR governance: inherits [governa
 references resolve; per-PR governance keys are optional, `budget`/`budgets` are
 rejected); DAG acyclicity and duplicate-id
 detection are the pure pre-flight's job (`core/preflight.check_dag` via `dag.order`),
-run by `convoy validate` and by `convoy run` before any mutation — not `load_series`'s.
-Anything that touches
+run by `convoy validate` and by `convoy run` before any mutation — not `load_series`'s, except
+in a file with `phases_from`: there both loaders judge the graph at load, and a fault of it is
+a spec error and no `dag` problem. Anything that touches
 the filesystem — do `[paths]` exist, and does a blocking `independent` check's
 asset live **outside the scored workspace and exist**, does a pinned file hold the bytes it
 was pinned with — is a **shell** concern (`fs_probe.py`, `pin_probe.py`), fed back into the pure verdict as data. convoy verifies workspace
@@ -452,10 +459,13 @@ without parsing telemetry:
 `convoy gate` and `convoy_gate` run every check of the file unless the caller narrows it, by
 phase tag (`--phase`, `phases`) or by check name (`--check <name>`, repeatable; `checks` over
 MCP). The tags it knows are those the checks list and, in a file with `phases_from`, those
-`[[prs]]` declares; any other is refused. Named checks run in the order the file declares them, each once, with the isolation
-guard and the refusals of any gate. A name no check has, and a name together with a phase tag,
-are usage refusals (exit `3`, `error_kind: spec`) before any check runs; so is a selection with
-no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.
+`[[prs]]` declares; any other is refused first, and that refusal names only the unknown ones.
+Each tag asked for is then judged by itself: a tag no blocking check covers is refused by name,
+also beside tags that are covered. The hook reads each tag of its `[convoy-phase: <tag>]` marker
+without the spaces at its ends, so a marker cannot ask for a phase that has them, and a tag left
+empty counts for none. Named checks run in the order the file declares them, each once, with the
+isolation guard and the refusals of any gate. A name no check has, and a name together with a phase tag, are usage refusals (exit `3`,
+`error_kind: spec`) before any check runs; so is a selection with no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.
 
 The full envelope and the brief one carry `partial`: true exactly when the checks were selected
 by name, also when the names cover every check. `outcome`, `ok` and the exit code keep their

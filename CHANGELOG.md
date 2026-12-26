@@ -113,9 +113,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   check reaches would go without that check: a run would integrate it after the check began to
   hold. The gate also knows every phase `[[prs]]` declares, so `--phase` with one that no check
   lists runs the unscoped checks, as a run does for that PR; for the same reason the gate then
-  refuses a check that lists a tag no `[[prs]]` declares, as pre-flight does. A phase asked for
-  that no check covers is named in the refusal. An earlier convoy does not read the key: it
-  runs such a check after every PR, or only for the `phases` it also lists.
+  refuses a check that lists a tag no `[[prs]]` declares, as pre-flight does, with the ways out,
+  and both loaders do for the check that carries the key. In such a file, phases of `[[prs]]`
+  that differ only in case or in end spaces get a `spec` advisory. An earlier convoy does not
+  read the key: it runs such a check after every PR, or only for the `phases` it also lists.
   `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
   checks alone, in declaration order, under the same guards. A name no check has, and a name
   together with a phase tag, are usage refusals (exit 3). The full envelope and the brief one
@@ -160,6 +161,16 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Changed
 
+- **(consumer-affecting) Each phase asked for must be covered by a blocking check (CONV-B95).**
+  `--phase a --phase b`, `phases=['a', 'b']` and `[convoy-phase: a, b]` ran the union of their
+  checks and judged it as one, so a phase no blocking check covers, scoped to it or unscoped,
+  passed unseen beside one that was covered. The gate is now refused, naming every such phase,
+  whether it has no check or only advising ones, as each is refused when asked alone. A tag the
+  gate does not know is still refused first, and that refusal names only the unknown tags; it now
+  quotes the declared ones, so that a space at the end of one shows. `convoy gate` and
+  `convoy verify` exit 3, and `convoy_gate` answers `usage`. Under the hook the marker's refusal
+  is exit 2 at the first stop, and on the retry the agent ends without a judgement, with `usage`
+  in `hook.log`. A request an earlier convoy answered green can now be refused.
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
   because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,
@@ -167,6 +178,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **`--phase` and `--check` say what they do in `convoy gate --help`, and `--phase` in `convoy verify
+  --help` (CONV-B95).** The text was written and never shown, for `--phase` since it exists; the
+  options themselves worked.
 - **An agent spawn that times out always ends (CONV-B89).** After killing a timed-out agent, a run
   waited for the agent's output to end, with no limit. A process the kill did not reach keeps that
   output open, so the run stood still for as long as that process lived. The spawn now waits the way

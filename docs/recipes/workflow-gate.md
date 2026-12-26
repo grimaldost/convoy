@@ -144,7 +144,8 @@ turn of the subagent's transcript, which is that prompt, and runs the checks a P
 tag would be gated on: the unscoped checks plus the checks scoped to the tag
 (`hook.parse_phase_markers`).
 
-- Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union.
+- Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union, and each tag
+  must be covered by a blocking check, scoped to it or unscoped, or the gate is refused.
 - No marker: the whole gate runs.
 - Use one distinct tag per task. The tag is also what lets you attribute a log line to a task
   afterwards, because the Workflow script is not handed the subagent's `agent_id`.
@@ -317,7 +318,7 @@ Other `outcome` values on a judge line, all from `hook.py`:
 | `outcome` | Meaning | Hook exit |
 |---|---|---|
 | `skipped` | Read-only subagent; not gated. `reason` says so. | 0 |
-| `usage` | The gate could not run: an unknown phase tag, an invalid spec, a dead workspace. `error` has the reason; on the retry the agent may stop. A workspace a `convoy run` is driving is also `usage`, but refused with exit 2 on every firing. | 2, then 0 on the retry |
+| `usage` | The gate could not run: an unknown phase tag, a phase no blocking check covers, an invalid spec, a dead workspace. `error` has the reason; on the retry the agent may stop. A workspace a `convoy run` is driving is also `usage`, but refused with exit 2 on every firing. | 2, then 0 on the retry |
 | `busy` | Another firing held `.convoy/judge.lock` past the wait bound. On the retry the agent stops ungated, with its own `reason`. | 2, then 0 on the retry |
 | `spec_changed` | The spec no longer matches the trusted hash. Re-run `convoy gate --trust`. | 2 |
 | `untrusted` | Written only for an agent in a worktree of a trusted project, when the worktree carries a spec nothing trusted vouches for and the project has no spec of its own (next section). Nothing ran. `reason` says so. | 0 |

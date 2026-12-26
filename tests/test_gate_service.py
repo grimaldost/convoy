@@ -1369,7 +1369,7 @@ def test_a_tag_neither_a_check_nor_a_pr_declares_is_refused_and_told_the_known(
         run_gate(spec, tmp_path, phases=('z',))
 
     assert "'z'" in str(refused.value)
-    assert '(declared: a, b, c)' in str(refused.value)
+    assert "(declared: 'a', 'b', 'c')" in str(refused.value)
 
 
 def test_a_known_phase_with_nothing_blocking_is_refused(tmp_path: Path) -> None:
@@ -1390,10 +1390,111 @@ def test_a_phase_no_check_covers_is_named_with_what_would_cover_it(tmp_path: Pat
     assert 'a blocking check with no phases, or one that lists it' in message
 
 
+def _advising(name: str, extra: str = '') -> str:
+    return _table(name, extra).replace('blocking = true', 'blocking = false')
+
+
+def test_an_unscoped_blocking_check_covers_every_tag_asked_for(tmp_path: Path) -> None:
+    """The checks scoped to the tags only advise; the unscoped one is what covers them."""
+    spec = _phased_file(
+        _table('suite'),
+        _advising('api', 'phases = ["a"]\n'),
+        _advising('cli', 'phases = ["c"]\n'),
+    )
+
+    outcome = run_gate(spec, tmp_path, phases=('a', 'c'))
+
+    assert _ran(outcome) == ['suite', 'api', 'cli']
+    assert outcome.exit_code == EXIT_OK
+
+
+def test_a_phase_no_check_covers_is_refused_beside_one_that_is_covered(tmp_path: Path) -> None:
+    spec = _phased_file(_table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(EmptySelectionError) as refused:
+        run_gate(spec, tmp_path, phases=('a', 'b'))
+
+    message = str(refused.value)
+    assert "no check covers phase 'a'" in message
+    assert "'b'" not in message
+
+
+@pytest.mark.parametrize('phases', [('a',), ('a', 'b')], ids=['alone', 'beside a covered one'])
+def test_a_phase_only_advising_checks_cover_is_named(
+    tmp_path: Path, phases: tuple[str, ...]
+) -> None:
+    spec = _phased_file(_advising('lint'), _table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(AdvisoryOnlySelectionError) as refused:
+        run_gate(spec, tmp_path, phases=phases)
+
+    message = str(refused.value)
+    assert "no blocking check covers phase 'a', only advising ones" in message
+    assert 'a blocking check with no phases, or one that lists it' in message
+
+
+def test_every_uncovered_phase_asked_for_is_named_at_once(tmp_path: Path) -> None:
+    spec = _phased_file(
+        _table('later', 'phases_from = "b"\n'),
+        _advising('lint', 'phases = ["c"]\n'),
+        prs=('a', 'c', 'b'),
+    )
+
+    with pytest.raises(AdvisoryOnlySelectionError) as refused:
+        run_gate(spec, tmp_path, phases=('a', 'c', 'b', 'a'))
+
+    message = str(refused.value)
+    assert "no check covers phase 'a'," in message
+    assert "no blocking check covers phase 'c', only advising ones," in message
+    assert "'b'" not in message
+
+
+def test_an_unknown_phase_is_refused_before_the_uncovered_ones_are_judged(
+    tmp_path: Path,
+) -> None:
+    spec = _phased_file(_table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(UnknownPhaseError) as refused:
+        run_gate(spec, tmp_path, phases=('z', 'a'))
+
+    message = str(refused.value)
+    assert "phase tag(s) 'z' appear on no check" in message
+    assert 'covers phase' not in message
+
+
+def test_the_declared_phases_of_a_refusal_are_quoted(tmp_path: Path) -> None:
+    """Unquoted, the space at the end of ``api `` does not show."""
+    spec = _phased_file(_table('later', 'phases_from = "api "\n'), prs=('api ',))
+
+    with pytest.raises(UnknownPhaseError, match=r"\(declared: 'api '\)"):
+        run_gate(spec, tmp_path, phases=('api',))
+
+
+def test_without_phases_from_look_alike_phases_of_the_prs_are_not_told() -> None:
+    spec = _phased_file(_table('suite', 'phases = ["api"]\n'), prs=('api', 'Api'))
+
+    assert spec.advisories == ()
+
+
+@pytest.mark.parametrize('prs', [('api', 'Api', 'z'), ('api', 'api ', 'z')], ids=['case', 'spaces'])
+def test_phases_that_differ_only_in_case_or_end_spaces_are_told_in_the_envelope(
+    tmp_path: Path, prs: tuple[str, ...]
+) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases_from = "z"\n'), prs=prs)
+
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+
+    [told] = [a for a in envelope['advisories'] if a['kind'] == 'spec']
+    for phase in prs[:2]:
+        assert f'{phase!r} (PR {"pr-" + phase!r})' in told['message']
+    assert 'a check that lists only one of them does not gate the other' in told['message']
+    assert envelope['exit_code'] == EXIT_OK
+
+
 def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path) -> None:
     spec = _phased_file(_table('suite'), _table('later', 'phases = ["b"]\n'))
 
-    with pytest.raises(UnknownPhaseError, match=r'\(declared: b\)'):
+    with pytest.raises(UnknownPhaseError, match=r"\(declared: 'b'\)"):
         run_gate(spec, tmp_path, phases=('a',))
 
 
