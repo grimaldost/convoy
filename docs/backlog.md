@@ -1786,6 +1786,36 @@ cost that streamed before the limit, on Windows and on POSIX.
 
 **Effort** S · **Source** [review]
 
+### CONV-B99 — `convoy gate --trust` and `gate --init --independent` end in a traceback when the trust list is not UTF-8.
+
+**Cause / evidence.** Both read `hook-trust.toml` and answer only for an error of the file system and
+for a malformed list. A `UnicodeDecodeError` is neither, so it leaves the command with exit 1.
+`convoy gate` and `validate` exit 3 on the same list. Measured on Windows with a
+list of the two bytes `FF FE`. [review: 2026-12-26 reading of CONV-B96]
+
+**Change.** The two `except` lines of `interface/cli.py` take `UnicodeDecodeError` too, and the message
+names the list, as `validate` does.
+
+**Done when.** Both commands exit 3 on such a list, name it, and write nothing.
+
+**Status.** Proposed; not built.
+
+**Effort** S · **Source** [review]
+
+### CONV-B100 — A file whose arrays are nested too deep ends `convoy gate`, `validate` and `run` in a traceback.
+
+**Cause / evidence.** `tomllib` raises `RecursionError` for it, which no loader takes: exit 1. `convoy
+verify` answers for it and exits 3. Measured on Python 3.14.3 with an array 5000 deep.
+[review: 2026-12-26 reading of CONV-B97]
+
+**Change.** `core/spec.py::_read_toml`, through which both loaders read, raises a `SpecError` for it.
+
+**Done when.** The three commands exit 3 on such a file and start nothing.
+
+**Status.** Proposed; not built.
+
+**Effort** S · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
