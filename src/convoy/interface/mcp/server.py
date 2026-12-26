@@ -253,10 +253,9 @@ async def convoy_run(
         bool,
         Field(
             description=(
-                'When true, only pre-flight the series (structure, paths, gate isolation, '
-                'pinned files, a clean working tree, and the reset/resume options) and return '
-                '{ok, outcome, problems}: no git mutation, no agent spawn, no spend. Do this '
-                'before a real run.'
+                'When true, only pre-flight the series (structure, paths, gate isolation, a '
+                'clean working tree, and the reset/resume options) and return {ok, outcome, '
+                'problems}: no git mutation, no agent spawn, no spend. Do this before a real run.'
             )
         ),
     ] = False,

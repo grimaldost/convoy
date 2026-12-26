@@ -2,14 +2,14 @@
 
 Composes the pure ``core.preflight.structural_problems`` with filesystem checks — each
 PR's prompt file exists, ``[paths]`` are usable and out-of-tree, every blocking
-independent check's asset is isolated (reusing ``fs_probe.isolation_result``), and every
-pinned file outside the workspace is as pinned (``pin_probe``) — into one
+independent check's asset is isolated (reusing ``fs_probe.isolation_result``) — into one
 list of :class:`~convoy.core.preflight.Problem`. Used by ``convoy validate`` and by
 ``convoy run`` before any git mutation, so a misconfigured series fails fast and whole
 rather than half-executing and leaving a partially-branched tree behind.
 
 The result is a :class:`~convoy.core.preflight.PreflightReport`: the blocking problems that
-decide runnability, plus the non-blocking advisories that do not.
+decide runnability, plus the non-blocking advisories that do not. :func:`check_pins` is not part
+of it: ``convoy validate`` alone asks for it.
 """
 
 import hashlib
@@ -329,17 +329,27 @@ def check_isolation(series: Series, workspace: Path) -> list[Problem]:
     return problems
 
 
-def check_pins(checks: Sequence[Check], workspace: Path) -> list[Problem]:
-    """A Problem for each check that pins a file outside *workspace* which is not as pinned.
+def check_pins(
+    checks: Sequence[Check], workspace: Path
+) -> tuple[tuple[Problem, ...], tuple[Advisory, ...]]:
+    """What to say of each check that pins a file outside *workspace* which is not as pinned.
 
-    Such a file changes with no work in the workspace, so a gate would be red whatever the
-    work is: better told before a run spends. One inside is judged at gate time alone.
+    Such a file changes with no work in the workspace. For a check that blocks, the gate would
+    be red whatever the work is: a Problem. For one that does not, the gate can pass without
+    it: an Advisory. A file inside is judged at gate time alone.
+
+    ``convoy validate`` alone asks for it. :func:`preflight` leaves it out, so a run and its dry
+    run do not carry it: the runner is frozen (ADR-0011), and finds a drifted file at its gate.
     """
-    return [
-        Problem(kind='pins', where=f'[[checks]] {check.name!r}', message=message)
+    told = [
+        (check.blocking, f'[[checks]] {check.name!r}', message)
         for check in checks
         if (message := outside_pin_problem(workspace, check)) is not None
     ]
+    return (
+        tuple(Problem('pins', where, message) for blocks, where, message in told if blocks),
+        tuple(Advisory('pins', where, message) for blocks, where, message in told if not blocks),
+    )
 
 
 def preflight(series: Series, workspace: Path) -> PreflightReport:
@@ -356,7 +366,6 @@ def preflight(series: Series, workspace: Path) -> PreflightReport:
             *check_outputs(series, workspace),
             *check_spec_pin(series, workspace),
             *check_isolation(series, workspace),
-            *check_pins(series.checks, workspace),
         ),
         # Appended after the existing producers, so a consumer that has been reading
         # advisories[0] since 0.3.0 still finds the ungated-PR remark there.
