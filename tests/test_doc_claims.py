@@ -573,6 +573,7 @@ _RUN_RECORD_FIELDS = (
     '`finished_at`',
     '`head`',
     '`tree`',
+    '`path_in_tree`',
     '`clean`',
     '`left_out`',
     '`definition`',
@@ -830,6 +831,7 @@ def test_the_formats_document_lists_every_key_of_the_verify_report() -> None:
         assert f'`{key}`' in section, key
     for word in ('covered', 'uncovered', 'accepted', 'usage'):
         assert re.search(rf'\| `[0135]` \| `{word}` \|', section), word
+    assert 'exits with 2 and prints no word' in section
 
 
 def test_the_formats_document_says_that_pins_are_in_a_definition() -> None:
@@ -842,8 +844,10 @@ def test_the_formats_document_says_that_pins_are_in_a_definition() -> None:
 
 def test_the_formats_document_says_what_verify_does_not_notice() -> None:
     unnoticed = _verify_section().split('What it does not notice', 1)[1]
-    for said in ('environment', 'ignored file', 'assume unchanged', '`asset`', '${CONVOY_*}'):
+    for said in ('environment', 'ignored file', 'submodule', 'version of convoy', '`asset`'):
         assert said in unnoticed, said
+    assert '${CONVOY_*}' in unnoticed
+    assert 'assume unchanged' not in unnoticed
 
 
 @pytest.mark.parametrize('where', ['formats document', 'skill', 'help text'])

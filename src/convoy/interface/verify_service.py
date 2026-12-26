@@ -25,6 +25,7 @@ from convoy.core.coverage import (
     ACCEPTED,
     NEVER_RUN,
     RED,
+    WHY_NOT_CLEAN,
     Acceptance,
     AcceptanceError,
     BrokenLinesError,
@@ -50,7 +51,7 @@ from convoy.interface.gate_service import (
     select_checks,
 )
 from convoy.interface.git import GitError
-from convoy.interface.tree_probe import resolve_object
+from convoy.interface.tree_probe import holds_folder, path_in_tree, resolve_object
 
 # An accepted red is a decision somebody signed and not a green, so a caller has to ask for it.
 EXIT_ACCEPTED = 5
@@ -117,7 +118,8 @@ def verify(
     """Which blocking checks of *series* the tree of *commit* has passed, by the gates in *results*.
 
     Raises for a question that has no answer: a selection without a blocking check, a *results*
-    that is no folder, a *commit* git does not know, an acceptance file that is not one.
+    that is no folder, a *commit* git does not know, a *workspace* that is no folder of its tree,
+    an acceptance file that is not one.
     """
     spec = series.spec
     asked = [check for check in select_checks(spec, phases) if check.blocking]
@@ -127,7 +129,10 @@ def verify(
         )
     acceptances = _acceptances(accepted, spec) if accepted is not None else ()
     sha, tree = _commit_and_tree(workspace, commit)
-    gates, left_aside = read_results(results, Question(spec.id, tree, platform))
+    folder = path_in_tree(workspace)
+    if folder is None or holds_folder(workspace, tree, folder) is not True:
+        raise GitError(f'git cannot find the workspace {workspace} in the tree of {commit!r}')
+    gates, left_aside = read_results(results, Question(spec.id, tree, platform, folder))
     names = {check.name for check in asked}
     return Answer(
         series=series,
@@ -187,9 +192,9 @@ class _Reader:
             folders, files = self._list(folder)
             pending.extend(folders)
             for name in files:
-                if name.endswith('.json'):
+                if _is_json(name):
                     self._read_envelope(folder, name, beside=_RESULTS in files)
-            if _RESULTS in files and _ENVELOPE not in files:
+            if _RESULTS in files and _ENVELOPE not in map(str.lower, files):
                 self._leave(folder or '.', f'a gate that did not end: {_RESULTS}, no {_ENVELOPE}')
 
     def _leave(self, path: str, reason: str) -> None:
@@ -212,7 +217,7 @@ class _Reader:
                     folders.append(path)
                 elif entry.is_file():
                     files.append(entry.name)
-                elif entry.name.endswith('.json') or entry.is_symlink() or entry.is_junction():
+                elif _is_json(entry.name) or entry.is_symlink() or entry.is_junction():
                     # Opening a pipe would wait for somebody to write into it.
                     self._leave(path, 'not a file or folder that can be opened')
             except OSError as exc:
@@ -232,21 +237,21 @@ class _Reader:
             return
         try:
             gate = read_envelope(data, source, self.question)
-            if gate.cut and beside:
-                gate = self._with_lines(gate, _join(folder, _RESULTS))
         except NotCountedError as exc:
             self._leave(source, str(exc))
             return
+        if gate.cut and beside:
+            gate = self._with_lines(gate, _join(folder, _RESULTS))
+        if not gate.clean:
+            self._leave(source, WHY_NOT_CLEAN[gate.clean])
         self.gates.append(gate)
 
     def _with_lines(self, gate: RecordedGate, path: str) -> RecordedGate:
-        """*gate* with its lines, or as it is when they cannot be read: what it cut is lost."""
+        """*gate* with its lines, or as it is when they cannot be used: what it cut is lost."""
         try:
             # What follows the last line break is a line whose writing was cut short.
             whole = (self.top / path).read_bytes().split(b'\n')[:-1]
             return with_lines(gate, [json.loads(line) for line in whole])
-        except NotCountedError:
-            raise
         except OSError as exc:
             self._leave(path, _cannot_open(exc))
         except BrokenLinesError as exc:
@@ -259,7 +264,9 @@ class _Reader:
 def read_results(
     folder: Path, question: Question
 ) -> tuple[tuple[RecordedGate, ...], tuple[LeftAside, ...]]:
-    """The gates under *folder*, at any depth, that count for *question*, and what was left aside.
+    """The gates under *folder*, at any depth, that answer *question*, and what was left aside.
+
+    A gate on a tree not known to be clean is in both: no evidence, but its red may be told.
 
     Nothing is passed over in silence: a ``.json`` file that is no evidence, the folder of a gate
     that did not end, and whatever cannot be opened are each left aside with a reason.
@@ -267,6 +274,10 @@ def read_results(
     reader = _Reader(folder, question)
     reader.read()
     return tuple(reader.gates), tuple(sorted(reader.aside, key=lambda each: each.path))
+
+
+def _is_json(name: str) -> bool:
+    return name.lower().endswith('.json')
 
 
 def _join(folder: str, name: str) -> str:

@@ -300,6 +300,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'waited_s': None,
         'head': 'f' * 40,
         'tree': None,
+        'path_in_tree': None,
         'clean': None,
         'left_out': [{'name': 'later-only', 'blocking': True, 'phases': ['later']}],
         'log_dir': None,

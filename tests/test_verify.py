@@ -250,6 +250,107 @@ def test_a_gate_on_a_changed_tree_does_not_count(project: Project) -> None:
     assert 'clean' in _aside(report)['one/envelope.json']
 
 
+def _add_docs(project: Project) -> str:
+    docs = project.repo / 'docs'
+    docs.mkdir()
+    (docs / 'a.md').write_bytes(b'a\n')
+    _git(project.repo, 'add', '-A')
+    _git(project.repo, 'commit', '-q', '-m', 'docs')
+    return str(docs)
+
+
+def test_a_gate_counts_for_the_folder_it_judged_alone(project: Project) -> None:
+    """The commands of a check run in that folder, so one passed in ``docs`` says nothing of the
+    whole tree, and the other way round."""
+    docs = _add_docs(project)
+    assert project.gate('one', '-w', docs)['path_in_tree'] == 'docs'
+    whole = project.report(1)
+    assert _states(whole) == {'a': 'never_run', 'b': 'never_run'}
+    reason = _aside(whole)['one/envelope.json']
+    assert "'docs'" in reason
+    assert 'the top folder' in reason
+    assert project.report(0, '-w', docs)['outcome'] == 'covered'
+
+    (project.results / 'one').rename(project.top / 'elsewhere')
+    assert project.gate('two')['path_in_tree'] == ''
+    assert project.report(0)['outcome'] == 'covered'
+    assert list(_aside(project.report(1, '-w', docs))) == ['two/envelope.json']
+
+
+def test_an_envelope_that_names_no_folder_is_left_aside(project: Project) -> None:
+    project.gate('one')
+    project.edit('one', lambda data: data.pop('path_in_tree'))
+    assert 'path_in_tree' in _aside(project.report(1))['one/envelope.json']
+
+
+def test_a_file_git_was_told_not_to_look_at_makes_a_gate_no_evidence(project: Project) -> None:
+    _git(project.repo, 'update-index', '--skip-worktree', 'a.txt')
+    (project.repo / 'a.txt').unlink()
+    assert project.gate('one')['clean'] is None
+    assert 'clean is null' in _aside(project.report(1))['one/envelope.json']
+
+
+def test_a_result_from_when_the_check_did_not_block_does_not_count(project: Project) -> None:
+    """The gate does not enforce the isolation of a check that does not block."""
+    held = 'independent = true\n'
+    advice = project.check('a', more=held).replace('blocking = true', 'blocking = false')
+    project.write_series(advice, project.check('b'))
+    project.gate('one')
+    project.write_series(project.check('a', more=held), project.check('b'))
+    report = project.report(1)
+    assert _states(report) == {'a': 'never_run', 'b': 'green'}
+    assert 'did not block' in _checks(report)['a']['note']
+
+
+@pytest.mark.parametrize('clean', [False, None])
+def test_a_later_red_on_a_tree_not_known_to_be_clean_is_told_beside_the_green_it_leaves(
+    project: Project, clean: bool | None
+) -> None:
+    project.gate('one')
+    leaves = 'open("report.txt", "w").close()\n'
+    if clean is None:
+        leaves = ''
+        _git(project.repo, 'update-index', '--skip-worktree', 'a.txt')
+    (project.top / 'ok.py').write_text(f'{leaves}raise SystemExit(1)\n', encoding='utf-8')
+    later = project.gate('two')
+    assert later['clean'] is clean
+    report = project.report(0)
+    check = _checks(report)['a']
+    assert (check['state'], check['red_results']) == ('green', 0)
+    assert later['finished_at'] in check['note']
+    assert 'two/envelope.json' in check['note']
+    assert 'clean' in _aside(report)['two/envelope.json']
+
+
+def test_the_note_of_a_check_that_never_ran_has_the_reason_of_what_was_left_aside(
+    project: Project,
+) -> None:
+    (project.repo / 'new.txt').write_bytes(b'n\n')
+    project.gate('one')
+    note = _checks(project.report(1))['a']['note']
+    assert 'one/envelope.json' in note
+    assert 'clean is false' in note
+
+
+def test_a_file_the_environment_names_is_read_as_the_gate_reads_it(
+    project: Project, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Its ``${CONVOY_ORACLES}`` is the project's folder of held-out files, set by nobody."""
+    held = tmp_path / '.convoy-home' / 'oracles' / project.repo.name
+    held.mkdir(parents=True)
+    (held / 'ok.py').write_text('pass\n', encoding='utf-8')
+    run = f'"{_PY}" "${{CONVOY_ORACLES}}/ok.py"'
+    project.write_series(f"[[checks]]\nname = 'a'\nrun = '{run}'\nblocking = true\n")
+    monkeypatch.delenv('CONVOY_ORACLES', raising=False)
+    monkeypatch.setenv('CONVOY_GATE_SPEC', str(project.series))
+    here = ['-w', str(project.repo), '--json']
+    gated = runner.invoke(cli.app, ['gate', *here, '--log-dir', str(project.results / 'one')])
+    assert gated.exit_code == 0, gated.output
+    done = runner.invoke(cli.app, ['verify', *here, '--results', str(project.results)])
+    assert done.exit_code == 0, done.output
+    assert json.loads(done.stdout)['series_file'] == str(project.series)
+
+
 def test_a_check_whose_command_changed_since_has_no_result(project: Project) -> None:
     project.gate('one')
     project.write_series(project.check('a', 'bad'), project.check('b'))
@@ -426,6 +527,18 @@ def test_a_file_that_is_no_envelope_is_left_aside(
     assert reason in _aside(report)['x/y/z.json']
 
 
+def test_an_extension_in_capitals_is_read_too(project: Project) -> None:
+    project.gate('one')
+
+    def red(data: dict[str, Any]) -> None:
+        data['checks'][0]['passed'] = False
+        data['finished_at'] = '2999-01-01T00:00:00+00:00'
+
+    project.edit('one', red, to='two/LATER.JSON')
+    check = _checks(project.report(1))['a']
+    assert (check['state'], check['source']) == ('red', 'two/LATER.JSON')
+
+
 def test_an_envelope_another_program_encoded_counts(project: Project) -> None:
     """A shell that redirects ``--json`` may write UTF-16, and an editor a byte order mark."""
     text = json.dumps(project.gate('one'))
@@ -542,6 +655,21 @@ def test_without_the_lines_the_result_is_lost(cut: Project) -> None:
 
 
 @pytest.mark.parametrize(
+    'counts', [{'selected': 2}, {}, None], ids=['fewer listed than ran', 'no number', 'no counts']
+)
+def test_a_list_that_is_short_without_saying_so_loses_a_result_too(
+    project: Project, counts: dict[str, int] | None
+) -> None:
+    project.gate('old')
+    assert project.gate('one')['truncated']['any'] is False
+    _lines(project).unlink()
+    project.edit('one', lambda data: data.update(checks=data['checks'][:1], counts=counts))
+    report = project.report(1)
+    assert _states(report) == {'a': 'green', 'b': 'never_run'}
+    assert 'one/envelope.json' in _checks(report)['b']['note']
+
+
+@pytest.mark.parametrize(
     'broken',
     [
         lambda data: data[:-1],
@@ -559,13 +687,44 @@ def test_lines_that_cannot_be_read_do_not_bring_the_result_back(
     assert set(_aside(report)) <= {'one/results.jsonl'}
 
 
-def test_a_line_of_another_version_leaves_the_whole_envelope_aside(cut: Project) -> None:
+def _other_verdict(lines: list[dict[str, Any]]) -> None:
+    lines[0]['passed'] = False
+
+
+def _one_more(lines: list[dict[str, Any]]) -> None:
+    lines.append({**lines[1], 'name': 'c'})
+
+
+@pytest.mark.parametrize('change', [_other_verdict, _one_more])
+def test_lines_of_another_gate_are_not_taken_for_those_of_a_cut_envelope(
+    cut: Project, change: Callable[[list[dict[str, Any]]], None]
+) -> None:
+    lines = [json.loads(line) for line in _lines(cut).read_bytes().splitlines()]
+    change(lines)
+    _lines(cut).write_bytes(b''.join(f'{json.dumps(line)}\n'.encode() for line in lines))
+    report = cut.report(1)
+    assert _states(report) == {'a': 'green', 'b': 'never_run'}
+    assert 'one/envelope.json' in _checks(report)['b']['note']
+    assert 'not the lines of one/envelope.json' in _aside(report)['one/results.jsonl']
+
+
+def test_a_red_a_cut_envelope_lists_is_not_undone_by_the_lines_beside_it(cut: Project) -> None:
+    """As when two machines' envelopes and one ``results.jsonl`` were copied into one folder."""
+    cut.edit('one', lambda data: data['checks'][0].update(passed=False))
+    assert _states(cut.report(1)) == {'a': 'red', 'b': 'never_run'}
+
+
+def test_a_line_of_another_version_does_not_let_an_older_green_stand(cut: Project) -> None:
     text = _lines(cut).read_text(encoding='utf-8')
     changed = re.sub(r'"schema_version": 1(?=.*\n$)', '"schema_version": 2', text)
     _lines(cut).write_text(changed, encoding='utf-8')
-    report = cut.report(0)
-    assert 'schema_version' in _aside(report)['one/envelope.json']
-    assert _checks(report)['b']['source'] == 'old/envelope.json'
+    report = cut.report(1)
+    # The envelope still counts: what it lists stands, and what it cut is lost.
+    assert _states(report) == {'a': 'green', 'b': 'never_run'}
+    assert _checks(report)['a']['source'] == 'one/envelope.json'
+    assert 'one/envelope.json' in _checks(report)['b']['note']
+    assert list(_aside(report)) == ['one/results.jsonl']
+    assert 'schema_version' in _aside(report)['one/results.jsonl']
 
 
 # --- plain output ---------------------------------------------------------------------------------
@@ -671,6 +830,28 @@ def test_a_question_without_a_results_folder_is_refused(project: Project) -> Non
     _refused([*base, '--results', ''], '--results', 'spec')
     _refused([*base, '--results', str(project.top / 'nope')], 'nope', 'filesystem')
     _refused([*base, '--results', str(project.series)], 'series.toml', 'filesystem')
+
+
+def test_an_option_without_its_value_is_the_error_of_the_command_line(project: Project) -> None:
+    done = runner.invoke(cli.app, ['verify', str(project.series), '--results'])
+    assert (done.exit_code, done.stdout) == (2, '')
+
+
+def test_a_folder_that_is_not_in_the_tree_is_refused(project: Project) -> None:
+    (project.repo / '.gitignore').write_bytes(b'copy/\n')
+    _git(project.repo, 'add', '-A')
+    _git(project.repo, 'commit', '-q', '-m', 'ignore')
+    old = _git(project.repo, 'rev-parse', 'HEAD')
+    copy = project.repo / 'copy'
+    copy.mkdir()
+    (copy / 'a.txt').write_bytes(b'other\n')
+    envelope = project.gate('one', '-w', str(copy))
+    assert (envelope['tree'], envelope['clean']) == (project.tree, False)
+    base = ['verify', str(project.series), '--results', str(project.results)]
+    _refused([*base, '-w', str(copy)], 'copy', 'git')
+    # The question is about the tree asked for, whatever ``HEAD`` holds now.
+    docs = _add_docs(project)
+    _refused([*base, '-w', docs, '--commit', old], 'docs', 'git')
 
 
 def test_a_commit_or_a_workspace_git_cannot_answer_for_is_refused(project: Project) -> None:

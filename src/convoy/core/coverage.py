@@ -22,6 +22,14 @@ NEVER_RUN = 'never_run'
 
 # The one version of a line of ``results.jsonl`` whose meaning is known here.
 LINE_VERSION = 1
+# Why an envelope is no evidence, by a ``clean`` that is not true.
+WHY_NOT_CLEAN = {
+    False: 'the tree had changed before or while the checks ran (clean is false)',
+    None: (
+        'git could not say whether the tree was clean, or was told not to look at some file '
+        '(clean is null)'
+    ),
+}
 # How much of what was left aside the note of a check that never ran repeats.
 _TOLD_ASIDE = 3
 
@@ -54,7 +62,7 @@ class NotCountedError(ValueError):
 
 
 class BrokenLinesError(ValueError):
-    """A ``results.jsonl`` that cannot be read as the results of a gate."""
+    """A ``results.jsonl`` that cannot be used as the results of the gate beside it."""
 
 
 @dataclass(frozen=True)
@@ -64,6 +72,8 @@ class Question:
     series_id: str
     tree: str
     platform: str | None = None
+    # The judged folder in the tree, ``''`` for the top one.
+    path_in_tree: str = ''
 
 
 @dataclass(frozen=True)
@@ -73,21 +83,29 @@ class Result:
     name: str
     definition: str
     passed: bool
+    blocking: bool
     # False when the command never ran, as for an isolation that nothing backs.
     ran: bool
 
 
 @dataclass(frozen=True)
 class RecordedGate:
-    """An envelope that counts. *cut* says that it dropped results from its list."""
+    """What an envelope for the question holds. *cut* says that its list lacks results.
+
+    Unless *clean* is true it is no evidence, and only a later red of it is told.
+    """
 
     source: str
     platform: str
     finished_at: str
     ended: datetime
+    clean: bool | None
     results: tuple[Result, ...]
     left_out: frozenset[str]
     cut: bool
+    # What tells its own lines from another gate's: the entries as listed, and how many checks ran.
+    listed: tuple[dict[str, Any], ...]
+    selected: int | None
 
 
 @dataclass(frozen=True)
@@ -173,20 +191,31 @@ def _result(entry: Any) -> Result:
     """One entry of a ``checks`` list or one line of ``results.jsonl``; ``ValueError`` if broken."""
     if not isinstance(entry, dict):
         raise ValueError(f'expected an object, got {_said(entry)}')
-    for key, kind in (('name', str), ('definition', str), ('passed', bool)):
+    kinds = (('name', str), ('definition', str), ('passed', bool), ('blocking', bool))
+    for key, kind in kinds:
         if not isinstance(entry.get(key), kind):
             raise ValueError(f'{key!r} is {_said(entry.get(key))}')
     duration = entry.get('duration_s', '')
     if isinstance(duration, bool) or not isinstance(duration, int | float | None):
         raise ValueError(f"'duration_s' is {_said(duration)}")
-    return Result(entry['name'], entry['definition'], entry['passed'], duration is not None)
+    return Result(
+        name=entry['name'],
+        definition=entry['definition'],
+        passed=entry['passed'],
+        blocking=entry['blocking'],
+        ran=duration is not None,
+    )
+
+
+def _folder(path: str) -> str:
+    return f'the folder {_said(path)}' if path else 'the top folder'
 
 
 def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     """The gate that *data*, a parsed JSON file at *source*, records.
 
     Raises :class:`NotCountedError` with the reason when it is not a full envelope of a gate that
-    ran, for the series and the tree of *question*, on a tree that stayed clean.
+    ran, for the series, the tree and the folder of *question*, or has no ``clean``.
     """
     outcome = data.get('outcome') if isinstance(data, dict) else None
     if not isinstance(outcome, str):
@@ -210,14 +239,17 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
         raise NotCountedError('names no tree: git could not say which one was judged')
     if data['tree'] != question.tree:
         raise NotCountedError(f'of another tree: {_said(data["tree"])}')
-    clean = data.get('clean', '')
-    if clean is None:
-        raise NotCountedError('git could not say whether the tree was clean (clean is null)')
-    if clean is False:
+    path = data.get('path_in_tree')
+    if not isinstance(path, str):
         raise NotCountedError(
-            'the tree had changed before or while the checks ran (clean is false)'
+            f"does not name the folder it judged: 'path_in_tree' is {_said(path)}"
         )
-    if clean is not True:
+    if path != question.path_in_tree:
+        raise NotCountedError(
+            f'judged {_folder(path)} of the repository, not {_folder(question.path_in_tree)}'
+        )
+    clean = data.get('clean', '')
+    if not isinstance(clean, bool | None):
         raise NotCountedError("does not say whether the tree was clean ('clean')")
     ended = _end(data.get('finished_at'))
     environment = data.get('environment')
@@ -230,14 +262,23 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     cut = truncated.get('any') if isinstance(truncated, dict) else None
     if not isinstance(cut, bool):
         raise NotCountedError("does not say whether it cut its list of checks ('truncated')")
+    results = _results(data.get('checks'))
+    counts = data.get('counts')
+    selected = counts.get('selected') if isinstance(counts, dict) else None
+    if type(selected) is not int:
+        selected = None
     return RecordedGate(
         source=source,
         platform=platform,
         finished_at=data['finished_at'],
         ended=ended,
-        results=_results(data.get('checks')),
+        clean=clean,
+        results=results,
         left_out=_left_out(data.get('left_out')),
-        cut=cut,
+        # Whatever it says of itself: a result that is not there must not go unnoticed.
+        cut=cut or selected is None or len(results) < selected,
+        listed=tuple(data['checks']),
+        selected=selected,
     )
 
 
@@ -273,25 +314,34 @@ def _left_out(entries: Any) -> frozenset[str]:
 def with_lines(gate: RecordedGate, lines: Sequence[Any]) -> RecordedGate:
     """*gate*, whose envelope cut its list, with the results its ``results.jsonl`` holds instead.
 
-    An entry of the envelope that the lines lack is kept. Raises :class:`NotCountedError` for a line
-    of another ``schema_version``, whose meaning is unknown, and :class:`BrokenLinesError` for one
-    that is not a result.
+    Raises :class:`BrokenLinesError` for a line of another ``schema_version``, whose meaning is
+    unknown, for one that is not a result, and for lines that are another gate's: its own are as
+    many as the checks that ran, and hold each entry of the envelope unchanged.
     """
     found: list[Result] = []
     for number, line in enumerate(lines, start=1):
         version = line.get('schema_version') if isinstance(line, dict) else None
         if type(version) is not int or version != LINE_VERSION:
-            raise NotCountedError(
-                f'line {number} of its results.jsonl has the schema_version {_said(version)}, '
-                f'not {LINE_VERSION}'
+            raise BrokenLinesError(
+                f'line {number} has the schema_version {_said(version)}, not {LINE_VERSION}'
             )
         try:
             found.append(_result(line))
         except ValueError as exc:
             raise BrokenLinesError(f'line {number}: {exc}') from exc
-    named = {result.name for result in found}
-    kept = (result for result in gate.results if result.name not in named)
-    return replace(gate, results=(*found, *kept))
+    if len(found) != gate.selected:
+        raise BrokenLinesError(
+            f'not the lines of {gate.source}: there are {len(found)}, and '
+            f'{_said(gate.selected)} check(s) ran'
+        )
+    told = [{key: line[key] for key in line if key != 'schema_version'} for line in lines]
+    for entry in gate.listed:
+        if entry not in told:
+            raise BrokenLinesError(
+                f'not the lines of {gate.source}: what it lists of the check '
+                f'{_said(entry["name"])} is not among them'
+            )
+    return replace(gate, results=tuple(found))
 
 
 # --- the decision -------------------------------------------------------------------------------
@@ -304,7 +354,7 @@ def cover(
     acceptances: Sequence[Acceptance] = (),
     left_aside: Sequence[LeftAside] = (),
 ) -> Coverage:
-    """How each of *checks* stands on *tree*, given the gates that count for it.
+    """How each of *checks*, all blocking, stands on *tree*, given what gates recorded of it.
 
     On each platform the latest result decides, the red one of two that ended together, and a
     red on any platform stands until that platform passes or somebody accepts it there.
@@ -336,9 +386,17 @@ def _cover_one(
     now = definition(check)
     evidence: list[tuple[RecordedGate, Result]] = []
     lost: dict[str, RecordedGate] = {}
-    redefined = unrun = 0
+    unclean: list[RecordedGate] = []
+    redefined = unrun = advisory = 0
     for gate in gates:
         mine = [result for result in gate.results if result.name == check.name]
+        if not gate.clean:
+            if any(
+                each.definition == now and each.blocking and each.ran and not each.passed
+                for each in mine
+            ):
+                unclean.append(gate)
+            continue
         if not mine and gate.cut and check.name not in gate.left_out:
             before = lost.get(gate.platform)
             if before is None or gate.ended > before.ended:
@@ -348,6 +406,8 @@ def _cover_one(
                 redefined += 1
             elif not result.ran:
                 unrun += 1
+            elif not result.blocking:
+                advisory += 1
             else:
                 evidence.append((gate, result))
 
@@ -372,6 +432,7 @@ def _cover_one(
         )
 
     state = _state({each.state for each in platforms}, bool(lost))
+    decided = None if state == NEVER_RUN else _deciding(platforms)
     notes = [
         f'the result on {gate.platform} is lost: {gate.source} cut its list of checks and '
         'does not say how this one ended'
@@ -381,6 +442,13 @@ def _cover_one(
         notes.append(f'{redefined} result(s) of another definition of the check do not count')
     if unrun:
         notes.append(f'{unrun} result(s) do not count, since the command did not run')
+    if advisory:
+        notes.append(
+            f'{advisory} result(s) from when the check did not block do not count, since its '
+            'isolation was not enforced'
+        )
+    if decided is not None and (told := _told_unclean(unclean, platforms, decided)):
+        notes.append(told)
     if state == NEVER_RUN and left_aside:
         notes.append(_told_aside(left_aside))
     if check.asset and check.asset not in dict(check.pins):
@@ -392,7 +460,7 @@ def _cover_one(
         phases=check.phases,
         definition=now,
         platforms=tuple(platforms),
-        decided=None if state == NEVER_RUN else _deciding(platforms),
+        decided=decided,
         results=len(evidence),
         red_results=sum(1 for _, result in evidence if not result.passed),
         note='; '.join(notes) or None,
@@ -412,6 +480,28 @@ def _deciding(platforms: Sequence[PlatformResult]) -> PlatformResult:
     """The latest red without an acceptance, else the latest red, else the latest."""
     rank = {RED: 2, ACCEPTED: 1}
     return max(platforms, key=lambda each: (rank.get(each.state, 0), each.ended))
+
+
+def _told_unclean(
+    reds: Sequence[RecordedGate], platforms: Sequence[PlatformResult], decided: PlatformResult
+) -> str:
+    """The reds on a tree not known to be clean, when they ended after a result that decided.
+
+    That is the one the answer rests on, or the one of the red's own platform.
+    """
+    later = [
+        gate
+        for gate in reds
+        if gate.ended
+        > min(each.ended for each in platforms if each is decided or each.platform == gate.platform)
+    ]
+    if not later:
+        return ''
+    last = max(later, key=lambda gate: gate.ended)
+    return (
+        f'{len(later)} later red(s) left aside, since the tree was not known to be clean; the last '
+        f'ended at {last.finished_at} ({last.source})'
+    )
 
 
 def _told_aside(left_aside: Sequence[LeftAside]) -> str:

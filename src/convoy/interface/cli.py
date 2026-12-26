@@ -824,8 +824,9 @@ def verify(
 ) -> None:
     """Say which blocking checks the tree of a commit has passed, from recorded gates.
 
-    A result counts for a check when a gate recorded it on that tree, clean from before the
-    first check to after the last, and the check is still defined as it was. The latest result
+    A result counts for a check when a gate recorded it in that tree, in the folder of the
+    workspace, clean from before the first check to after the last, and the check blocked then
+    and is still defined as it was. The latest result
     on each platform decides, and a red on one platform is not hidden by a green on another.
     What does not count is reported with its reason.
 
