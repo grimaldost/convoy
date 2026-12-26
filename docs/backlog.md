@@ -1405,13 +1405,16 @@ with the gate's own isolation. [triage: 2026-12-07 backlog build; 2026-12-22 gat
   `phases`, joined with any listed there, without repeats; the dump writes the resolved list.
   A value naming no `[[prs]].phase`, or used in a file without `[[prs]]`, is a `SpecError`
   naming the check and the declared phases (and, for a PR's `id`, that PR's phase).
+- With the key in a file, both loaders judge the graph of `[[prs]]` before they resolve
+  anything (`core.graph`): an id given twice, an unknown `depends_on` and a cycle are refused.
 - The order is the file's while a run executes `depends_on` order, so a file is refused when a
-  PR that depends, directly or through others, on a PR `phases_from` reached carries a phase
-  the check does not gate: the message names the check, both PRs and the two ways out. A
-  reached PR that runs before the named phase stays allowed, since its red is loud.
+  PR that depends, directly or through others, on a PR a blocking check's `phases_from` reached
+  carries a phase that check does not gate: the message names the check, both PRs and the ways
+  out. A reached PR that runs before the named phase stays allowed, since its red is loud.
 - With `phases_from` in a file, the phases `[[prs]]` declares are known to the gate beside
   those the checks list (`core.gate.known_phases`, `GateSpec.pr_phases`); selecting one takes
-  the checks a run takes. Without the key `[[prs]]` is not read.
+  the checks a run takes. So the gate then refuses a check that lists a tag no `[[prs]]`
+  declares, in pre-flight's words. Without the key `[[prs]]` is not read.
 - The gate loader reads `id`, `phase` and `depends_on` of `[[prs]]` only when some check
   carries `phases_from`, so a file with a malformed `[[prs]]` still loads without it.
 - When a series has a scoped check, `convoy validate` gives a `gate` advisory for each PR whose
@@ -1628,6 +1631,27 @@ own limit is 60 s. The tests run on Windows and on POSIX.
 **Status.** Proposed.
 
 **Effort** L · **Source** [triage] · **Row** T92a
+
+### CONV-B92 — Without `phases_from`, a phase only `[[prs]]` declares is refused by the gate, and the hook then lets that agent stop with the unscoped suite never run.
+
+**Cause / evidence.** The gate knows the tags its checks list, and those of `[[prs]]` only in a
+file whose check carries `phases_from`. In any other file, `--phase` with a phase that only
+`[[prs]]` declares is refused, although a run gates that PR with the unscoped checks. Under the
+hook the second stop goes through when the gate could not run, so the agent of that phase stops
+without the suite. A dumped file holds no `phases_from`, so it loses the knowledge too.
+[review: 2026-12-25 reading of CONV-B85]
+
+**Change.** Have the gate know the phases of `[[prs]]` in every file that has them, and keep them
+across a dump. The gate loader would then read `[[prs]]` of every file, which it does not today:
+a file with a malformed `[[prs]]` that loads now would be refused.
+
+**Done when.** A phase that only `[[prs]]` declares runs the unscoped checks in a file without
+`phases_from`, through `convoy gate`, `convoy_gate` and the hook, and in a dumped file.
+
+**Status.** Proposed. It needs the maintainer's decision, since the gate loader would read
+`[[prs]]` of every file.
+
+**Effort** M · **Source** [review]
 
 ## Later
 
@@ -2237,7 +2261,7 @@ owner answered that day, one branch per row.
 | CONV-B88 (T73a, T104a) | The authoring guide says how to prove an independent check before dispatch. Cause: such checks refused correct builds, over wording, over a value the repository declares and over line endings in a text-mode fixture, and the guide asked for no proof of the check itself. Change: the "Judge before defendant" paragraph of `docs/authoring-series.md` is rewritten with the three rules, Step 1 of `docs/recipes/workflow-gate.md` sends the reader to it, and `tests/test_doc_claims.py` holds the guide's word budget. Documentation only. | unreleased |
 | CONV-B87 (T74b) | A check pins the files it runs. Cause: a held-out check rests on more files than the one it names; one could change under it unnoticed, and one seal over a whole series went red on unrelated files. Change: `pins` on a check, path to SHA-256, is read by both loaders (`Check.pins`) and hashed by the runner just before the command, after the isolation guard (`interface/pin_probe.py`). A file that is missing, no file, unreadable or changed makes that check a red whose command does not run; the others run. `CheckResult.pin_failed` keeps it out of `independent_red`, each check entry and `results.jsonl` line carries it, and `repair_brief` lists it for the operator, with a first line that says so when nothing is left to repair and that asks the implementer only to put back a pinned file it changed itself. `validate` and the pre-flight report a pin that fails outside the workspace as a problem of kind `pins`. The run's fix loop still reads `blocking_red`, so a file that drifts in the middle of a run costs its attempts (ADR-0011). A digest covers the files listed and no other ([ADR-0014](adr/0014-held-out-files-are-pinned-per-check.md)). **(consumer-affecting: a series key, an envelope field, a problem kind)** | unreleased |
 | CONV-B86 (T125a) | A series sets the environment of its checks, and the envelope shows the locale. Cause: a check inherited the shell that started the gate, so a locale or cache variable changed a verdict with no place to fix it, and the envelope reported `LANG` alone. Change: `[env]` and `env` on a check, string values, are merged into each check by both loaders and set by the runner over the host's environment, after the launcher variables are removed; on Windows a file's name replaces the host's in any case. A refused table is a `SpecError` that quotes no value, and `Check.env` shows its names alone. Each check entry gains `env_names` and `environment` gains `lc_all` and `lc_ctype`; no value reaches an envelope, a record file, a message or the telemetry, unless a command prints it. **(consumer-affecting: two series keys, envelope fields)** | unreleased |
-| CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused, as is a file in which a PR that follows a reached one through `depends_on` would go ungated; the phases `[[prs]]` declares are then known to the gate, so a tag no check lists runs the unscoped checks as a run does. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose tag `--phase` would refuse (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
+| CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused, as is a file in which a PR that follows a reached one through `depends_on` would go without that blocking check; the phases `[[prs]]` declares are then known to the gate, so a tag no check lists runs the unscoped checks as a run does; with the key, a broken graph is refused, and so is, by the gate, a tag no `[[prs]]` declares. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose tag `--phase` would refuse (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
 | CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so `timeout_seconds` on a check did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name, and for `timeout_seconds` on a check with the key that does set the limit; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
 | CONV-B89 (T120b) | A spawn's timeout always ends. Cause: after killing the process tree, `HeadlessSpawn.spawn` waited for the end of the output with no limit, as the gate did before CONV-B82. Change: both wait through one function, `proc.wait_with_timeout`, with its limits and its reading in pieces, so what the agent streamed before the kill reaches the economy on both platforms. The result is the timeout's as before, and its `diagnosis` adds that a process the agent started survived it and may still write in the workspace. The driver prints no `diagnosis`, so of convoy's own output only the seat probe's problem says it. The freeze excepts this wait and nothing more ([ADR-0011](adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)). | unreleased |
 | CONV-B90 (T122a, T122b, T102b) | A command says which checks a tree has passed. Cause: the answer was worked out by hand from several envelopes, none of which said whether the work was committed, what the run left out, or whether a check was still the same. Change: the full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each check entry a `definition`; `convoy verify` reads the envelopes under a folder and answers for the tree of a commit, by the latest result on each platform (`core/coverage.py`, `interface/verify_service.py`, `interface/tree_probe.py`). A red somebody signed for in an acceptance file has an exit code of its own, 5, which `--pass-accepted` turns into 0. It runs nothing, writes nothing, and is no proof of who ran a gate ([ADR-0015](adr/0015-verify-answers-for-a-tree.md)). **(consumer-affecting: envelope fields, a command, an exit code)** | unreleased |

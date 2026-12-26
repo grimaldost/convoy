@@ -30,7 +30,7 @@ from convoy.core.governance import (
     implementation_model_sources,
     resolve_model,
 )
-from convoy.core.spec import Series
+from convoy.core.spec import Series, unmatched_phases
 
 
 @dataclass(frozen=True)
@@ -110,26 +110,15 @@ def check_phases(series: Series) -> list[Problem]:
     gates nothing — it would silently stop running, and a check that never runs is worse
     than a missing one because the series still looks gated. Unknown tags are therefore a
     load-bearing pre-flight failure, not an advisory: the author meant the check to run
-    somewhere.
+    somewhere. The words are :func:`~convoy.core.spec.unmatched_phases`, which the gate
+    loader says too.
     """
     declared = {pr.phase for pr in series.prs}
-    problems: list[Problem] = []
-    for check in series.checks:
-        unknown = [phase for phase in check.phases if phase not in declared]
-        if not unknown:
-            continue
-        known = ', '.join(sorted(declared)) or '(none)'
-        problems.append(
-            Problem(
-                kind='phases',
-                where=f'[[checks]] {check.name!r}',
-                message=(
-                    f'phases {unknown} match no [[prs]].phase, so this check would gate '
-                    f'nothing; declared phases: {known}'
-                ),
-            )
-        )
-    return problems
+    return [
+        Problem(kind='phases', where=f'[[checks]] {check.name!r}', message=fault)
+        for check in series.checks
+        if (fault := unmatched_phases(check.phases, declared))
+    ]
 
 
 def ungated_prs(series: Series) -> list[Advisory]:
