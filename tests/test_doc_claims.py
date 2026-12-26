@@ -1016,6 +1016,18 @@ def test_the_help_of_phase_says_each_tag_is_judged(command: str) -> None:
     assert 'a tag no blocking check covers is refused' in phase.help
 
 
+def test_no_option_of_the_command_line_loses_its_help() -> None:
+    """``Annotated[...] | None`` hides from typer what the option says of itself."""
+    commands = typer.main.get_command(cli.app).commands
+    silent = [
+        f'{name} {option.name}'
+        for name, command in commands.items()
+        for option in command.params
+        if option.param_type_name == 'option' and not option.hidden and not option.help
+    ]
+    assert silent == []
+
+
 def test_the_phases_argument_says_each_tag_is_judged() -> None:
     tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
     described = tools['convoy_gate'].input_schema['properties']['phases']['description']
