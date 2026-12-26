@@ -435,6 +435,24 @@ def test_a_residual_red_on_the_retry_lets_the_subagent_stop(tmp_path: Path) -> N
     assert result.record['blocked_stop'] is False
 
 
+def test_a_failed_pin_stops_the_subagent_with_nothing_to_repair(tmp_path: Path) -> None:
+    """The hook's own header asks for a repair, so the brief below it says there is none."""
+    root = tmp_path / 'proj'
+    helper = tmp_path / 'helper.py'
+    helper.write_bytes(b'drifted')
+    pinned = _check('oracle', _OK) + f"pins = {{ '{helper}' = '{'ab' * 32}' }}\n"
+    _project(root, pinned)
+    result = decide(_stop_payload(root, None), _env_trusting(tmp_path, root))
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    lines = result.stderr.splitlines()
+    told = next(i for i, line in enumerate(lines) if 'Nothing here is for the implementer' in line)
+    assert 'BLOCKED' in lines[0]
+    assert all('Failing checks to repair' not in line for line in lines)
+    assert 'helper.py' in '\n'.join(lines[told:])
+    assert result.record is not None
+    assert result.record['independent_red'] is False
+
+
 def test_a_green_stop_is_silent_and_recorded(tmp_path: Path) -> None:
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))

@@ -1,6 +1,7 @@
 """Tests for the series spec: parsing, the validation rules, and round-trip."""
 
 import json
+import re
 import tomllib
 import traceback
 from collections.abc import Callable
@@ -427,6 +428,10 @@ _ENV_VALUE = st.text(
 _ENV = st.lists(
     st.tuples(_ENV_NAME, _ENV_VALUE), max_size=4, unique_by=lambda pair: pair[0].upper()
 ).map(dict)
+# A check's pins: any path but a blank one, to a digest in the lower case the loader keeps.
+_PINS = st.dictionaries(
+    _ENV_VALUE.filter(str.strip), st.binary(min_size=32, max_size=32).map(bytes.hex), max_size=3
+)
 _TOOL_LIST = st.lists(_TEXT, max_size=4).map(tuple)
 # Budgets must be strictly positive (load_series rejects <= 0), so keep the strategy above 0.
 _MONEY = st.floats(min_value=0.001, max_value=1000, allow_nan=False, allow_infinity=False)
@@ -463,6 +468,7 @@ def _series(draw: st.DrawFn) -> Series:
             repair_hint=draw(st.just('') | _TEXT),
             phases=draw(st.just(()) | st.lists(_TEXT, max_size=3).map(tuple)),
             env=draw(_ENV),
+            pins=draw(_PINS),
         )
         for _ in draw(st.lists(st.booleans(), max_size=4))
     )
@@ -1076,6 +1082,105 @@ def test_phases_from_is_a_key_convoy_reads() -> None:
     text = _from_file('phases_from = "b"')
     assert load_gate_spec(text).advisories == ()
     assert spec_module.unread_key_advisories(text) == ()
+
+
+# --- pinned files: [[checks]].pins --------------------------------------------------------
+
+_DIGEST = 'a1' * 32
+_OTHER_DIGEST = '0f' * 32
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_check_reads_its_pins_and_expands_their_paths(load: Callable) -> None:
+    text = _with_env(
+        check=(
+            f'pins = {{ "${{CONVOY_ORACLES}}/probe.py" = "{_DIGEST}", '
+            f'"tests/data.json" = "{_OTHER_DIGEST.upper()}" }}'
+        )
+    )
+    pinned, plain = load(text, env={'CONVOY_ORACLES': '/oracles/proj'}).checks
+    assert dict(pinned.pins) == {
+        '/oracles/proj/probe.py': _DIGEST,
+        'tests/data.json': _OTHER_DIGEST,
+    }
+    assert dict(plain.pins) == {}
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+@pytest.mark.parametrize(
+    'value',
+    [
+        f'"{_DIGEST[:-1]}"',
+        f'"{_DIGEST}0"',
+        f'"{_DIGEST[:-1]}g"',
+        f'"{_DIGEST[:-1]}\\n"',
+        f'"sha256:{_DIGEST}"',
+        '""',
+        '7',
+        f'["{_DIGEST}"]',
+    ],
+)
+def test_a_pin_that_is_no_sha256_is_refused(load: Callable, value: str) -> None:
+    with pytest.raises(SpecError) as refused:
+        load(_with_env(check=f'pins = {{ "tests/probe.py" = {value} }}'))
+    message = str(refused.value)
+    assert '[[checks]][0]' in message
+    assert "'tests/probe.py'" in message
+    assert '64 hexadecimal characters' in message
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_pin_whose_path_was_not_quoted_is_refused_with_the_reason(load: Callable) -> None:
+    """A bare ``probe.py = ...`` is the key ``py`` in a table ``probe``."""
+    with pytest.raises(SpecError) as refused:
+        load(_with_env(check=f'pins.probe.py = "{_DIGEST}"'))
+    message = str(refused.value)
+    assert "'probe'" in message
+    assert 'a path with a dot has to be quoted' in message
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+@pytest.mark.parametrize(
+    ('table', 'said'),
+    [
+        (f'"{_DIGEST}"', 'must be a table'),
+        ('[]', 'must be a table'),
+        (f'{{ " " = "{_DIGEST}" }}', 'blank path'),
+        (f'{{ "${{HOME}}/a.py" = "{_DIGEST}" }}', 'only CONVOY_* variables expand'),
+        (f'{{ "${{CONVOY_ABSENT}}/a.py" = "{_DIGEST}" }}', 'CONVOY_ABSENT'),
+        (f'{{ "${{CONVOY_BAD}}/a.py" = "{_DIGEST}" }}', 'shell syntax'),
+        # Kept as a table, one of the two would go unchecked.
+        (f'{{ "${{CONVOY_X}}/a" = "{_DIGEST}", "/x/a" = "{_OTHER_DIGEST}" }}', 'twice'),
+    ],
+)
+def test_pins_that_cannot_be_read_are_refused(load: Callable, table: str, said: str) -> None:
+    env = {'HOME': '/h', 'CONVOY_X': '/x', 'CONVOY_BAD': '/x;rm'}
+    with pytest.raises(SpecError, match=re.escape(said)) as refused:
+        load(_with_env(check=f'pins = {table}'), env=env)
+    assert '[[checks]][0]' in str(refused.value)
+
+
+def test_a_check_with_pins_is_hashable_and_compares_by_them() -> None:
+    def check(pins: dict[str, str]) -> Check:
+        return Check(name='a', run='x', blocking=True, pins=pins)
+
+    one = check({'a.py': _DIGEST, 'b.py': _OTHER_DIGEST})
+    same = check({'b.py': _OTHER_DIGEST, 'a.py': _DIGEST})
+    other = check({'a.py': _DIGEST, 'b.py': _DIGEST})
+    assert one == same
+    assert hash(one) == hash(same)
+    assert one != other
+
+
+def test_pins_is_a_key_convoy_reads_and_the_dump_writes() -> None:
+    text = _with_env(check=f'pins = {{ "a.py" = "{_DIGEST}" }}')
+    assert load_gate_spec(text).advisories == ()
+    assert spec_module.unread_key_advisories(text) == ()
+    pinned, plain = tomllib.loads(dump_series(load_series(text)))['checks']
+    assert pinned['pins'] == {'a.py': _DIGEST}
+    assert 'pins' not in plain
+    spec = load_gate_spec(text)
+    assert load_gate_spec(dump_gate_spec(spec)) == spec
 
 
 # --- the environment of the checks: [env] and [[checks]].env ------------------------------
