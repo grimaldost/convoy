@@ -136,8 +136,8 @@ command had already ended, a longer limit does not help: the command must end wh
 send that process's output elsewhere. The hook's 1800 s timeout does not bound a file given only to
 `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
 minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
-its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped,
-because otherwise only the answer names the folder.
+its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped
+or is `brief`, because otherwise only the full answer names the folder.
 
 ### `convoy_status`
 

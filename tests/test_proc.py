@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import IO
 
@@ -271,11 +272,48 @@ def test_a_dead_command_is_reaped_while_a_survivor_holds_its_output(
     monkeypatch.setattr(subprocess, 'Popen', popen)
     with surviving_process(tmp_path) as survivor:
         start_check_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
+        _wait_for_the_death_after_the_drain(monkeypatch)
         result = run_with_timeout(survivor.hangs, cwd=tmp_path, timeout_seconds=0.5)
 
     assert result.survivor is True
     # Read, not asked with ``poll``, which would reap it here.
     assert started[0].returncode is not None
+
+
+def _wait_for_the_death_after_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the second wait, the drain, until the killed command has ended.
+
+    A slow machine may take longer to end it than the drain lasts, and the command can only be
+    reaped once it is dead. Nothing here reaps it.
+    """
+    wrapped = proc_module._ends_within
+    waits: list[object] = []
+
+    def ends_within(
+        child: subprocess.Popen[bytes],
+        readers: Sequence[proc_module._OutputReader],
+        seconds: float,
+    ) -> bool:
+        ended = wrapped(child, readers, seconds)
+        waits.append(child)
+        if len(waits) == 2:
+            _wait_until_dead_unreaped(child)
+        return ended
+
+    monkeypatch.setattr(proc_module, '_ends_within', ends_within)
+
+
+def _wait_until_dead_unreaped(child: subprocess.Popen[bytes]) -> None:
+    """Return once *child* has ended, leaving it to whoever reaps it."""
+    guard = time.monotonic() + HANG_GUARD_SECONDS
+    while True:
+        if sys.platform == 'win32':
+            if not process_is_alive(child.pid):
+                return
+        elif os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:
+            return
+        assert time.monotonic() < guard, 'the killed command never ended'
+        time.sleep(0.02)
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')

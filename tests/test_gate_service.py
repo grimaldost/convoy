@@ -1242,3 +1242,25 @@ def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path)
 
     with pytest.raises(UnknownPhaseError, match=r'\(declared: b\)'):
         run_gate(spec, tmp_path, phases=('a',))
+
+
+# --- a table convoy does not read, beside the one it does ---------------------------------
+
+
+def test_a_check_table_beside_checks_is_named_and_not_run(tmp_path: Path) -> None:
+    marker = tmp_path / 'ran'
+    tables = [('[[checks]]', 'suite', 'exit 0'), ('[[check]]', 'lint', _touch(marker))]
+    text = '[series]\nid = "mixed"\n' + ''.join(
+        f"{table}\nname = \"{name}\"\nrun = '''{run}'''\nblocking = true\n"
+        for table, name, run in tables
+    )
+    spec = load_gate_spec(text)
+
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+
+    assert [check['name'] for check in envelope['checks']] == ['suite']
+    assert envelope['outcome'] == 'completed'
+    assert not marker.exists()
+    [told] = [a for a in envelope['advisories'] if a['kind'] == 'spec']
+    assert "'check'" in told['message']
+    assert "did you mean 'checks'?" in told['message']

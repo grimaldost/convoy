@@ -171,7 +171,7 @@ the CLI in a background shell, or `detach=true`.
 `convoy_gate` blocks too, and has no `detach`. A client may drop a call that lasts long, so a gate
 whose checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell. A
 gate that was dropped or stopped leaves its finished checks in the `results.jsonl` of its folder,
-which a caller that passed no `log_dir` learns only from the answer
+which a caller that passed no `log_dir` learns only from a full answer, never from a brief one
 ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)).
 
 ### Detached launch
@@ -286,7 +286,8 @@ The stdio transport makes two ambient assumptions explicit (`interface/proc.py`,
   via the `Reporter` (the CLI's default); an MCP run uses the null reporter and
   narrates nothing. Convoy writes nothing about a gate to the server's stderr either: a host that
   does not read it lets the pipe fill, and the next write waits for ever. `convoy_gate` returns the
-  run folder and what went wrong with it in `log_dir` and `advisories`.
+  run folder and what went wrong with it in `log_dir` and `advisories` of the full envelope; the
+  brief one has neither.
 - **No child may inherit the server's stdin.** A subprocess holding the
   inherited JSON-RPC input pipe keeps `subprocess` from ever seeing EOF — the
   hang fixed in 0.1.1. Gate, git, and scaffold children run with `stdin=DEVNULL`; the
