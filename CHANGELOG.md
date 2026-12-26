@@ -117,7 +117,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   What streamed by then is kept, so the tokens and the cost reach the ledger. The result is still
   `infrastructure`, which halts the run, and its `diagnosis` still begins
   `no result within the <limit>s timeout`. It goes on to say when a process the agent started
-  survived the kill and may still write in the workspace. Of convoy's own output only the seat
+  survived it and may still write in the workspace. Of convoy's own output only the seat
   probe's problem quotes a `diagnosis`: a run's report and ledger show the halt as before. Convoy
   does not look for the survivor and does not end it. An agent that ends by itself gives the result
   it gave before, and no field, exit code or series key is added. The runner stays frozen; this wait

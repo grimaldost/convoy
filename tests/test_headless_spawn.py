@@ -528,7 +528,7 @@ def test_a_timeout_ends_while_a_survivor_holds_the_output(
 
     assert (got.exit_code, got.classification) == (-1, 'infrastructure')
     assert got.diagnosis == (
-        'no result within the 1s timeout; a process the agent started survived the kill '
+        'no result within the 1s timeout; a process the agent started survived it '
         'and may still write in the workspace'
     )
     assert got.output == f'{_result_line()}\n{PRINTED}\n'
