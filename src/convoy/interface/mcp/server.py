@@ -547,8 +547,9 @@ async def convoy_gate(
     commit at gate time, ``null`` outside git; not a claim that the working tree was clean),
     ``tree`` (its tree hash), ``path_in_tree`` (the workspace's folder in it, empty for the top)
     and ``clean`` (whether git
-    reported no change before the first check and none after the last, ``null`` when it could not
-    say), ``left_out`` (the checks of the file this run did not select), the CLI-equivalent
+    reported no change before the first check and none after the last, with ``HEAD`` unmoved;
+    ``null`` when it could not say or was told not to look at some file), ``left_out`` (the
+    checks of the file this run did not select), the CLI-equivalent
     ``exit_code`` (0 green — a non-blocking red advises without blocking — 1 blocking red), and
     ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only

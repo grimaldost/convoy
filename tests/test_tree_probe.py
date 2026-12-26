@@ -10,10 +10,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from clocks import HANG_GUARD_SECONDS, let_the_kill_finish
+from survivors import surviving_process, wait_for_file
 
 from convoy.core.spec import Check, GateSpec
 from convoy.interface import tree_probe
-from convoy.interface.gate_service import GateOutcome, gate_envelope, run_gate
+from convoy.interface.gate_service import GateOutcome, gate_envelope, head_commit, run_gate
+from convoy.interface.proc import kill_process_tree, process_is_alive
 from convoy.interface.tree_probe import TreeWatch, is_clean, resolve_object
 
 _PY = Path(sys.executable).as_posix()
@@ -169,6 +172,25 @@ def test_the_repository_is_the_one_of_the_workspace_and_not_of_the_environment(
     assert is_clean(repo) is False
 
 
+def test_a_repository_that_only_the_environment_names_is_not_that_of_the_workspace(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / 'plain'
+    folder.mkdir()
+    # Nothing above the folder may answer in its place.
+    monkeypatch.setenv('GIT_CEILING_DIRECTORIES', str(tmp_path))
+    monkeypatch.setenv('GIT_DIR', str(repo / '.git'))
+    monkeypatch.setenv('GIT_WORK_TREE', str(repo))
+    assert head_commit(folder) is None
+    # The checks still get what the environment says.
+    inherits = f'"{_PY}" -c "import os; raise SystemExit(\'GIT_DIR\' not in os.environ)"'
+    spec = GateSpec(
+        id='s', checks=(Check(name='a', run=inherits, blocking=True),), timeout_seconds=60
+    )
+    outcome = run_gate(spec, folder, tree_facts=True)
+    assert (outcome.exit_code, outcome.head, outcome.tree) == (0, None, None)
+
+
 def test_git_that_cannot_say_gives_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     broken = tmp_path / 'broken'
     broken.mkdir()
@@ -203,24 +225,105 @@ def test_a_folder_git_could_not_open_leaves_the_answer_open(
     assert is_clean(tmp_path) is None
 
 
-def test_a_git_that_hangs_gives_none_also_when_its_child_keeps_the_output_open(
+def test_git_is_told_to_fetch_nothing_and_to_ask_nobody(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = tmp_path / 'git.py'
     fake.write_text(
         textwrap.dedent(
             """
-            import subprocess, sys
-            subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])
+            import os
+            for name, value in (('GIT_NO_LAZY_FETCH', '1'), ('GIT_TERMINAL_PROMPT', '0')):
+                if os.environ.get(name) != value:
+                    print(f' M {name}')
             """
         ),
         encoding='utf-8',
     )
+    monkeypatch.delenv('GIT_NO_LAZY_FETCH', raising=False)
+    monkeypatch.setenv('GIT_TERMINAL_PROMPT', '1')
     monkeypatch.setattr(tree_probe, 'GIT', (sys.executable, str(fake)))
-    monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 2.0)
-    started = time.monotonic()
+    assert is_clean(tmp_path) is True
+
+
+def _git_hangs(
+    monkeypatch: pytest.MonkeyPatch, script: Path, ready: Callable[[], object], drain: float
+) -> None:
+    """A git that never answers. The kill waits until *ready* returns, and then as it needs."""
+
+    def kill(pid: int) -> None:
+        ready()
+        kill_process_tree(pid)
+
+    let_the_kill_finish(monkeypatch, drain_seconds=drain)
+    monkeypatch.setattr(tree_probe, 'DRAIN_LIMIT_SECONDS', drain)
+    monkeypatch.setattr(tree_probe, 'GIT', (sys.executable, str(script)))
+    monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(tree_probe, 'kill_process_tree', kill)
+
+
+def test_a_git_that_hangs_gives_none_and_dies_with_its_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child, pid_file = tmp_path / 'child.py', tmp_path / 'pid'
+    child.write_text(
+        textwrap.dedent(
+            f"""
+            import os, time
+            with open({str(pid_file)!r} + '.new', 'w', encoding='utf-8') as file:
+                file.write(str(os.getpid()))
+            os.replace({str(pid_file)!r} + '.new', {str(pid_file)!r})
+            time.sleep(600)
+            """
+        ),
+        encoding='utf-8',
+    )
+    fake = tmp_path / 'git.py'
+    fake.write_text(
+        f'import subprocess, sys\nsubprocess.run([sys.executable, {str(child)!r}])\n',
+        encoding='utf-8',
+    )
+    _git_hangs(monkeypatch, fake, lambda: wait_for_file(pid_file), HANG_GUARD_SECONDS)
     assert is_clean(tmp_path) is None
-    assert time.monotonic() - started < 40
+    pid = int(pid_file.read_text(encoding='utf-8'))
+    guard = time.monotonic() + HANG_GUARD_SECONDS
+    while process_is_alive(pid):
+        assert time.monotonic() < guard, 'the child of git outlived the kill'
+        time.sleep(0.1)
+
+
+def test_a_process_git_left_behind_is_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It holds the output open and the kill does not reach it, so only the limit ends the wait."""
+    with surviving_process(tmp_path) as survivor:
+        _git_hangs(monkeypatch, tmp_path / 'hanging.py', survivor.wait_until_orphaned, 0.5)
+        assert is_clean(tmp_path) is None
+        assert survivor.answers(), 'the answer came only once the survivor was gone'
+
+
+def test_a_kill_that_cannot_start_leaves_the_answer_open_and_ends_git_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows the kill is a program of its own, and starting one can be refused."""
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[str]] = []
+
+    def popen(argv: list[str], **kwargs: object) -> subprocess.Popen[str]:
+        started.append(real_popen(argv, **kwargs))
+        return started[-1]
+
+    def refused(pid: int) -> None:
+        raise OSError('no process can be started')
+
+    sleep = f'import time; time.sleep({HANG_GUARD_SECONDS})'
+    monkeypatch.setattr(tree_probe, 'GIT', (_PY, '-c', sleep))
+    monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(tree_probe, 'kill_process_tree', refused)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    assert is_clean(tmp_path) is None
+    (git,) = started
+    assert git.wait(timeout=HANG_GUARD_SECONDS) != 0
 
 
 @pytest.mark.parametrize('name', ['', '--all', '-q', '^HEAD', 'HEAD..HEAD', 'nope', 'HEAD\x00'])
@@ -276,6 +379,31 @@ def test_a_file_git_was_told_not_to_look_at_leaves_the_answer_open(repo: Path, m
         assert outcome.clean is None
     _add_untracked(repo)
     assert _gate(repo).clean is False
+
+
+@pytest.mark.parametrize('mark', ['--assume-unchanged', '--skip-worktree'])
+def test_a_check_that_hides_a_file_from_git_leaves_the_answer_open(repo: Path, mark: str) -> None:
+    """The second look finds nothing, though the check changed the folder the next ones judge."""
+    hide = (
+        'import os, subprocess\n'
+        f"subprocess.run('git update-index {mark} a.txt', shell=True, check=True)\n"
+        "os.remove('a.txt')\n"
+    )
+    outcome = _gate(repo, hide)
+    assert is_clean(repo) is True
+    assert (outcome.exit_code, outcome.clean) == (0, None)
+    _git(repo, 'update-index', mark.replace('--', '--no-', 1), 'a.txt')
+    _git(repo, 'checkout', '-q', 'a.txt')
+    # A change that git does see is still one.
+    assert _gate(repo, f"{hide}open('left.txt', 'w').close()\n").clean is False
+
+
+def test_a_mark_git_cannot_say_after_the_checks_leaves_the_answer_open(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answers = iter([False, None])
+    monkeypatch.setattr(tree_probe, 'looks_away', lambda workspace: next(answers))
+    assert _gate(repo).clean is None
 
 
 def test_a_name_that_looks_like_a_mark_is_none(repo: Path) -> None:
