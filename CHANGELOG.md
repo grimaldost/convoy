@@ -169,12 +169,17 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   waited for the agent's output to end, with no limit. A process the kill did not reach keeps that
   output open, so the run stood still for as long as that process lived. The spawn now waits the way
   a check does since CONV-B82: at most 10 s for the kill command and then 5 s for the output to end.
-  What streamed by then is kept, so the tokens and the cost reach the ledger. The result is still
+  What streamed by then is kept, so the tokens and the turns reach the ledger. The cost does only
+  when the agent had already reported it, which it does in its last event: one that hung before
+  that is recorded with a cost of 0, as before. The result is still
   `infrastructure`, which halts the run, and its `diagnosis` still begins
-  `no result within the <limit>s timeout`. It goes on to say when a process the agent started
-  survived it and may still write in the workspace. Of convoy's own output only the seat
-  probe's problem quotes a `diagnosis`: a run's report and ledger show the halt as before. Convoy
-  does not look for the survivor and does not end it. An agent that ends by itself gives the result
+  `no result within the <limit>s timeout`. It goes on to say when the agent or a process it started
+  survived it and may still write in the workspace. Only a process that holds the agent's output,
+  or the agent itself, is noticed; otherwise the `diagnosis` reads as before, which does not show
+  that nothing is left. Convoy does not look for the survivor and does not end it, and the run,
+  which now ends, frees its lock on the workspace: look for a leftover process before the next run
+  there. Of convoy's own output only the seat probe's problem quotes a `diagnosis`: a run's report
+  and ledger show the halt as before. An agent that ends by itself gives the result
   it gave before, and no field, exit code or series key is added. The runner stays frozen; this wait
   is excepted ([ADR-0011](docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)).
 - **The refusal of an untrusted spec no longer says how to skip it (CONV-B84).** When `convoy_gate`
