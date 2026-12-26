@@ -206,6 +206,8 @@ class CheckText:
 
     run: str
     asset: str = ''
+    # As ``Check.pins``, with each path as written.
+    pins: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -764,6 +766,12 @@ def _parse_pins(data: Mapping[str, Any], env: Mapping[str, str], where: str) -> 
     return pins
 
 
+def _written_pins(data: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """The ``pins`` table of a check :func:`_parse_pins` has accepted, its paths as written."""
+    table = cast('Mapping[str, str]', data.get('pins', {}))
+    return tuple(sorted((path, digest.lower()) for path, digest in table.items()))
+
+
 def _parse_check(
     data: Mapping[str, Any], index: int, env: Mapping[str, str], shared: Mapping[str, str]
 ) -> Check:
@@ -783,7 +791,7 @@ def _parse_check(
         # nothing. Reject at load, like the other never-blank spec values.
         if not phase.strip():
             raise SpecError(f'{where}: {"phases"!r} entries must be non-empty')
-    return Check(
+    check = Check(
         name=_require_str(data, 'name', where),
         run=expand_env(written.run, env, where, 'run'),
         blocking=blocking,
@@ -793,8 +801,8 @@ def _parse_check(
         phases=phases,
         env=CheckEnv(_merged_env(shared, _parse_env(data, env, where, f'{where}.env'))),
         pins=tuple(_parse_pins(data, env, where).items()),
-        written=written,
     )
+    return replace(check, written=replace(written, pins=_written_pins(data)))
 
 
 def _parse_pr(data: Mapping[str, Any], index: int) -> PR:

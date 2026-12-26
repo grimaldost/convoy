@@ -33,11 +33,12 @@ def definition(check: Check) -> str:
     own paths give one check one definition. Of the environment only the names: a digest of a
     short secret can be guessed, so a changed value is not noticed.
     """
-    written = check.written or CheckText(run=check.run, asset=check.asset)
+    written = check.written or CheckText(run=check.run, asset=check.asset, pins=check.pins)
     what = {
         'run': written.run,
         'independent': check.independent,
         'asset': written.asset,
+        'pins': dict(written.pins),
         'env_names': sorted(check.env),
     }
     return hashlib.sha256(json.dumps(what, sort_keys=True).encode('utf-8')).hexdigest()
@@ -381,7 +382,7 @@ def _cover_one(
         notes.append(f'{unrun} result(s) do not count, since the command did not run')
     if state == NEVER_RUN and left_aside:
         notes.append(_told_aside(left_aside))
-    if check.asset:
+    if check.asset and check.asset not in dict(check.pins):
         notes.append(f'a later change of the asset {_said(check.asset)} is not noticed')
     return CheckCoverage(
         name=check.name,

@@ -1571,7 +1571,8 @@ be written. [triage: design question of the 2026-12-25 delta, answered by the ow
 **Change.**
 
 - The full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each
-  check entry `definition`, a digest of what the file says the check is before `${CONVOY_*}` expands.
+  check entry `definition`, a digest of what the file says the check is, its pins included, before
+  `${CONVOY_*}` expands.
   git is asked read-only (`interface/tree_probe.py`) and never changes a verdict. The hook does not
   ask.
 - `convoy verify [SERIES] --results DIR` reads every envelope under a folder and gives each blocking

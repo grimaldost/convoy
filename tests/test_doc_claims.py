@@ -788,6 +788,14 @@ def test_the_formats_document_lists_every_key_of_the_verify_report() -> None:
         assert re.search(rf'\| `[0135]` \| `{word}` \|', section), word
 
 
+def test_the_formats_document_says_that_pins_are_in_a_definition() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    covers = flat.split('- **`definition`** covers', 1)[1].split('. ', 1)[0]
+    for said in ('`run`', '`independent`', '`asset`', '`pins`', 'names'):
+        assert said in covers, said
+    assert '`pins`' in _verify_section().split('What it does not notice', 1)[1]
+
+
 def test_the_formats_document_says_what_verify_does_not_notice() -> None:
     unnoticed = _verify_section().split('What it does not notice', 1)[1]
     for said in ('environment', 'ignored file', 'assume unchanged', '`asset`', '${CONVOY_*}'):

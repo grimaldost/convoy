@@ -36,6 +36,9 @@ blocking = true
 """
 
 
+_PIN = 'a' * 64
+
+
 def _loaded(
     run: str = 'python t.py', check: str = '', top: str = '', env: dict[str, str] | None = None
 ) -> Check:
@@ -57,8 +60,9 @@ def test_a_definition_is_a_sha256_in_hexadecimal() -> None:
         {'check': 'asset = "/o/a.py"'},
         {'check': 'env = { A = "1" }'},
         {'top': '[env]\nA = "1"'},
+        {'check': f'pins = {{ "/o/a.py" = "{_PIN}" }}'},
     ],
-    ids=['run', 'independent', 'asset', 'own env name', 'shared env name'],
+    ids=['run', 'independent', 'asset', 'own env name', 'shared env name', 'pins'],
 )
 def test_a_change_to_what_the_check_is_changes_its_definition(other: dict[str, str]) -> None:
     assert definition(_loaded(**other)) != definition(_loaded())
@@ -66,11 +70,33 @@ def test_a_change_to_what_the_check_is_changes_its_definition(other: dict[str, s
 
 @pytest.mark.parametrize(
     'other',
-    [{'check': 'phases = ["x"]'}, {'check': 'repair_hint = "run it"'}],
-    ids=['phases', 'repair_hint'],
+    [
+        {'check': 'phases = ["x"]'},
+        {'check': 'repair_hint = "run it"'},
+        {'check': 'pins = {}'},
+    ],
+    ids=['phases', 'repair_hint', 'an empty table of pins'],
 )
 def test_what_does_not_decide_the_result_is_not_in_the_definition(other: dict[str, str]) -> None:
     assert definition(_loaded(**other)) == definition(_loaded())
+
+
+def _pinned(*pins: tuple[str, str]) -> str:
+    return definition(
+        _loaded(check='\n'.join(['[checks.pins]', *(f'"{p}" = "{d}"' for p, d in pins)]))
+    )
+
+
+def test_a_pin_is_its_path_and_its_digest_whatever_the_order_and_the_case() -> None:
+    one, two = ('/o/a.py', _PIN), ('/o/b.py', 'b' * 64)
+    whole = _pinned(one, two)
+    assert whole == _pinned(two, ('/o/a.py', _PIN.upper()))
+    others = [
+        _pinned(one),
+        _pinned(one, ('/o/c.py', 'b' * 64)),
+        _pinned(one, ('/o/b.py', 'c' * 64)),
+    ]
+    assert whole not in others
 
 
 def test_a_changed_environment_value_is_not_in_the_definition() -> None:
@@ -83,13 +109,22 @@ def test_a_changed_environment_value_is_not_in_the_definition() -> None:
 def test_two_machines_with_their_own_paths_give_one_definition() -> None:
     parts = {
         'run': 'python ${CONVOY_ORACLES}/t.py',
-        'check': 'asset = "${CONVOY_ORACLES}/t.py"\nenv = { WHERE = "${CONVOY_ORACLES}" }',
+        'check': (
+            'asset = "${CONVOY_ORACLES}/t.py"\nenv = { WHERE = "${CONVOY_ORACLES}" }\n'
+            f'pins = {{ "${{CONVOY_ORACLES}}/t.py" = "{_PIN}" }}'
+        ),
     }
     here = _loaded(**parts, env={'CONVOY_ORACLES': 'C:/oracles'})
     there = _loaded(**parts, env={'CONVOY_ORACLES': '/srv/oracles'})
     assert here.run != there.run
+    assert here.pins != there.pins
     assert definition(here) == definition(there)
-    assert definition(here) != definition(_loaded(run='python C:/oracles/t.py'))
+    assert definition(here) != definition(
+        _loaded(
+            run='python C:/oracles/t.py',
+            check=parts['check'].replace('${CONVOY_ORACLES}', 'C:/oracles'),
+        )
+    )
 
 
 def test_the_text_before_expansion_takes_no_part_in_equality() -> None:
@@ -103,6 +138,8 @@ def test_the_text_before_expansion_takes_no_part_in_equality() -> None:
 def test_a_check_built_without_a_file_is_defined_by_what_it_holds() -> None:
     built = Check(name='a', run='python t.py', blocking=True)
     assert definition(built) == definition(_loaded())
+    pinned = replace(built, pins=(('/o/a.py', _PIN),))
+    assert definition(pinned) == _pinned(('/o/a.py', _PIN))
 
 
 def test_both_loaders_and_a_dump_give_a_check_the_definition_of_its_text() -> None:
@@ -436,6 +473,19 @@ def test_an_asset_that_nothing_pins_is_told_in_every_state() -> None:
     for gates in ([], [_gate(_entry(held))]):
         assert "'/o/a.py'" in (_only(cover([held], gates, _TREE)).note or '')
     assert _only(cover([_A], [_gate(_entry(_A))], _TREE)).note is None
+
+
+def test_an_asset_is_told_unless_a_pin_has_its_path_once_both_are_expanded() -> None:
+    def note(pin: str) -> str | None:
+        check = _loaded(
+            check=f'asset = "${{CONVOY_O}}/a.py"\npins = {{ "{pin}" = "{_PIN}" }}',
+            env={'CONVOY_O': '/o'},
+        )
+        return _only(cover([check], [_gate(_entry(check))], _TREE)).note
+
+    assert note('${CONVOY_O}/a.py') is None
+    assert note('/o/a.py') is None
+    assert "'/o/a.py'" in (note('${CONVOY_O}/helper.py') or '')
 
 
 # --- a result the envelope lost -------------------------------------------------------------

@@ -21,8 +21,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   check still the same. The full envelope gains `tree` (the tree hash of `HEAD`), `clean` (git
   reported no change before the first check and none after the last) and `left_out` (the checks the
   run did not select), `environment` gains `platform`, and each check entry `definition`, a SHA-256
-  over what the file says the check is before `${CONVOY_*}` expands. `convoy verify [SERIES]
-  --results DIR` reads the envelopes under a folder and answers for the tree of `--commit`. The
+  over what the file says the check is, its pins included, before `${CONVOY_*}` expands. `convoy verify
+  [SERIES] --results DIR` reads the envelopes under a folder and answers for the tree of `--commit`. The
   latest result on each platform decides, and a red on one platform is not hidden by a green on
   another. Exit codes: 0 `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when the
   only reds are ones somebody signed for in the file `--accepted` names; `--pass-accepted` makes it

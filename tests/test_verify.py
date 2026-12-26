@@ -343,6 +343,29 @@ def test_pass_accepted_passes_neither_a_red_nor_a_check_that_never_ran(red: Proj
     red.report(1, '--accepted', accepted, '--pass-accepted')
 
 
+def test_a_failed_pin_is_no_evidence_and_cannot_be_accepted(project: Project) -> None:
+    held = project.top / 'ok.py'
+    digest = sha256(held.read_bytes()).hexdigest()
+    pin = f"[checks.pins]\n'{held.as_posix()}' = '{digest}'"
+    project.write_series(project.check('a', more=pin), project.check('b'))
+    held.write_bytes(held.read_bytes() + b'# changed\n')
+    envelope = project.gate('one')
+    assert [(each['name'], each['pin_failed']) for each in envelope['checks']] == [
+        ('a', True),
+        ('b', False),
+    ]
+
+    report = project.report(1)
+    check = _checks(report)['a']
+    assert (check['state'], check['results'], check['red_results']) == ('never_run', 0, 0)
+    assert 'did not run' in check['note']
+    accepted = str(project.accept(report, platform=sys.platform))
+    report = project.report(1, '--accepted', accepted, '--pass-accepted')
+    assert _states(report) == {'a': 'never_run', 'b': 'green'}
+    (unused,) = report['unused_acceptances']
+    assert 'never ran' in unused['reason']
+
+
 def test_a_changed_definition_ends_an_acceptance_and_says_so(red: Project) -> None:
     before = red.report(1)
     accepted = str(red.accept(before))
@@ -594,9 +617,6 @@ def test_a_discovered_file_is_named_and_an_untrusted_one_gets_the_note_of_the_ga
     assert 'not armed' not in project.verify().stderr
 
 
-@pytest.mark.xfail(
-    strict=True, reason='say leaves what a broken stderr did not take for the exit to fail on'
-)
 def test_a_reader_of_stderr_that_left_changes_no_exit_code(project: Project) -> None:
     project.gate('one')
     reader, writer = os.pipe()

@@ -23,9 +23,9 @@ commit message changes nothing. An envelope counts only when git reported no cha
 check and none after the last, because the verdict otherwise belongs to files no tree names.
 
 **A result belongs to the check as it was.** Each entry carries a digest of what the file says the check
-is, before variables expand. When `run` changes, older results stop counting without anybody deleting
-them, and two machines with their own paths still agree. A digest of the whole series file would void
-every result at each edit of one check.
+is, its pins included, before variables expand. When `run` changes, older results stop counting without
+anybody deleting them, and two machines with their own paths still agree. A digest of the whole series
+file would void every result at each edit of one check.
 
 **The latest result of each platform decides, and every platform counts.** A later green on one system
 says nothing of a red on another. A result an envelope cut from its list is lost and not merely absent,
@@ -52,7 +52,8 @@ nothing, so it needs no trust.
 - A gate on uncommitted work is as useful as before to the one who runs it, and is no evidence.
 - Exit code 5 is new and belongs to this command alone.
 - What the tree and the definition do not hold is not noticed: values of the environment, ignored files,
-  the content of a held-out file. The formats document lists it.
+  the content of a held-out file that no pin covers
+  ([ADR-0014](0014-held-out-files-are-pinned-per-check.md)). The formats document lists it.
 - There is no MCP tool: the caller is a person or an automation that decides on a merge, not the agent
   whose work is judged.
 

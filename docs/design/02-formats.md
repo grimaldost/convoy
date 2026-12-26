@@ -677,11 +677,13 @@ envelope has these fields; the brief one has none of them, and the hook does not
 - The looks write nothing, the index included, and a git that fails or takes longer than 30 seconds
   to answer changes no verdict. They ask about the repository the workspace lies in, also when a git
   hook that started the gate names another in `GIT_DIR`.
-- **`definition`** covers `run`, `independent`, `asset` and the names the file sets in the check's
-  environment, each as the file writes it, before `${CONVOY_*}` expands. Two machines with their own
-  paths therefore give one check one definition. A series file convoy writes from a loaded one holds
-  expanded values, so its checks have definitions of their own. The values of the environment are not
-  in it, because a digest of a short secret can be guessed: a changed value is not noticed.
+- **`definition`** covers `run`, `independent`, `asset`, `pins` and the names the file sets in the
+  check's environment, each as the file writes it, before `${CONVOY_*}` expands. Two machines with
+  their own paths therefore give one check one definition. Of `pins` it takes each path and digest;
+  their order and the case of a digest change nothing, and an empty table is none. A series file
+  convoy writes from a loaded one holds expanded values, so its checks have definitions of their own.
+  The values of the environment are not in it, because a digest of a short secret can be guessed: a
+  changed value is not noticed.
 
 ## Which checks a tree has passed — `convoy verify`
 
@@ -707,7 +709,8 @@ folders is read as it is. One counts when it is a full envelope with the `outcom
 offset and a `platform`. Any other is left aside and reported with its reason, and so are a folder
 with `results.jsonl` and no `envelope.json`, whose gate did not end and names no tree, and a file or
 folder that cannot be opened. In an envelope that counts, an entry is evidence for the check of the
-same `name` and `definition`, unless its command did not run (`duration_s` `null`).
+same `name` and `definition`, unless its command did not run (`duration_s` `null`), as after a failed
+pin: such a red says nothing about the tree, so it hides no earlier result and cannot be accepted.
 
 An envelope lists at most 50 checks. When it cut its list and `results.jsonl` stands beside it, the
 lines are read instead; a line whose `schema_version` is not `1` leaves the envelope aside. A check
@@ -783,8 +786,11 @@ object:
 
 - a changed value of the environment, the file's or the host's;
 - a changed ignored file, and a file git was told to assume unchanged;
-- the content of an `asset`, or of any other file outside the repository that a check runs. The `note`
-  of a check with an `asset` says so;
+- the content of an `asset`, or of any other file outside the repository that a check runs, unless
+  `pins` lists it: other bytes need another digest there, which is another definition. The `note` of a
+  check says so of an `asset` whose path, once expanded, is not that of a pin;
+- a pinned file that has changed since the gate while its pin has not. No file of a check is opened, and
+  the result stands for the bytes that were pinned;
 - a changed value of a `${CONVOY_*}` variable, since `run` is compared as written.
 
 **Coverage, not authorship.** Any program of the same user can write such a file. Whoever merges runs
