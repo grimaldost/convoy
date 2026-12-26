@@ -87,7 +87,7 @@ def test_the_names_being_pinned_are_actually_discovered() -> None:
     difference against two registries. If either stops answering — a typer internal moves,
     the MCP SDK renames ``list_tools`` — the assertions all pass while checking nothing.
     """
-    assert _cli_verbs() >= {'run', 'validate', 'gate', 'clean', 'status', 'init'}
+    assert _cli_verbs() >= {'run', 'validate', 'gate', 'verify', 'clean', 'status', 'init'}
     assert _mcp_tool_names() == {'convoy_run', 'convoy_gate', 'convoy_init', 'convoy_status'}
     assert {'resume', 'detach'} <= _mcp_run_parameters()
 
@@ -574,6 +574,10 @@ _RUN_RECORD_FIELDS = (
     '`started_at`',
     '`finished_at`',
     '`head`',
+    '`tree`',
+    '`clean`',
+    '`left_out`',
+    '`definition`',
 )
 
 
@@ -637,11 +641,14 @@ def _shipped_text() -> list[Path]:
     ]
 
 
-def test_no_shipped_text_spells_the_environment_without_the_locale_keys() -> None:
+def test_no_shipped_text_spells_the_environment_without_a_key_it_has() -> None:
     short = [
         str(path)
         for path in _shipped_text()
-        if '{shell, bash, lang}' in ' '.join(path.read_text(encoding='utf-8').split())
+        if re.search(
+            r'{shell, bash, lang(, lc_all, lc_ctype)?}',
+            ' '.join(path.read_text(encoding='utf-8').split()),
+        )
     ]
     assert short == []
 
@@ -657,7 +664,7 @@ def test_no_shipped_text_spells_the_environment_without_the_locale_keys() -> Non
 def test_the_gate_envelope_docs_name_the_locale_and_the_env_names(parts: tuple[str, ...]) -> None:
     flat = ' '.join(_text(*parts).split())
     assert 'env_names' in flat
-    assert '{shell, bash, lang, lc_all, lc_ctype}' in flat
+    assert '{shell, bash, lang, lc_all, lc_ctype, platform}' in flat
 
 
 def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() -> None:
@@ -666,3 +673,53 @@ def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() 
     section = flat.split('## The environment of the checks', 1)[1].split(' ## ', 1)[0]
     for said in ('`[env]`', '`env_names`', 'secret', 'Windows', '${CONVOY_*}', 'by code point'):
         assert said in section, said
+
+
+def test_no_shipped_text_says_that_no_field_records_the_state_of_the_tree() -> None:
+    """``clean`` records it now."""
+    stale = [
+        str(path)
+        for path in _shipped_text()
+        if "no field records the tree's state" in ' '.join(path.read_text(encoding='utf-8').split())
+    ]
+    assert stale == []
+
+
+def _verify_section() -> str:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    return flat.split('## Which checks a tree has passed', 1)[1].split(' ## ', 1)[0]
+
+
+def test_the_formats_document_lists_every_key_of_the_verify_report() -> None:
+    section = _verify_section()
+    for key in (
+        *('ok', 'outcome', 'exit_code', 'series_file', 'spec_sha256', 'series_id', 'commit'),
+        *('tree', 'phases', 'checks', 'not_asked', 'left_aside', 'unused_acceptances'),
+        *('platform_asked', 'convoy_version', 'state', 'definition', 'source', 'red_results'),
+        *('accepted_by', 'accepted_reason', 'platforms', 'note'),
+    ):
+        assert f'`{key}`' in section, key
+    for word in ('covered', 'uncovered', 'accepted', 'usage'):
+        assert re.search(rf'\| `[0135]` \| `{word}` \|', section), word
+
+
+def test_the_formats_document_says_what_verify_does_not_notice() -> None:
+    unnoticed = _verify_section().split('What it does not notice', 1)[1]
+    for said in ('environment', 'ignored file', 'assume unchanged', '`asset`', '${CONVOY_*}'):
+        assert said in unnoticed, said
+
+
+@pytest.mark.parametrize('where', ['formats document', 'skill', 'help text'])
+def test_verify_is_described_as_coverage_and_not_authorship(where: str) -> None:
+    if where == 'help text':
+        text = cli.verify.__doc__ or ''
+    elif where == 'skill':
+        text = _text('skills', 'convoy', 'SKILL.md').split('**Which checks a tree has passed.**')[1]
+        text = text.split('\n\n')[0]
+    else:
+        text = _verify_section().lower()
+    flat = ' '.join(text.split())
+    assert 'coverage' in flat
+    assert 'not authorship' in flat
+    assert 'any program of the same user can write such a file' in flat.lower()
+    assert 'acceptance file' in flat

@@ -1517,6 +1517,39 @@ at most 1,200, and a test holds that budget.
 
 **Effort** S · **Source** [triage] · **Row** T73a, T104a
 
+### CONV-B90 — Nothing says which blocking checks a commit has passed. (T122a, T122b, T102b; consumer-affecting)
+
+**Cause / evidence.** A gate can run part of a file's checks, and different machines run different
+parts, so whether a commit had passed all of them was worked out by hand from several envelopes. An
+envelope named the commit and not whether the work was committed, nor which checks it left out, nor
+whether a check was still the one that passed. A red somebody had decided to accept had no place to
+be written. [triage: design question of the 2026-12-25 delta, answered by the owner that day]
+
+**Change.**
+
+- The full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each
+  check entry `definition`, a digest of what the file says the check is before `${CONVOY_*}` expands.
+  git is asked read-only (`interface/tree_probe.py`) and never changes a verdict. The hook does not
+  ask.
+- `convoy verify [SERIES] --results DIR` reads every envelope under a folder and gives each blocking
+  check a state for the tree of `--commit`: `green`, `red`, `accepted` or `never_run`. The latest
+  result on each platform decides, a red on any platform stands, and a result an envelope cut from its
+  list is lost. `core/coverage.py` decides; `interface/verify_service.py` reads the files.
+- `--accepted FILE` names the reds somebody signed for, each for one check, definition, tree and
+  platform. Exit codes 0 `covered`, 1 `uncovered`, 5 `accepted`, 3 `usage`; `--pass-accepted` turns
+  5 into 0.
+- Whatever is no evidence is reported with its reason, and a malformed file ends as one. The help,
+  the skill and the formats document say that the answer is coverage and not authorship.
+
+**Done when.** Two gates on one clean tree, each with part of the blocking checks, together give
+`covered`, also for another commit with that tree; without one of them the answer is `uncovered`; an
+envelope from a changed tree or for a check whose `run` changed does not count; an accepted red gives
+exit 5, or 0 with `--pass-accepted`; no command of the series runs and nothing is written.
+
+**Status.** Built; unreleased.
+
+**Effort** L · **Source** [triage] · **Row** T122a, T122b, T102b
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2119,6 +2152,7 @@ Built from the rows the 2026-12-25 triage delta marked certain, one branch per r
 
 | Row | Promotion | Shipped by |
 |---|---|---|
+| CONV-B90 (T122a, T122b, T102b) | A command says which checks a tree has passed. Cause: the answer was worked out by hand from several envelopes, none of which said whether the work was committed, what the run left out, or whether a check was still the same. Change: the full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each check entry a `definition`; `convoy verify` reads the envelopes under a folder and answers for the tree of a commit, by the latest result on each platform (`core/coverage.py`, `interface/verify_service.py`, `interface/tree_probe.py`). A red somebody signed for in an acceptance file has an exit code of its own, 5, which `--pass-accepted` turns into 0. It runs nothing, writes nothing, and is no proof of who ran a gate ([ADR-0015](adr/0015-verify-answers-for-a-tree.md)). **(consumer-affecting: envelope fields, a command, an exit code)** | unreleased |
 | CONV-B82 (T120a) | A check's timeout always ends. Cause: after killing the process tree, `run_with_timeout` waited for the end of the output with no limit, and a process the kill did not reach keeps the output open for as long as it lives; `taskkill` had no limit either. Change: convoy waits at most 10 s for the kill command and then 5 s for the output to end and the child to be gone (`KILL_LIMIT_SECONDS`, `DRAIN_LIMIT_SECONDS`), reads the output in pieces as it arrives so that what was printed is kept on both platforms, and reports the case in `ProcResult.survivor` and in the check's `detail`. A slow `taskkill` is left to finish, not ended, and on Windows none starts for a check that has already exited. The survivor is neither looked for nor killed, and one that holds no output is not noticed. The spawn shares the bound on the kill command and keeps its own wait (ADR-0011). | unreleased |
 | CONV-B83 (T102c, T121a, T93a) | Each gate leaves a folder. Cause: the envelope was the only record, so a red's early output was lost, and so were the finished checks of a gate that was stopped or whose MCP call was dropped. Change: `convoy gate` and `convoy_gate` write a folder outside the workspace (`interface/gate_record.py`): each check's whole output, `results.jsonl` with a line per finished check that is written before the next one starts, and `envelope.json`. Each line begins with `schema_version` 1. `--log-dir` / `log_dir` names the folder, else it is a new one in the system's temporary folder, or in the one `CONVOY_GATE_LOG_ROOT` names for every gate of an environment; a named folder that is in use, inside the workspace or cannot be made is a usage refusal, while the default one never refuses a gate. The envelope gains `log_dir`, a check entry `output_path` and `output_truncated`, and a `record` advisory says what is missing; no failed write changes a verdict. The hook and the run driver leave no folder, and nothing is cleaned up ([ADR-0013](adr/0013-a-gate-run-leaves-a-folder.md)). The declined item on MCP progress notifications now says that its reason covers `convoy_run` only. **(consumer-affecting: envelope fields, an advisory kind, an option, an environment variable)** | unreleased |
 | CONV-B86 (T125a) | A series sets the environment of its checks, and the envelope shows the locale. Cause: a check inherited the shell that started the gate, so a locale or cache variable changed a verdict with no place to fix it, and the envelope reported `LANG` alone. Change: `[env]` and `env` on a check, string values, are merged into each check by both loaders and set by the runner over the host's environment, after the launcher variables are removed; on Windows a file's name replaces the host's in any case. A refused table is a `SpecError` that quotes no value, and `Check.env` shows its names alone. Each check entry gains `env_names` and `environment` gains `lc_all` and `lc_ctype`; no value reaches an envelope, a record file, a message or the telemetry, unless a command prints it. **(consumer-affecting: two series keys, envelope fields)** | unreleased |
@@ -2526,6 +2560,9 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T74b | CONV-B87 (open) |
 | T73a | CONV-B88 (open) |
 | T104a | CONV-B88 (open) |
+| T122a | CONV-B90 (built; unreleased) |
+| T122b | CONV-B90 (built; unreleased) |
+| T102b | CONV-B90 (built; unreleased) |
 | T58c, T59c, T60b, T61b, T62b, T64a, T64b, T65a, T66b, T68a | watch table |
 
 Rows received from the 2026-08-11 cross-project pass resolve as **KEEL-B16 → CONV-B36**

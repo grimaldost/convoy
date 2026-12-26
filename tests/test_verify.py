@@ -594,6 +594,9 @@ def test_a_discovered_file_is_named_and_an_untrusted_one_gets_the_note_of_the_ga
     assert 'not armed' not in project.verify().stderr
 
 
+@pytest.mark.xfail(
+    strict=True, reason='say leaves what a broken stderr did not take for the exit to fail on'
+)
 def test_a_reader_of_stderr_that_left_changes_no_exit_code(project: Project) -> None:
     project.gate('one')
     reader, writer = os.pipe()

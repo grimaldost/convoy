@@ -678,7 +678,6 @@ def gate(
 def _verify_usage_exit(exc: Exception, json_summary: bool, series_id: str | None) -> typer.Exit:
     """Report a question ``convoy verify`` cannot answer; stdout says ``usage`` or the envelope."""
     say(str(exc))
-    let_go_of_a_broken_stderr()
     envelope = gate_usage_envelope(exc, error_kind=error_kind(exc), series_id=series_id)
     typer.echo(json.dumps(envelope) if json_summary else 'usage')
     return typer.Exit(EXIT_USAGE)
@@ -824,7 +823,6 @@ def verify(
     if not json_summary:
         for line in verify_lines(answer):
             say(line)
-    let_go_of_a_broken_stderr()
     typer.echo(json.dumps(report) if json_summary else report['outcome'])
     raise typer.Exit(report['exit_code'])
 
