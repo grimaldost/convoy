@@ -128,6 +128,7 @@ convoy/
       seat_probe.py         # pre-run seat viability probe (a `seat` pre-flight problem)
       gate_runner.py        # C2 shell: executes check commands
       fs_probe.py           # C2 shell: independence/isolation checks (filesystem)
+      pin_probe.py          # C2 shell: hashes the files a check pins, just before it runs
       preflight_probe.py    # filesystem pre-flight (prompts, paths, isolation) over the pure checks
       git.py                # stage / branch / integrate (+ reset for --fresh re-runs)
       workspace_lock.py     # exclusive per-workspace lock — concurrent runs fail loud

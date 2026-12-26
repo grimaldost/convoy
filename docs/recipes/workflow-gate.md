@@ -252,7 +252,8 @@ the gate in the tree the agent worked in (its worktree, for an isolated agent), 
 - blocking red: the hook exits 2 with the repair brief on stderr, which Claude Code hands to the
   **agent** as the reason it may not stop yet. The agent repairs its own work and tries to stop
   again, and the gate re-runs. This is the one repair round; the brief is the failing checks'
-  `detail` plus each check's `repair_hint`.
+  `detail` plus each check's `repair_hint`. A check that did not run because a file it pins changed
+  is listed apart, for the operator: the agent has nothing to repair in it.
 
 The script above never sees either exchange. Its only evidence is the log.
 

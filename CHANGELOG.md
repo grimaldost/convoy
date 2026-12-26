@@ -15,6 +15,22 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) A check can pin the files it runs (CONV-B87).** A helper or a fixture of a
+  held-out check could change while the check kept its name and its command, and the gate reported
+  the verdict of the changed check without a word. `pins` on a `[[checks]]` table maps a path to the
+  SHA-256 its bytes must have; `${CONVOY_*}` expands in a path as in `asset`, and a relative one
+  resolves against the workspace. The gate hashes the files just before the check, after its
+  isolation guard. When one is missing, unreadable or changed, the command does not run and that
+  check is red, with a `detail` that begins with `pin failed` and names each file with both digests;
+  the other checks run. The red blocks when the check does, so `blocked` can now mean that a file of
+  the gate changed and not that the work is bad: each check entry, and so each line of
+  `results.jsonl`, gains `pin_failed`, such a red does not count towards `independent_red`, and
+  `repair_brief` lists it for the operator, apart from what the implementer repairs. `convoy
+  validate` and the pre-flight of a run report a pin that fails on a file outside the workspace as a
+  problem of the new kind `pins`. `run` and `gate` apply pins alike. The formats document says what
+  each field means for a check that did not run, and that a pin is worth as much as the file that
+  holds it ([ADR-0014](docs/adr/0014-held-out-files-are-pinned-per-check.md)). An earlier convoy
+  ignores the key.
 - **(consumer-affecting) A series can set the environment of its checks, and the envelope shows
   the locale (CONV-B86).** A check inherited whatever shell started the gate, so a locale or a
   cache variable could change a verdict with no place in the series to fix it, and the envelope

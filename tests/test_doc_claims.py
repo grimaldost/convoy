@@ -596,6 +596,53 @@ def test_the_convoy_gate_tool_docstring_names_the_run_record_fields() -> None:
     assert 'not a claim that the working tree was clean' in text
 
 
+@pytest.mark.parametrize(
+    'parts',
+    [
+        ('skills', 'convoy', 'SKILL.md'),
+        ('docs', 'design', '01-gate.md'),
+        ('docs', 'design', '02-formats.md'),
+        ('docs', 'design', '03-serving.md'),
+        ('src', 'convoy', 'interface', 'mcp', 'server.py'),
+    ],
+)
+def test_the_gate_docs_name_the_field_that_tells_a_failed_pin(parts: tuple[str, ...]) -> None:
+    assert 'pin_failed' in _text(*parts)
+
+
+def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    assert '## Pinned files' in flat
+    section = flat.split('## Pinned files', 1)[1].split(' ## ', 1)[0]
+    for said in (
+        '`pins`',
+        '${CONVOY_*}',
+        'as they are on disk',
+        'belongs outside the workspace',
+        'line-ending conversion',
+        'out of reach or trusted by hash',
+        '`independent_red`',
+    ):
+        assert said in section, said
+
+
+def test_the_formats_document_says_what_each_result_field_means_for_a_check_not_run() -> None:
+    """The lines are read back later, where a null or a false must not pass for a result."""
+    flat = _text('docs', 'design', '02-formats.md')
+    record = flat.split('## The record of a gate', 1)[1].split('\n## ', 1)[0]
+    for row in (
+        '| `passed` | `false` |',
+        '| `pin_failed` | `true` |',
+        '| `exit_code` | `null` |',
+        '| `timed_out` | `false` |',
+        '| `duration_s` | `null` |',
+        '| `output_tail` | `""` |',
+        '| `output_truncated` | `false` |',
+        '| `output_path` | `null` |',
+    ):
+        assert row in record, row
+
+
 @pytest.mark.parametrize('where', ['skill', 'serving design', 'tool description'])
 def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
     """A client may drop a long call, and ``convoy_gate`` has no ``detach`` to answer that."""
