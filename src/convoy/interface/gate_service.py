@@ -902,6 +902,12 @@ def run_gate(
         checks_for_names(spec.checks, names) if names else checks_for_phases(spec.checks, phases)
     )
     if not selected:
+        if phases:
+            named = ', '.join(repr(phase) for phase in phases)
+            raise EmptySelectionError(
+                f'no check covers phase {named}, so nothing would run and a green would be '
+                f'vacuous; a blocking check with no phases, or one that lists it, would cover it'
+            )
         raise EmptySelectionError(
             f'the selection is empty ({len(spec.checks)} check(s) in the spec) — a green '
             f'verdict from zero checks would be vacuous, so it is refused'

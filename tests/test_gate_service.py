@@ -1357,6 +1357,17 @@ def test_a_known_phase_with_nothing_blocking_is_refused(tmp_path: Path) -> None:
         run_gate(spec, tmp_path, phases=('a',))
 
 
+def test_a_phase_no_check_covers_is_named_with_what_would_cover_it(tmp_path: Path) -> None:
+    spec = _phased_file(_table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(EmptySelectionError) as refused:
+        run_gate(spec, tmp_path, phases=('a',))
+
+    message = str(refused.value)
+    assert "no check covers phase 'a'" in message
+    assert 'a blocking check with no phases, or one that lists it' in message
+
+
 def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path) -> None:
     spec = _phased_file(_table('suite'), _table('later', 'phases = ["b"]\n'))
 

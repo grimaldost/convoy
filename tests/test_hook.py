@@ -1883,3 +1883,24 @@ def test_a_phase_only_prs_declares_still_runs_the_unscoped_suite(
     assert result.record['outcome'] == 'blocked'
     assert [check['name'] for check in result.record['checks']] == ['suite']
     assert result.exit_code == (HOOK_EXIT_SILENT if retry else HOOK_EXIT_FEEDBACK)
+
+
+def test_a_misspelt_tag_in_a_file_with_phases_from_is_not_passed_in_silence(
+    tmp_path: Path,
+) -> None:
+    """Asked for ``api``, the suite alone would run and the misspelt check never be missed."""
+    root = tmp_path / 'proj'
+    prs = ''.join(f'[[prs]]\nid = "pr-{name}"\nphase = "{name}"\n' for name in ('api', 'z'))
+    _project(
+        root,
+        _check('suite', _OK),
+        _check('api-contract', _RED, phases='"apii"'),
+        _check('later', _OK) + 'phases_from = "z"\n' + prs,
+    )
+    transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: api]', 'Edit')
+
+    result = decide(_stop_payload(root, transcript), _env_trusting(tmp_path, root))
+
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'could not run' in result.stderr
+    assert "phases ['apii'] match no [[prs]].phase" in result.stderr
