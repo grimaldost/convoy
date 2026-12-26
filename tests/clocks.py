@@ -40,7 +40,9 @@ class LockClock:
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
-        assert self.now < 86_400 and len(self.sleeps) < 5_000, 'the wait never ended'
+        # Twice the hook timeout, the longest any scripted wait may plan for. It bounds the time
+        # and not the number of looks: a short poll looks thousands of times in a sound wait.
+        assert self.now < 3_600, 'the wait never ended'
         event, self.on_first_sleep = self.on_first_sleep, None
         if event is not None:
             event()

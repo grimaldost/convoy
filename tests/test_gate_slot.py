@@ -184,6 +184,28 @@ def test_two_slots_let_two_gates_run_and_not_a_third(home: Path) -> None:
         assert [one.waited_s, two.waited_s, three.waited_s] == [0, 0, None]
 
 
+@pytest.mark.parametrize('moment', ['_try_slots', '_sign'])
+def test_gates_that_come_together_each_take_a_free_slot_at_once(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    """The second one comes while the first looks for its slot, or has just taken it."""
+    second: list[Turn] = []
+    taker = _Taker(home, slots=2, wait=1)
+    real = getattr(gate_slot, moment)
+    with ExitStack() as other:
+
+        def meanwhile(*args: Any) -> Any:
+            monkeypatch.setattr(gate_slot, moment, real)
+            second.append(other.enter_context(taker.turn()))
+            return real(*args)
+
+        monkeypatch.setattr(gate_slot, moment, meanwhile)
+        with taker.turn() as first:
+            assert first.waited_s == 0
+    assert [got.waited_s for got in second] == [0]
+    assert (clock.sleeps, taker.told) == ([], [])
+
+
 def test_a_waiting_gate_holds_back_only_the_slots_it_could_take(
     home: Path, clock: LockClock
 ) -> None:
@@ -347,7 +369,7 @@ def test_a_file_system_without_locks_costs_the_gate_its_slot_alone(
     monkeypatch.setattr(gate_slot, 'try_lock', no_locks)
     with _Taker(home).turn() as got:
         _runs_without_a_slot(got, 'no locks here')
-    assert _names(home) == []
+    assert _names(home) == ['slot-1.lock']  # a slot's file stays, once made
 
 
 def _refuse_to_open(monkeypatch: pytest.MonkeyPatch, kind: str, *, times: int) -> list[Path]:
@@ -716,23 +738,22 @@ def test_a_call_that_waited_says_so_in_its_answer_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file, marker = _touching_gate(tmp_path)
-    real_try_slots = gate_slot._try_slots
-    found_none: list[None] = []
+    real_pause = GateSlots._pause
+    waits = threading.Event()
 
-    def try_slots(*args: Any) -> int | None:
-        slot = real_try_slots(*args)
-        if slot is None:
-            found_none.append(slot)
-        return slot
+    def pause(self: GateSlots, seconds: float) -> None:
+        waits.set()
+        real_pause(self, seconds)
 
-    monkeypatch.setattr(gate_slot, '_try_slots', try_slots)
+    monkeypatch.setattr(GateSlots, '_pause', pause)
 
     async def drive() -> dict[str, Any]:
         with ExitStack() as other:
             other.enter_context(machine_slots(os.environ).turn('another', tmp_path))
             call = asyncio.create_task(srv.convoy_gate(str(tmp_path), str(file)))
-            # Standing in line is not enough: it has to have looked and found the slot taken.
-            await _until(lambda: found_none)
+            # Standing in line is not enough: it has to have found the slot taken, or it takes
+            # the one this frees without having waited.
+            await _until(waits.is_set)
             other.close()
             return await call
 

@@ -74,6 +74,9 @@ _SHORT_PAUSE_SECONDS = 0.01
 _MOST_SLOTS = 1_000_000
 _NAMED_HOLDERS = 5
 
+# The place in the queue of a gate that has not joined it: behind every number a name can hold.
+_BEHIND_ALL = 10**30
+
 _WAIT_FILE = re.compile(r'wait-([0-9]{1,30})-([0-9]{1,30})-([0-9]{1,7})-[0-9a-f]{12}\.lock')
 _RUN_FILE = re.compile(r'run-([0-9]{1,30})-[0-9a-f]{12}\.lock')
 
@@ -462,25 +465,34 @@ class GateSlots:
         began = time.monotonic()
         patience = _Patience()
         had_to_wait = False
-        with _in_line(folder, self._slots) as mine:
-            while True:
-                self._stop_if_the_caller_left()
-                slot = _try_slots(folder, mine, patience)
-                waited = time.monotonic() - began
-                if slot is not None:
-                    held.callback(_give_back, slot)
-                    _sign(slot, series_id, workspace)
-                    break
-                if limit is not None and waited >= limit:
-                    return None, (
-                        f'waited {waited:.1f} s and no slot came free, so the gate runs without one'
-                    )
-                if not had_to_wait:
-                    had_to_wait = True
-                    self._say(f'waiting for a slot of this machine, {self._taken_by(folder)}')
-                # Compared before it is subtracted: a limit may be too large for a float.
-                ends_first = limit is not None and waited + POLL_SECONDS > limit
-                self._pause(limit - waited if limit and ends_first else POLL_SECONDS)
+        waited = 0.0
+        self._stop_if_the_caller_left()
+        # A gate that finds a slot at once never stands in line. While it stood there, choosing,
+        # one that comes in the same moment would wait behind it with another slot free.
+        slot = _try_slots(folder, _Waiting(_BEHIND_ALL, 0, self._slots, folder), patience)
+        if slot is not None:
+            held.callback(_give_back, slot)
+        else:
+            with _in_line(folder, self._slots) as mine:
+                while True:
+                    self._stop_if_the_caller_left()
+                    slot = _try_slots(folder, mine, patience)
+                    waited = time.monotonic() - began
+                    if slot is not None:
+                        held.callback(_give_back, slot)
+                        break
+                    if limit is not None and waited >= limit:
+                        return None, (
+                            f'waited {waited:.1f} s and no slot came free, '
+                            'so the gate runs without one'
+                        )
+                    if not had_to_wait:
+                        had_to_wait = True
+                        self._say(f'waiting for a slot of this machine, {self._taken_by(folder)}')
+                    # Compared before it is subtracted: a limit may be too large for a float.
+                    ends_first = limit is not None and waited + POLL_SECONDS > limit
+                    self._pause(limit - waited if limit and ends_first else POLL_SECONDS)
+        _sign(slot, series_id, workspace)
         if not had_to_wait:
             return 0.0, ''
         self._say(f'waited {waited:.1f} s for a slot')
