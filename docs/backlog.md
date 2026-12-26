@@ -7,10 +7,11 @@ local-only in [docs/feedback/](feedback/) (see the `.gitignore` there). A row he
 written so a maintainer can build it without the source reports.
 
 **Last reconciled: 2026-12-25.** This pass entered the rows the 2026-12-25 triage delta, over
-nine reports, marked certain: CONV-B82 to CONV-B88, all proposed, at the end of **Next**. Three
-design questions stay with the owner and have no row: the runner's own unbounded wait, a command
-that says which blocking checks a commit has passed, and a machine-wide slot with a limit per
-check. Other open triage rows are still absent from this file.
+nine reports, marked certain: CONV-B82 to CONV-B88, all proposed, at the end of **Next**. The
+owner answered its three design questions the same day, and each has a row there: CONV-B89, the
+runner's own unbounded wait; CONV-B90, a command that says which blocking checks a commit has
+passed; and CONV-B91, a machine-wide slot with a limit per check. Other open triage rows are
+still absent from this file.
 
 **The 2026-10-06 reconciliation.** The ledger had stopped at the 0.12.0 hook round
 (2026-09-02). Three releases (0.13.0, 0.14.0, 0.15.0) and one triage pass landed after it
@@ -1517,6 +1518,112 @@ at most 1,200, and a test holds that budget.
 
 **Effort** S · **Source** [triage] · **Row** T73a, T104a
 
+### CONV-B89 — A spawn's timeout can fail to end the run: its wait after the kill has no limit. (T120b)
+
+**Cause / evidence.** `interface/headless_spawn.py::HeadlessSpawn.spawn` kills the process tree at
+the deadline and then calls `child.communicate()` again with no limit, as the gate did before
+CONV-B82. A descendant the kill did not reach keeps the output open, so the run stands still for as
+long as that process lives, and the comment there saying the pipes are closed by the kill is false.
+The runner is frozen (ADR-0011); the owner excepted this defect on 2026-12-25, and nothing else.
+[triage]
+
+**Change.** After the kill, `spawn` waits at most CONV-B82's drain time for the output to end and
+the child to be gone, through the same code in `interface/proc.py` and not a copy of it. The output
+read before the deadline is kept on both platforms, so the tokens and the cost that streamed before
+the kill reach the economy. The result stays the timeout's: `exit_code` -1, `infrastructure`, a
+`diagnosis` that begins `no result within the <limit>s timeout`. When a process outlived the kill the
+diagnosis then says that a process the agent started survived and may still write in the workspace.
+No field is added to a result or to the telemetry. An agent that ends by itself gives the result it
+gives today, output decoding included, and its standard input is still closed at once. Nothing else
+in that file changes. `tests/clocks.py` still starts the spawn's timeout only when a test is ready.
+ADR-0011 gets a dated note, and `AGENTS.md`, `README.md` and `skills/convoy/SKILL.md`, which list
+what the freeze excepts, name this wait.
+
+**Done when.** An agent whose descendant holds the output, with a 3 s limit, gives a result within
+that limit plus the kill limit, the drain time and a margin for a loaded machine: `infrastructure`,
+with the cost that streamed before the limit, saying that a process survived. The test runs on
+Windows and on POSIX.
+
+**Status.** Proposed.
+
+**Effort** S · **Source** [triage] · **Row** T120b
+
+### CONV-B90 — Nothing answers which checks a commit has passed. (T122a, T122b, T102b; consumer-affecting)
+
+**Cause / evidence.** The gate envelope speaks for one run. It names the `HEAD` commit and not the
+tree or whether the tree was clean (`gate_service.head_commit` says so), it counts the checks it did
+not select without naming them, and it does not say on which system it ran. So two gates that each
+ran part of the checks, or a check whose command changed since, cannot be added up from what they
+recorded. [triage]
+
+**Change.**
+
+- The full envelope gains `tree` (the git tree hash of `HEAD`), `clean` (git reported no change and
+  no untracked file that is not ignored, before the first check and after the last, on one `HEAD`;
+  `null` when git could not say) and `left_out` (the file's checks this run did not select, with
+  `name`, `blocking` and `phases`). `environment` gains `platform`. Each check entry gains
+  `definition`, a SHA-256 over what the check is as the file writes it, before `${CONVOY_*}` expands,
+  with the names of its environment and never the values. The brief envelope and the hook do not
+  change, and a probe that fails changes no verdict.
+- `convoy verify [SERIES] --results DIR` reads the recorded envelopes under a folder and says, for
+  the tree of one commit, whether each blocking check is `green`, `red`, `accepted` or `never_run`.
+  Only an envelope from a clean tree with that hash counts, and an entry only when its name and
+  definition are those of the file now. The latest result of each platform decides, and a red on one
+  is not hidden by a green on another. `--phase` and `--platform` narrow the question, and the answer
+  says what was left out.
+- `--accepted FILE` names reds a person accepted, each with check, tree, definition, platform, who and
+  why. It is no part of the series file. Exit codes: 0 every blocking check green, 1 one red or never
+  run, 5 none of these and at least one accepted, 3 usage. `--pass-accepted` turns the 5 into 0 and
+  nothing else.
+- The command runs no check and writes nothing. The decision is a pure module, `core/coverage.py`; a
+  second one, `interface/verify_service.py`, reads the files and asks git. The help text, the skill
+  and the formats document say that the answer is coverage and not proof of who ran the gate, and a
+  new ADR records why it is for a tree and why an accepted red has its own exit code.
+
+**Done when.** Two gates on one clean tree, each with part of the blocking checks, together give exit
+0, also for another commit with the same tree. Without one of them the answer is `never_run` and exit
+1. An envelope from a changed tree, or for a check changed since, does not count. A red accepted by
+name and reason gives 5.
+
+**Status.** Proposed.
+
+**Effort** L · **Source** [triage] · **Row** T122a, T122b, T102b
+
+### CONV-B91 — Gates that run side by side slow each other, and one limit bounds every check. (T92a; consumer-affecting)
+
+**Cause / evidence.** `convoy gate` and `convoy_gate` take no lock, and the hook's `judge.lock` orders
+the firings of one tree only, so gates of several trees run at once on one machine and a check can
+pass its limit because of its neighbours. The limit itself is one number, `[governance]
+timeout_seconds`, given to every check alike by `SubprocessGateRunner`, so the slowest check sets it
+for the fastest. [triage]
+
+**Change.**
+
+- `timeout_seconds` on a check, a positive whole number, replaces the file's value for that check, in
+  `run` and `gate` alike. The check entry gains the limit that applied. The special advisory CONV-B84
+  gives that key goes, and the hook's plan and the budget warning of `convoy validate` add up the
+  limits instead of multiplying one.
+- `convoy gate`, `convoy_gate` and the hook run their checks inside a slot of the machine, one gate at
+  a time by default, in the order they came (new module `interface/gate_slot.py`; the run driver takes
+  none). The slot is a system lock on an open file under `CONVOY_HOME`, freed when the process ends
+  however it ends, on Windows and on POSIX. `slots` and `wait_seconds` under `[gate]` in
+  `machine.toml` there set how many gates may run and how long one waits; `CONVOY_GATE_SLOTS` and
+  `CONVOY_GATE_WAIT_SECONDS` win over the file.
+- A gate that a check of another gate starts does not wait. The wait is part of no check's limit, the
+  CLI says on stderr who holds the slot, and the envelope gains `waited_s`. A call that is cancelled
+  while it waits runs no check. The hook takes its slot before its judge lock, inside one time plan.
+- The queue never decides a verdict: a gate that gets no slot runs without one, and an advisory of the
+  new kind `slot` says why. A new ADR records the default of one, the system lock and this rule.
+
+**Done when.** Of three gates started one after the other, each runs its checks after the one before it
+ended, with no check timed out because of the wait. Killing the first frees the slot. A gate started by
+a check ends without waiting. A check with `timeout_seconds = 2` times out after 2 s in a file whose
+own limit is 60 s. The tests run on Windows and on POSIX.
+
+**Status.** Proposed.
+
+**Effort** L · **Source** [triage] · **Row** T92a
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2526,6 +2633,11 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T74b | CONV-B87 (open) |
 | T73a | CONV-B88 (open) |
 | T104a | CONV-B88 (open) |
+| T120b | CONV-B89 (open) |
+| T122a | CONV-B90 (open) |
+| T122b | CONV-B90 (open) |
+| T102b | CONV-B90 (open) |
+| T92a | CONV-B91 (open) |
 | T58c, T59c, T60b, T61b, T62b, T64a, T64b, T65a, T66b, T68a | watch table |
 
 Rows received from the 2026-08-11 cross-project pass resolve as **KEEL-B16 → CONV-B36**
