@@ -46,6 +46,10 @@ it since it is unscoped, and names the key in its advisories. An `env` written i
 `[governance]`, a full series with an unknown key is refused by `validate` and
 `run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
 `gate` ignores it in a full series too.
+Two other things are told in advisories of the same kind: `[[prs]]` phases that differ only in
+case or in end spaces, in a file with `phases_from` (below, under that key), and a key of the
+machine's settings file that convoy does not know, which the gate tells and `validate` does
+not (under "One gate at a time", below).
 
 `spec_path` / `spec_sha256` are the **spec pin**: the repo-relative path of the spec this
 series was decomposed from, and the SHA-256 of its contents at that moment. Optional, and
@@ -510,7 +514,8 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   does in `run`, with the same refusals, an unset name and a variable that carries shell
   syntax, except that `;`, which separates the folders of a list on Windows, is taken. It
   reads the environment convoy was started in, never a name that `[env]` sets; a project spec
-  has `CONVOY_ORACLES` filled in ([03-serving.md](03-serving.md)). `verify`, `status`, `clean`,
+  has `CONVOY_ORACLES` filled in by the gate, the hook, `verify` and, for a gate-only file,
+  `validate` ([03-serving.md](03-serving.md)). `verify`, `status`, `clean`,
   `unlock` and `convoy_status` load the file too, so they need the same `${CONVOY_*}` variables.
   `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set. Any
   other `${...}` is refused.
@@ -519,9 +524,10 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   other part of the value; a `${...}` that is not one is not quoted, since it may be part of a
   secret.
 - **What is recorded.** Each check entry of the envelope, and so each line of `results.jsonl`,
-  has `env_names`: the names the file set for that check, both spellings where it wrote two,
-  sorted by code point, empty when none. The hook's log has them per check for a file that
-  sets any; the records of `convoy run` hold no `env_names`. The values are in no envelope
+  has `env_names`: the names the file set for that check, both spellings where it wrote two
+  with one value, sorted by code point, empty when none. The hook's log has them per check
+  when a check that ran has any; the records of `convoy run` hold no `env_names`. The values are in
+  no envelope
   field, record file, message or printed form that convoy writes. The one exception is a
   series file convoy writes from a loaded one, which holds each check's merged `env` with its
   values.
@@ -538,8 +544,8 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   `environment.bash` stays the host's.
 - **What the system can hold.** A value that its encoding cannot write, which takes a POSIX
   locale that is not UTF-8, and on Linux a variable over 131072 bytes, its name, `=` and
-  closing NUL included, are refused when the file loads, as a `SpecError` that names the
-  variable, so that nothing has run.
+  closing NUL included (what Linux passes with 4 KiB pages), are refused when the file
+  loads, as a `SpecError` that names the variable, so that nothing has run.
 
 ## Pinned files
 

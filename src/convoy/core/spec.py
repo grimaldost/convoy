@@ -678,7 +678,8 @@ _ENV_NAME = re.compile('[A-Za-z_][A-Za-z0-9_]*')
 _ANY_REFERENCE = re.compile('[$][{]([^}]*)[}]')
 # ``PATH`` named inside a ``PATH``, in the forms a shell would expand and convoy does not.
 _PATH_OF_ITSELF = re.compile(r'\$\{PATH\}|\$PATH(?![A-Za-z0-9_])|%PATH%', re.IGNORECASE)
-# What Linux passes in one variable at most: name, ``=``, value and the closing NUL, in bytes.
+# The most convoy takes in one variable on Linux: name, ``=``, value and the closing NUL, in
+# bytes. It is what Linux passes with 4 KiB pages, 32 of them; larger pages pass more.
 _LINUX_VARIABLE_BYTES = 131_072
 
 
@@ -760,8 +761,9 @@ def _parse_env(
         size = len(os.fsencode(name)) + len(os.fsencode(expanded)) + 2
         if sys.platform == 'linux' and size > _LINUX_VARIABLE_BYTES:
             raise SpecError(
-                f'{who} is too long for Linux, which passes at most {_LINUX_VARIABLE_BYTES} '
-                'bytes in one variable, its name, = and closing NUL included'
+                f'{who} is too long: convoy takes at most {_LINUX_VARIABLE_BYTES} bytes in one '
+                'variable on Linux, its name, = and closing NUL included, which is what '
+                'Linux passes with 4 KiB pages'
             )
         other, held = spelled.setdefault(name.upper(), (name, expanded))
         if held != expanded:

@@ -87,8 +87,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   variable over 131072 bytes, and two names that differ only in case with two values (with one
   value both are kept, and Windows is given one). On Windows a file's name replaces the host's in
   any case, and the WSL `bash` advisory is judged by the `PATH` each check runs with. Each check
-  entry gains `env_names`, the sorted names the file set, the hook's log gains it for a file that
-  sets any, and `environment` gains `lc_all` and `lc_ctype`. `env` under `[series]` is told as
+  entry gains `env_names`, the sorted names the file set, the hook's log gains it when a check that
+  ran has any, and `environment` gains `lc_all` and `lc_ctype`. `env` under `[series]` is told as
   unread, and `convoy validate` gives the gate loader's reason for a file with `[[checks]]` and
   neither `[branches]` nor `[[prs]]`. Values appear in no envelope field or record file; what a
   command prints is its own, so keep no secret in the file. A file that already carried an `env`
@@ -129,7 +129,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   beside `[[checks]]` is not run and gets the advisory. The brief envelope, a refusal's usage
   envelope,
   the hook and a run's report do not carry them. Keys inside `[series]`, `[branches]`, `[paths]`,
-  `[governance]`, `[review]` and `[[prs]]` get no advisory.
+  `[governance]`, `[review]` and `[[prs]]`, other than `env` under `[series]`, get no advisory.
 - **(consumer-affecting) Each gate leaves a folder with its record (CONV-B83).** The envelope keeps
   about 2,000 characters of a check's output, so a failure that printed early could not be read from
   it, and a gate that was stopped, or whose MCP call was dropped, left nothing. Every `convoy gate`

@@ -63,10 +63,11 @@ def gate_env(
     sets stands. Everything else is inherited unchanged: a check legitimately needs ``PATH``,
     the platform variables, and whatever the repo's own tooling reads. Windows reads names
     without case, so there a file's name replaces the host's in any case instead of standing
-    beside it, and of two spellings the file writes with one value the first is given; on POSIX
-    they are two variables. Then *last*, what convoy itself tells the check, which the file
-    cannot replace; ``None`` takes a variable away. Defaults to ``os.environ`` and this
-    platform, and takes both so the behaviour is testable without changing either.
+    beside it, and of two spellings with one value the first in *set_by_file* is given, which for
+    a check's ``env`` is the first by code point; on POSIX they are two variables. Then *last*,
+    what convoy itself tells the check, which the file cannot replace; ``None`` takes a
+    variable away. Defaults to ``os.environ`` and this platform, and takes both so the
+    behaviour is testable without changing either.
     """
     source = os.environ if environ is None else environ
     if windows:

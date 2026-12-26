@@ -174,7 +174,7 @@ neither a `model` nor a known `tier`.
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
-top-level name or check key convoy does not read, one for each check that does not block and
+name in the file it tells as unread, one for each check that does not block and
 pins a file that changed and, when a check is scoped, one for
 each PR whose tag `--phase` would refuse, all of which the dry run leaves out). Today
 there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
@@ -337,9 +337,10 @@ gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 Windows, `/bin/sh` elsewhere — the host's `bash`, `LANG`, `LC_ALL` and `LC_CTYPE`, `null`
 when absent or unset, and its system: `linux`, `win32`), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
-`spec` for a top-level name or check key convoy does not read, or `[[prs]]` phases that differ only
-in case or end spaces, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
-launcher (judged by the `PATH` each check runs with) and for a check whose command opens with
+`spec` about a name convoy does not read (a misspelt key, for one) or about `[[prs]]` phases
+that differ only in case or end spaces, which changes no verdict; on Windows `shell` for a `bash`
+that resolves to the WSL launcher (judged by the `PATH` each check runs with) and for a check
+whose command opens with
 `sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing; `slot` for a gate that ran without a slot
 of the machine, for one that a gate started by its checks cannot recognise and so waits for, and
@@ -461,8 +462,8 @@ run` is driving (its lock exists) is refused loudly too.
 Every firing appends one JSON line to `.convoy/hook.log` — the leg (`judge` /
 `messenger`), the event, the verdict and the hook's own exit code, the subagent's id,
 type and dated model (read from its transcript on the judge leg), the phases, the retry
-flag, per-check facts (`exit_code`, `timed_out`, `detail`, `pin_failed` when a check has pins,
-and `env_names` where the file sets variables), the gate's wall-clock, the
+flag, per-check facts (`exit_code`, `timed_out`, `detail`, `pin_failed` when a check that ran has
+pins, and `env_names` when one has variables), the gate's wall-clock, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
 brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not

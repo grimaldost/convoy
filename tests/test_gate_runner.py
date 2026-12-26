@@ -517,6 +517,12 @@ def test_gate_env_gives_windows_one_spelling_of_a_name(
     assert gate_env({'http_proxy': 'host'}, set_by_file, windows=windows) == expected
 
 
+def test_gate_env_gives_windows_the_first_spelling_by_code_point_of_a_check_s_env() -> None:
+    written = {'http_proxy': 'file', 'HTTP_PROXY': 'file'}
+    check = Check(name='c', run='x', blocking=True, env=written)
+    assert gate_env({}, dict(check.env), windows=True) == {'HTTP_PROXY': 'file'}
+
+
 def _dump_env(tmp_path: Path, env: dict[str, str]) -> dict[str, str]:
     """What a check whose file sets *env* finds in its environment."""
     (tmp_path / 'dump.py').write_text(
@@ -647,7 +653,7 @@ def test_the_commands_the_formats_document_shows_extend_path_and_remove_a_variab
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Guards the forms the document gives for ``run`` on each system, which convoy only passes
-    to the shell."""
+    to the shell. The removal is run with the name set and without it."""
     folder = tmp_path / 'bin'
     tool = _tool_in(folder)
     monkeypatch.setenv('CONVOY_ENV_REMOVE', 'host')
@@ -669,6 +675,9 @@ def test_the_commands_the_formats_document_shows_extend_path_and_remove_a_variab
     results = SubprocessGateRunner().run(tmp_path, checks)
 
     assert [result.passed for result in results] == [True, True, False], results[0].detail
+    monkeypatch.delenv('CONVOY_ENV_REMOVE')
+    (absent,) = SubprocessGateRunner().run(tmp_path, [_check('remove', remove)])
+    assert absent.passed, absent.detail
 
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='only Linux limits the size of one variable')

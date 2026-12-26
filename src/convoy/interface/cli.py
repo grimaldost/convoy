@@ -386,8 +386,8 @@ def validate(
     the same tree you will run against.
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
-    would refuse while a check is scoped, a top-level name or check key convoy does not
-    read, a pinned file that is not as pinned for a check that does not block, and with
+    would refuse while a check is scoped, a name in the file that convoy tells as
+    unread, a pinned file that is not as pinned for a check that does not block, and with
     ``phases_from`` phases that differ only in case or end spaces) print to
     stderr and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0,
     because an advisory describes an unusual series, not an invalid one.

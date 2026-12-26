@@ -1373,7 +1373,9 @@ read `$` before a digit in skill text as an argument placeholder, and
 - `load_gate_spec` collects a `spec` advisory for each unknown key of a `[[checks]]` table and
   each unknown top-level key or table (known: `series`, `branches`, `paths`, `governance`,
   `review`, `checks`, `prs`), with the nearest known name when one is close. Keys inside
-  `[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` are out of scope. The advisories reach the envelope (before the shell ones), the
+  `[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` are out of
+  scope, except `env` under `[series]`, which is told. The advisories reach the envelope
+  (before the shell ones), the
   stderr of `convoy gate` and `convoy validate`, not the brief envelope, the hook or a run's
   report; the file still loads and the verdict and exit code do not change. `validate` does not
   apply the gate loader's extra refusals to a full series: what prints `ok` today still does.

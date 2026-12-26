@@ -615,8 +615,9 @@ def _verdict_record(
     verdict = outcome.verdict
     results = verdict.results
     passed = sum(1 for result in results if result.passed)
-    # Each of the two keys is said of every check or of none: a gate that pins no file, or sets
-    # no variable, keeps the line it always had. Of a variable the name alone, never the value.
+    # Each of the two keys is said of every check that ran or of none: a firing whose checks pin
+    # no file, or set no variable, keeps the line it always had. Of a variable the name alone,
+    # never the value.
     pinned = any(result.check.pins for result in results)
     sets_env = any(result.check.env for result in results)
     return _record(

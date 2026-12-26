@@ -2205,6 +2205,22 @@ def test_the_hook_s_log_names_what_the_file_set_for_each_check(tmp_path: Path) -
     assert _PLANTED not in json.dumps(result.record)
 
 
+def test_the_hook_s_log_has_no_env_names_when_no_check_that_ran_sets_any(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / 'proj'
+    sets = _check('sets', _OK, phases='"cli"') + 'env = { TOKEN = "x" }\n'
+    _project(root, sets, _check('other', _OK, phases='"api"'))
+    transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: api]', 'Edit')
+
+    result = decide(_stop_payload(root, transcript), _env_trusting(tmp_path, root))
+
+    assert result.record is not None
+    (ran,) = result.record['checks']
+    assert ran['name'] == 'other'
+    assert 'env_names' not in ran
+
+
 def test_the_hook_s_log_of_a_file_without_env_is_as_it_was(tmp_path: Path) -> None:
     """Guards that a file with none of the environment keys is logged as before."""
     root = tmp_path / 'proj'
