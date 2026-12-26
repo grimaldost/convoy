@@ -1548,10 +1548,13 @@ in that file changes. `tests/clocks.py` still starts the spawn's timeout only wh
 ADR-0011 gets a dated note, and `AGENTS.md`, `README.md` and `skills/convoy/SKILL.md`, which list
 what the freeze excepts, name this wait.
 
-**Done when.** An agent whose descendant holds the output, with a 3 s limit, gives a result within
-that limit plus the kill limit, the drain time and a margin for a loaded machine: `infrastructure`,
-with the cost that streamed before the limit, saying that a process survived. The test runs on
-Windows and on POSIX.
+**Done when.** The spawn returns while a process the agent started still lives and holds the output,
+whether the agent hangs or has ended by itself: `infrastructure`, with the cost that streamed before
+the limit, saying that a process survived. The test measures no time: once the spawn has returned,
+the survivor still answers. It uses a 1 s limit and a drain of 0.5 s, and runs on Windows and on
+POSIX. A second one, for Windows alone, holds that a kill command that never ends does not hold the
+spawn, with the kill limit at 0.5 s too. The shipped limits are CONV-B82's; no test of this row
+times them.
 
 **Status.** Built; unreleased.
 
