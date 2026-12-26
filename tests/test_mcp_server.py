@@ -1515,3 +1515,21 @@ def test_convoy_gate_takes_a_phase_only_prs_declares(tmp_path: Path) -> None:
 
     assert result['outcome'] == 'completed'
     assert [check['name'] for check in result['checks']] == ['first']
+
+
+def test_convoy_gate_refuses_a_misspelt_tag_in_a_file_with_phases_from(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        _gate_only_toml()
+        + 'phases = ["apii"]\n'
+        + '[[checks]]\nname = "later"\nrun = "exit 0"\nblocking = true\nphases_from = "z"\n'
+        + '[[prs]]\nid = "pr-api"\nphase = "api"\n[[prs]]\nid = "pr-z"\nphase = "z"\n',
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(
+        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['api'])
+    )
+
+    assert (result['outcome'], result['error_kind']) == ('usage', 'spec')
+    assert "phases ['apii'] match no [[prs]].phase" in result['error']
