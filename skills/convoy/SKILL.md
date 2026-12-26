@@ -370,8 +370,9 @@ keeps that file at `.convoy/gate.toml`, where both surfaces find it without an a
 `convoy
 validate` accepts such a file too: it applies the refusals that stay decidable without a
 run — the selection must contain a blocking check, every blocking independent check
-must back its isolation, and a pinned file outside the workspace must be as pinned — and prints `ok (gate-only)`, which is how you learn a gate file
-is sound before its check commands cost anything. A file carrying `[branches]`, `[paths]`,
+must back its isolation, and a pinned file outside the workspace must be as pinned — and
+prints `ok (gate-only)`, which is how you learn a gate file is sound before its check commands
+cost anything. A file carrying `[branches]`, `[paths]`,
 `[review]` or `[[prs]]` is a full series and is validated as one, so a series that lost a
 section is never answered with a gate's narrower yes.
 
@@ -512,8 +513,8 @@ On a red gate `repair_brief`
 carries the failing-checks section — each blocking red's name, `detail` and declared
 `repair_hint` — in the exact form convoy appends to its own fix spawn's brief. A check with
 `pin_failed` is listed apart, for the operator to restore the file or pin it again. When there is
-nothing else, the brief's first line says so: dispatch no fix for it. `convoy_version` names the engine that judged, which is what makes
-a stored verdict still interpretable once the shape grows.
+nothing else, the brief's first line says so: dispatch no fix for it. `convoy_version` names the
+engine that judged, which is what makes a stored verdict still interpretable once the shape grows.
 
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
 asked a question, and an invocation that cannot produce a meaningful answer is refused

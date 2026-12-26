@@ -188,7 +188,7 @@ as timed out.
 - **Green** → integrate.
 - **`blocking_red`** → the merge is blocked, always. It may be a red of a check that did not run
   because a pinned file changed ("Pinned files" below), which no repair of the work turns green.
-  Otherwise:
+  For any other red:
   - **`independent_red`** (a blocking independent check failed) → the signal is
     trustworthy (the implementer can't have gamed a check it can't reach) → run
     the bounded fix loop: re-brief with the failing check's `detail` (plus its
