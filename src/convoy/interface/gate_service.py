@@ -7,7 +7,9 @@ exit code. It reuses the run's own machinery end to end: selection is
 :func:`~convoy.core.gate.checks_for_names`), execution is
 :class:`~convoy.interface.gate_runner.SubprocessGateRunner`, and the verdict is
 :func:`convoy.core.gate.decide`. Nothing here spawns an agent, moves a branch, writes
-telemetry, or takes the workspace lock. Convoy itself writes nothing to the workspace —
+telemetry, or takes the workspace lock. A gate waits for a slot of the machine when its caller
+asks for one, as the two surfaces and the hook do (:func:`machine_slots`); a slot orders gates
+and protects no workspace. Convoy itself writes nothing to the workspace —
 but the CHECK COMMANDS run in it and routinely do (``__pycache__``, coverage files,
 build output), so gating a tree a ``convoy run`` is actively driving risks more than a
 stale read: the run's commit step stages the whole tree, and a concurrent gate's
@@ -34,8 +36,10 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -64,6 +68,7 @@ from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
+from convoy.interface.gate_slot import RUN_ENV, GateSlots, Turn, read_settings
 from convoy.interface.proc import GIT_HERMETIC_FLAGS, TEXT_ENCODING, TEXT_ERRORS
 
 # Cap the per-check list projected inline, the same bound and report shape as the run
@@ -96,7 +101,7 @@ TRUSTED_ROOTS_ENV = 'CONVOY_TRUSTED_ROOTS'
 
 # The timeout ``hooks/hooks.json`` declares for both hook events, in seconds. Claude Code kills a
 # hook that outlasts it without a word, and a gate runs its checks one after another, each
-# bounded by the spec's ``timeout_seconds`` — so ``len(checks) * timeout_seconds`` must stay
+# bounded by its own ``timeout_seconds`` or the spec's — so the sum of those limits must stay
 # under this. The JSON file sits outside the package, so the number lives here and
 # ``tests/test_manifest.py`` pins the two together.
 HOOK_TIMEOUT_SECONDS = 1800
@@ -104,17 +109,19 @@ HOOK_TIMEOUT_SECONDS = 1800
 # Held back from the hook timeout for the hook's own start-up and its log append, which are
 # not part of the gate's worst case. On an armed firing the start-up runs uv twice: once for
 # the plugin's guard (``hook_guard.py``), once more for ``convoy hook`` it delegates to.
-# Not counted here nor in the hook's plan: a check that times out may take up to
-# ``proc.KILL_LIMIT_SECONDS`` plus ``proc.DRAIN_LIMIT_SECONDS`` past its own limit.
+# Not in here: a check that times out may take up to ``proc.KILL_LIMIT_SECONDS`` plus
+# ``proc.DRAIN_LIMIT_SECONDS`` past its own limit, which the hook's plan counts for each check.
 HOOK_MARGIN_SECONDS = 30
 
-# How much of the hook timeout a gate's worst case (checks x ``timeout_seconds``) may take:
+# How much of the hook timeout a gate's worst case (the sum of its checks' limits) may take:
 # five checks at the default 300 s, what ``convoy gate --init`` scaffolds for a Python
-# project. The rest holds the margin and :data:`JUDGE_MIN_WAIT_SECONDS`, the least a firing
-# that finds another firing's gate running in the same tree waits for it (``convoy hook``
-# runs one gate per tree at a time). One threshold for three places: the scaffold fits its
-# checks inside it, ``convoy validate`` warns past it, and the hook plans its wait from it.
+# project. The rest holds the margin, the time to end the checks that pass their limit, and
+# the two waits of a firing: for a slot of the machine and for another firing's gate in the
+# same tree. One threshold for two places: the scaffold fits its checks inside it and
+# ``convoy validate`` warns past it.
 GATE_BUDGET_SECONDS = 1500
+# What the hook keeps of its spare time for the second wait before it spends any on the first,
+# when there is twice as much (``hook.slot_wait_seconds``).
 JUDGE_MIN_WAIT_SECONDS = HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS - GATE_BUDGET_SECONDS
 
 
@@ -765,6 +772,30 @@ def advisory_only_detail(selected: Sequence[Check]) -> str:
     )
 
 
+def machine_slots(
+    env: Mapping[str, str],
+    *,
+    tell: Callable[[str], None] | None = None,
+    left: threading.Event | None = None,
+) -> GateSlots:
+    """The slots of this machine as *env* and the machine's file set them (``gate_slot``).
+
+    Raises :class:`~convoy.interface.gate_slot.SlotSettingError` for a wrong value in a variable
+    of *env*, and nothing else: a home that cannot be determined costs a gate its slot alone.
+    """
+    try:
+        home = convoy_home(env).absolute()
+    except OSError, RuntimeError:
+        home = None
+    settings = read_settings(home, env)
+    return GateSlots(home, settings, run=env.get(RUN_ENV, ''), tell=tell, left=left)
+
+
+@contextmanager
+def _no_turn(_series_id: str, _workspace: Path) -> Generator[Turn]:
+    yield Turn()
+
+
 @dataclass(frozen=True)
 class GateOutcome:
     verdict: GateVerdict
@@ -782,6 +813,10 @@ class GateOutcome:
     record_advisories: tuple[Advisory, ...] = ()
     # The check names the caller selected by; empty when it did not select by name.
     names: tuple[str, ...] = ()
+    # The seconds the gate waited for a slot of the machine, ``None`` when it ran without
+    # taking one, and what there is to say about that or about the machine's settings.
+    waited_s: float | None = None
+    slot_advisories: tuple[Advisory, ...] = ()
 
     @property
     def partial(self) -> bool:
@@ -837,6 +872,7 @@ def run_gate(
     names: tuple[str, ...] = (),
     runner: GateRunner | None = None,
     recorder: GateRecorder | None = None,
+    turn: Callable[[str, Path], AbstractContextManager[Turn]] | None = None,
 ) -> GateOutcome:
     """Select ``spec``'s checks for ``phases`` or ``names``, run them in ``workspace``, judge once.
 
@@ -871,6 +907,10 @@ def run_gate(
     workspace that is no directory (``NotADirectoryError``) and a named folder that cannot be
     used (:class:`~convoy.core.gate.LogDirError`). It is told of each check by the runner made
     here; a *runner* the caller brings records only what the caller made it record.
+
+    The checks run inside *turn*, entered with the series id and the workspace after every
+    refusal and after the folder is made, and before any time of the gate is taken: a wait in it
+    is no part of the gate. What it raises passes through. Without one the gate runs at once.
     """
     if names and phases:
         raise MixedSelectionError(
@@ -911,14 +951,15 @@ def run_gate(
                 f'check {check.name!r}: {refused.detail} — a gate-spec defect, not a '
                 f"red; fix the check's asset, or drop independent"
             )
-    gate_runner = (
-        runner if runner is not None else SubprocessGateRunner(spec.timeout_seconds, recorder)
-    )
     record_advisories = () if recorder is None else recorder.open(workspace)
-    head = head_commit(workspace)
-    started_at = _utc_now()
-    verdict = decide(gate_runner.run(workspace, selected))
-    finished_at = _utc_now()
+    with (turn or _no_turn)(spec.id, workspace) as granted:
+        gate_runner = runner or SubprocessGateRunner(
+            spec.timeout_seconds, recorder, granted.check_env
+        )
+        head = head_commit(workspace)
+        started_at = _utc_now()
+        verdict = decide(gate_runner.run(workspace, selected))
+        finished_at = _utc_now()
     if recorder is not None:
         record_advisories += recorder.close()
     exit_code = EXIT_BLOCKED if verdict.blocking_red else EXIT_OK
@@ -933,6 +974,8 @@ def run_gate(
         log_dir=None if recorder is None else recorder.log_dir,
         record_advisories=record_advisories,
         names=names,
+        waited_s=granted.waited_s,
+        slot_advisories=granted.advisories,
     )
 
 
@@ -981,17 +1024,18 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     (:attr:`GateOutcome.partial`); ``outcome``, ``ok`` and ``exit_code`` speak for the
     checks that ran. Every selected check appears (capped at ``_CHECK_CAP`` with the run envelope's
     ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
-    verdict, the structured failure facts (``exit_code``, ``timed_out``) and the prose ``detail`` a
-    repair can be briefed with, and a record of what ran: ``command`` (the check's ``run``),
-    ``env_names`` (the sorted names the file set in its environment, never a value),
-    ``duration_s`` (wall time in seconds; ``null`` for a check that never ran), ``output_tail`` (the
-    labelled, bounded tails of its output, kept on a pass as on a red), ``output_truncated``
-    (whether that tail leaves out any of it) and ``output_path`` (the file with all of it, ``null``
-    when there is none). ``log_dir`` is the folder the run left, ``null`` for a run without one. The
-    envelope itself records ``started_at`` and ``finished_at`` (ISO 8601, UTC, around the checks'
-    execution) and ``head``, the workspace's ``HEAD`` commit sha at gate time (``null`` outside a
-    git work tree or when git is absent): the commit the work stands on, not a claim that the
-    working tree was clean, since a gate usually judges uncommitted work. ``workspace`` is resolved
+    verdict, the structured failure facts (``exit_code``, ``timed_out``, and ``timeout_seconds``,
+    the limit it had) and the prose ``detail`` a repair can be briefed with, and a record of what
+    ran: ``command`` (the check's ``run``), ``env_names`` (the sorted names the file set in its
+    environment, never a value), ``duration_s`` (wall time in seconds; ``null`` for a check that
+    never ran), ``output_tail`` (the labelled, bounded tails of its output, kept on a pass as on a
+    red), ``output_truncated`` (whether that tail leaves out any of it) and
+    ``output_path`` (the file with all of it, ``null`` when there is none).
+    ``log_dir`` is the folder the run left, ``null`` for a run without one. The envelope itself
+    records ``started_at`` and ``finished_at`` (ISO 8601, UTC, around the checks' execution) and
+    ``head``, the workspace's ``HEAD`` commit sha at gate time (``null`` outside a git work tree or
+    when git is absent): the commit the work stands on, not a claim that the working tree was
+    clean, since a gate usually judges uncommitted work. ``workspace`` is resolved
     so the envelope means the same thing outside the invoking shell. ``environment`` is
     ``{shell, bash, lang, lc_all, lc_ctype}``, the shell the checks ran under and the ``bash``,
     ``LANG``, ``LC_ALL`` and ``LC_CTYPE`` of the host (:func:`host_facts`), so a red that is a
@@ -1003,7 +1047,10 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     convoy does not read (``GateSpec.advisories``); then
     :func:`~convoy.core.gate.shell_advisories` over the selected checks, of kind ``shell``;
     then those of kind ``record``: why a run has no folder, or which of its files are missing
-    or incomplete.
+    or incomplete; and last those about the machine's slots: of kind ``slot``, a wrong value in
+    ``machine.toml`` or why the gate ran without a slot, and of kind ``spec``, a key of that file
+    convoy does not read. ``waited_s`` is the seconds the gate waited for its slot, before
+    ``started_at``: 0 when one was free, ``null`` when it ran without taking one.
 
     Two fields serve a caller that orchestrates its own repairs. ``repair_brief`` is the
     ready-to-append failing-checks section — :func:`convoy.core.gate.repair_brief`, the
@@ -1053,10 +1100,12 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
                 *spec.advisories,
                 *shell_advisories(outcome.selected, windows=host.windows, bash=host.bash),
                 *outcome.record_advisories,
+                *outcome.slot_advisories,
             )
         ],
         'started_at': outcome.started_at,
         'finished_at': outcome.finished_at,
+        'waited_s': outcome.waited_s,
         'head': outcome.head,
         'log_dir': outcome.log_dir,
         'truncated': {

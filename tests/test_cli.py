@@ -316,6 +316,22 @@ def test_the_budget_warning_adds_up_the_limits_of_the_checks() -> None:
     assert cli._gate_budget_warning(load_gate_spec(shorter)) == ''
 
 
+@pytest.mark.parametrize(
+    ('checks', 'timeout', 'says'),
+    [
+        (1, 1600, ['15 s to end', '155 s in all', '77.5 s for a slot', 'at least 77.5 s']),
+        (5, 330, ['75 s to end', '45 s in all', '22.5 s for a slot', 'at least 22.5 s']),
+        (100, 16, ['1500 s to end', 'does not wait']),
+        (6, 300, ['90 s to end', 'does not wait']),
+    ],
+)
+def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_the_file(
+    checks: int, timeout: int, says: list[str]
+) -> None:
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert [text for text in says if text not in warning] == [], warning
+
+
 def test_validate_stays_quiet_when_a_gate_fits_the_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

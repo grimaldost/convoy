@@ -20,9 +20,9 @@ class Advisory:
     (:mod:`convoy.core.external_writes`) and the gate envelope's shell advisories
     (:func:`convoy.core.gate.shell_advisories`). ``kind`` is a coarse category: ``gate``
     and ``lineup`` from pre-flight, ``external_write`` after a spawn, ``spec`` from reading a
-    series file (a key or table convoy does not read), ``shell`` and ``record`` from the
-    gate envelope; ``where`` names the section it concerns (for an external write, the PR
-    and the spawn role); ``message`` explains it.
+    series file or the machine's settings (a key or table convoy does not read), ``shell``,
+    ``record`` and ``slot`` from the gate envelope; ``where`` names the section it concerns (for
+    an external write, the PR and the spawn role); ``message`` explains it.
     """
 
     kind: str

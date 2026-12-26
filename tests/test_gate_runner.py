@@ -222,6 +222,16 @@ def test_gate_env_strips_the_mismatch_variables() -> None:
     assert 'UV_PROJECT' not in env
 
 
+@pytest.mark.parametrize('windows', [True, False])
+def test_what_convoy_tells_a_check_stands_over_the_file(windows: bool) -> None:
+    host = {'TOLD': 'host', 'GONE': 'host', 'KEPT': 'host'}
+    by_file = {'told': 'file', 'gone': 'file'}
+    env = gate_env(host, by_file, windows=windows, last={'TOLD': 'convoy', 'GONE': None})
+    # Where names differ in case alone, Windows has one variable and POSIX two.
+    beside = {} if windows else by_file
+    assert env == {'KEPT': 'host', 'TOLD': 'convoy', **beside}
+
+
 def test_gate_env_inherits_everything_else_unchanged() -> None:
     """A check legitimately needs PATH and the repo's own tooling variables."""
     source = {'PATH': '/usr/bin', 'HOME': '/home/x', 'MY_REPO_FLAG': '1', 'VIRTUAL_ENV': '/v'}

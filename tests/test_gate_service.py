@@ -283,6 +283,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         },
         'advisories': [],
         'truncated': {'any': False, 'checks': 0},
+        'waited_s': None,
         'head': 'f' * 40,
         'log_dir': None,
         'exit_code': EXIT_BLOCKED,

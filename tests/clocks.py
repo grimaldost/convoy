@@ -16,7 +16,7 @@ HANG_GUARD_SECONDS = 120.0
 
 @dataclass
 class LockClock:
-    """Stands in for the ``time`` module inside ``workspace_lock``, and nowhere else.
+    """Stands in for the ``time`` module inside one module that waits, and nowhere else.
 
     It moves only when the lock code sleeps. ``on_first_sleep`` is what happens in the world
     while the first waiter waits. ``wall`` is compared with file modification times: real
@@ -34,10 +34,13 @@ class LockClock:
     def time(self) -> float:
         return self.wall()
 
+    def time_ns(self) -> int:
+        return int(self.wall() * 1e9)
+
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
-        assert self.now < 86_400, 'the wait never ended'
+        assert self.now < 86_400 and len(self.sleeps) < 5_000, 'the wait never ended'
         event, self.on_first_sleep = self.on_first_sleep, None
         if event is not None:
             event()

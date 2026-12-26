@@ -15,6 +15,29 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) A check can have a limit of its own, and gates of one machine take turns
+  (CONV-B91).** One `[governance] timeout_seconds` bounded every check, so a slow suite raised the
+  limit of the quick checks beside it; and gates that ran side by side slowed each other until a
+  limit decided a verdict. `timeout_seconds` on a `[[checks]]` table, a whole number above 0, now
+  replaces the file's for that check, in `run` and `gate` alike; each check entry of the envelope
+  gains `timeout_seconds`, the limit that applied, and the hook's plan and the budget warning of
+  `convoy validate` add up the limits of the checks. A file that already carried the key, ignored
+  until now, has it applied, or refused when it is no such number. An earlier convoy ignores it.
+  `convoy gate`, `convoy_gate` and `convoy hook` now run their checks inside a slot of the machine,
+  one gate at a time for each user, in the order they came, and wait for it without a limit. **A
+  gate that starts while another runs now waits**, which counts towards what an MCP client allows a
+  call. `[gate] slots` and `[gate] wait_seconds` in `machine.toml`, in convoy's per-user directory,
+  or `CONVOY_GATE_SLOTS` and `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` gives back
+  the old behaviour. A wrong value in a variable is a usage refusal, and one in the file an
+  advisory. The envelope gains `waited_s`, the seconds before `started_at`, 0 when a slot was free
+  and `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate`
+  says on stderr when a wait begins and ends. The system frees a slot when its gate ends, however it
+  ends; a gate that a check starts does not wait, by a variable every gate sets for its checks,
+  `CONVOY_GATE_RUN`; and when no slot can be managed the gate runs without one. No verdict and no
+  exit code changes. The hook waits for as long as its own timeout leaves, takes the judge lock of
+  the tree after the slot, and writes `waited_s` and `advisories` to its log line; its plan now
+  counts the time to end each check that passes its limit, so it leaves less time to wait than
+  before ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
 - **(consumer-affecting) A series can set the environment of its checks, and the envelope shows
   the locale (CONV-B86).** A check inherited whatever shell started the gate, so a locale or a
   cache variable could change a verdict with no place in the series to fix it, and the envelope
@@ -42,11 +65,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   plain text the CLI says so on stderr. `convoy validate` also advises, with kind `gate`, a PR
   whose phase no check lists in a series that scopes a check; a run and its dry run do not.
 - **(consumer-affecting) The gate says what it does not read (CONV-B84).** A key convoy does not
-  know was dropped without a word, so `timeout_seconds` written on a check did nothing and nothing
+  know was dropped without a word, so a misspelt key did nothing and nothing
   said so. A top-level key or table, or a key of a `[[checks]]` table, that convoy does not read now
-  gets an advisory of kind `spec`, with the nearest known name when one is close; for
-  `timeout_seconds` on a check it says that `[governance] timeout_seconds` sets the limit for all.
-  The gate envelope lists them in `advisories`, before the `shell` ones, `convoy gate` prints them
+  gets an advisory of kind `spec`, with the nearest known name when one is close. The gate envelope
+  lists them in `advisories`, before the `shell` ones, `convoy gate` prints them
   on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a
   series. The file loads and runs as before: no verdict or exit code changes, and what `validate`
   accepted it still accepts. The brief envelope, the hook and a run's report do not carry them.

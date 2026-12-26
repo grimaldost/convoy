@@ -25,3 +25,4 @@ were written retroactively (2026-07-09) for founding decisions already shipped;
 | [0011](0011-the-runner-is-frozen-the-gate-is-the-product.md) | The runner is frozen; the gate is the product | Accepted |
 | [0012](0012-the-session-project-is-a-host-neutral-input.md) | The session project is a host-neutral input | Accepted |
 | [0013](0013-a-gate-run-leaves-a-folder.md) | A gate run leaves a folder | Accepted |
+| [0016](0016-one-gate-at-a-time-on-a-machine.md) | One gate at a time on a machine | Accepted |

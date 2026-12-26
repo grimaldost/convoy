@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 import convoy.interface.cli as cli
+from convoy.interface.gate_slot import MACHINE_FILE, RUN_ENV, SLOTS_ENV, WAIT_ENV
 from convoy.interface.mcp.server import build_server
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -611,6 +612,53 @@ def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
     assert '30 minutes' in flat
     assert 'convoy gate --log-dir <dir>' in flat
     assert 'results.jsonl' in flat
+
+
+def _gate_descriptions() -> dict[str, str]:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    pages = {
+        'skill': _text('skills', 'convoy', 'SKILL.md'),
+        'serving design': _text('docs', 'design', '03-serving.md'),
+        'formats': _text('docs', 'design', '02-formats.md'),
+        'tool description': tools['convoy_gate'].description or '',
+    }
+    return {name: ' '.join(text.split()) for name, text in pages.items()}
+
+
+def test_every_description_of_the_gate_says_that_it_may_wait() -> None:
+    for name, text in _gate_descriptions().items():
+        for word in ('waited_s', 'timeout_seconds', 'another gate'):
+            assert word in text, f'{name}: {word}'
+
+
+def test_the_formats_document_has_the_settings_of_the_machine() -> None:
+    text = _gate_descriptions()['formats']
+    names = (SLOTS_ENV, WAIT_ENV, RUN_ENV, MACHINE_FILE, '[gate] slots', '[gate] wait_seconds')
+    assert [name for name in names if name not in text] == []
+
+
+def test_no_page_says_that_a_gate_takes_no_lock_or_that_a_check_has_no_limit_of_its_own() -> None:
+    pages = [_ROOT / 'README.md', _ROOT / 'skills' / 'convoy' / 'SKILL.md']
+    pages += [*(_ROOT / 'docs' / 'design').glob('*.md'), *(_ROOT / 'docs' / 'recipes').glob('*.md')]
+    unreleased = _text('CHANGELOG.md').split('## [Unreleased]', 1)[1].split('\n## [', 1)[0]
+    texts = {page.name: page.read_text(encoding='utf-8') for page in pages}
+    texts['CHANGELOG.md, unreleased'] = unreleased
+    false_now = (
+        'no branch and takes no lock',
+        'no git mutation, no lock',
+        'no branch, no lock',
+        'has no limit of its own',
+        'sets the limit for all',
+        'sets it for all',
+        'checks x `timeout_seconds`',
+    )
+    offenders = [
+        f'{name}: {claim}'
+        for name, text in texts.items()
+        for claim in false_now
+        if claim in ' '.join(text.split())
+    ]
+    assert offenders == []
 
 
 def test_no_skill_text_puts_a_dollar_sign_before_a_digit() -> None:

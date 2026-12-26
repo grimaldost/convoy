@@ -1126,8 +1126,9 @@ checks stays under the shipped hook timeout, and `convoy validate` warns when a 
 spec's sum exceeds it; the hook's own record could carry the budget it ran under so a killed
 firing is at least reconstructible from the previous one.
 
-**Status.** Shipped in 0.16.0. A gate spec carries one `timeout_seconds` applied to each
-check, so the sum is the check count times that value. `HOOK_TIMEOUT_SECONDS` (1800) is a
+**Status.** Shipped in 0.16.0. A gate spec carried one `timeout_seconds` applied to each
+check, so the sum was the check count times that value; since CONV-B91 a check can carry its own and
+the limits are added up. `HOOK_TIMEOUT_SECONDS` (1800) is a
 package constant, pinned to `hooks/hooks.json` by CONV-B64's test. A gate's worst case may
 use `GATE_BUDGET_SECONDS` (1500) of it, which keeps 30 s for the hook itself and at least
 270 s for a firing waiting on CONV-B62's judge lock; the bare timeout was the first
@@ -1356,7 +1357,8 @@ folder inside the workspace or in use is refused with exit 3 before any check ru
 ### CONV-B84 — The gate drops what it does not know in silence, tells a model how to skip a trust refusal, and the skill's costs can be read as argument placeholders. (T126a, T126b, T126c; consumer-affecting)
 
 **Cause / evidence.** An unknown key is ignored without a word: `timeout_seconds` written on a
-check does nothing. The `convoy_gate` refusal of an untrusted discovered spec ends by telling
+check did nothing until CONV-B91 made it a key. The `convoy_gate` refusal of an untrusted discovered
+spec ends by telling
 the caller to pass `series_file` explicitly, which skips the question just asked. A host may
 read `$` before a digit in skill text as an argument placeholder, and
 `skills/convoy/SKILL.md` writes costs that way. [triage: 2026-12-25 gate under load]
@@ -1365,9 +1367,8 @@ read `$` before a digit in skill text as an argument placeholder, and
 
 - `load_gate_spec` collects a `spec` advisory for each unknown key of a `[[checks]]` table and
   each unknown top-level key or table (known: `series`, `branches`, `paths`, `governance`,
-  `review`, `checks`, `prs`), with the nearest known name when one is close. For
-  `timeout_seconds` on a check it says that a check has no limit of its own and that
-  `[governance] timeout_seconds` sets it for all. Keys inside `[governance]`, `[series]` and
+  `review`, `checks`, `prs`), with the nearest known name when one is close. Keys inside
+  `[governance]`, `[series]` and
   `[[prs]]` are out of scope. The advisories reach the envelope (before the shell ones), the
   stderr of `convoy gate` and `convoy validate`, not the brief envelope, the hook or a run's
   report; the file still loads and the verdict and exit code do not change. `validate` does not
@@ -1378,7 +1379,7 @@ read `$` before a digit in skill text as an argument placeholder, and
 - Write the skill's amounts as `0.04 USD`, with a test refusing `$` before a digit in every
   Markdown file under `skills/`.
 
-**Done when.** A check carrying `timeout_seconds` and a file with an unknown table each get a
+**Done when.** A check with an unknown key and a file with an unknown table each get a
 named advisory in the envelope, on stderr and from `convoy validate`; the refusal no longer
 contains `series_file`; the dollar test passes.
 
@@ -1516,6 +1517,35 @@ at most 1,200, and a test holds that budget.
 **Status.** Proposed.
 
 **Effort** S · **Source** [triage] · **Row** T73a, T104a
+
+### CONV-B91 — Gates that run side by side slow each other until a limit decides the verdict. (T92a; consumer-affecting)
+
+**Cause / evidence.** Nothing orders the gates of one machine, so several suites at once each took
+several times their usual time and checks timed out that passed alone. The one limit of the file
+made it worse: raised for the slowest check, it let a hung quick one run as long. [triage:
+2026-12-25 gate under load]
+
+**Change.** `timeout_seconds` on a check, under the rule `[governance] timeout_seconds` has,
+replaces it for that check in both loaders; each check entry carries the limit that applied, and the
+hook's plan and the budget warning add up the limits. The gate surfaces and the hook run their
+checks inside a slot of the machine (`interface/gate_slot.py`), one at a time by default and in the
+order they came, held with a lock of the operating system (`interface/file_lock.py`) that ends with
+its process. `machine.toml` in the per-user directory, or `CONVOY_GATE_SLOTS` and
+`CONVOY_GATE_WAIT_SECONDS`, set how many may run and how long one waits; no key of a series file
+does. A gate that a check starts does not wait, and a queue that cannot be used costs a gate its
+turn and never its verdict. The hook takes its slot before the judge lock, both inside one plan that
+also counts the time to end each check that passes its limit. The settings are in
+`docs/design/02-formats.md`, and [ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md) records the
+default, the lock and why the queue fails open.
+
+**Done when.** Of three gates started one after the other, each runs its checks only after the one
+before it ended; killing one frees its slot; a gate inside a gate, and two firings in one tree while
+another program holds the slot, all end; a check with a limit of 2 s times out after 2 s in a file
+whose own is 60 s; and each of these runs on Windows and on Linux.
+
+**Status.** Built; unreleased.
+
+**Effort** L · **Source** [triage] · **Row** T92a
 
 ## Later
 
@@ -2123,7 +2153,8 @@ Built from the rows the 2026-12-25 triage delta marked certain, one branch per r
 | CONV-B83 (T102c, T121a, T93a) | Each gate leaves a folder. Cause: the envelope was the only record, so a red's early output was lost, and so were the finished checks of a gate that was stopped or whose MCP call was dropped. Change: `convoy gate` and `convoy_gate` write a folder outside the workspace (`interface/gate_record.py`): each check's whole output, `results.jsonl` with a line per finished check that is written before the next one starts, and `envelope.json`. Each line begins with `schema_version` 1. `--log-dir` / `log_dir` names the folder, else it is a new one in the system's temporary folder, or in the one `CONVOY_GATE_LOG_ROOT` names for every gate of an environment; a named folder that is in use, inside the workspace or cannot be made is a usage refusal, while the default one never refuses a gate. The envelope gains `log_dir`, a check entry `output_path` and `output_truncated`, and a `record` advisory says what is missing; no failed write changes a verdict. The hook and the run driver leave no folder, and nothing is cleaned up ([ADR-0013](adr/0013-a-gate-run-leaves-a-folder.md)). The declined item on MCP progress notifications now says that its reason covers `convoy_run` only. **(consumer-affecting: envelope fields, an advisory kind, an option, an environment variable)** | unreleased |
 | CONV-B86 (T125a) | A series sets the environment of its checks, and the envelope shows the locale. Cause: a check inherited the shell that started the gate, so a locale or cache variable changed a verdict with no place to fix it, and the envelope reported `LANG` alone. Change: `[env]` and `env` on a check, string values, are merged into each check by both loaders and set by the runner over the host's environment, after the launcher variables are removed; on Windows a file's name replaces the host's in any case. A refused table is a `SpecError` that quotes no value, and `Check.env` shows its names alone. Each check entry gains `env_names` and `environment` gains `lc_all` and `lc_ctype`; no value reaches an envelope, a record file, a message or the telemetry, unless a command prints it. **(consumer-affecting: two series keys, envelope fields)** | unreleased |
 | CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose phase no check lists (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
-| CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so `timeout_seconds` on a check did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name, and for `timeout_seconds` on a check with the key that does set the limit; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`, so a new key is added in one place. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
+| CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so a misspelt one did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`, so a new key is added in one place. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
+| CONV-B91 (T92a) | Gates of one machine take turns, and a check can have its own limit. Cause: gates that ran side by side slowed each other until a limit ended checks that pass alone, and the one limit of the file had to fit its slowest check. Change: `timeout_seconds` on a check replaces `[governance] timeout_seconds` for it, in both loaders; each check entry carries the limit that applied; the hook's plan and the budget warning of `convoy validate` add up the limits. `convoy gate`, `convoy_gate` and `convoy hook` run their checks inside a slot (`interface/gate_slot.py`), one gate at a time by default and first come first served, held with a lock of the operating system on an open file (`interface/file_lock.py`: `flock` on POSIX, `msvcrt.locking` on Windows), which the system frees when the process ends. `machine.toml` and two variables set the number of slots and the longest wait. The envelope gains `waited_s` and advisories of kind `slot`; the CLI says a wait on stderr, and MCP and the hook do not. A gate inside a gate knows by `CONVOY_GATE_RUN` and does not wait; a cancelled MCP call leaves the queue; when no slot can be managed the gate runs without one. The hook takes the slot before the judge lock, inside one plan that also counts the time to end each check. The run driver takes no slot ([ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md)). **(consumer-affecting: a series key, envelope fields, an advisory kind, a settings file, environment variables)** | unreleased |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
 
@@ -2526,6 +2557,7 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T74b | CONV-B87 (open) |
 | T73a | CONV-B88 (open) |
 | T104a | CONV-B88 (open) |
+| T92a | CONV-B91 (built; unreleased) |
 | T58c, T59c, T60b, T61b, T62b, T64a, T64b, T65a, T66b, T68a | watch table |
 
 Rows received from the 2026-08-11 cross-project pass resolve as **KEEL-B16 → CONV-B36**

@@ -10,13 +10,13 @@ stderr, or both) — so a fix loop has something to re-brief with.
 
 Checks run under a sanitized environment (:func:`gate_env`): the host env minus the
 variables that make a Python launcher print an environment-mismatch warning, which would
-otherwise add a launcher warning to the stderr tail in ``detail``, and then the variables the
-series file sets for the check (``Check.env``).
+otherwise add a launcher warning to the stderr tail in ``detail``, then the variables the
+series file sets for the check (``Check.env``), and last what a gate tells its checks itself.
 """
 
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -53,6 +53,7 @@ def gate_env(
     environ: Mapping[str, str] | None = None,
     set_by_file: Mapping[str, str] = MappingProxyType({}),
     *,
+    last: Mapping[str, str | None] = MappingProxyType({}),
     windows: bool = os.name == 'nt',
 ) -> dict[str, str]:
     """The host environment minus the launcher variables, then what the file sets for a check.
@@ -61,17 +62,24 @@ def gate_env(
     sets stands. Everything else is inherited unchanged: a check legitimately needs ``PATH``,
     the platform variables, and whatever the repo's own tooling reads. Windows reads names
     without case, so there a file's name replaces the host's in any case instead of standing
-    beside it; on POSIX the two are two variables. Defaults to ``os.environ`` and this
-    platform, and takes both so the behaviour is testable without changing either.
+    beside it; on POSIX the two are two variables. Then *last*, what convoy itself tells the
+    check, which the file cannot replace; ``None`` takes a variable away. Defaults to
+    ``os.environ`` and this platform, and takes both so the behaviour is testable without
+    changing either.
     """
     source = os.environ if environ is None else environ
-    taken = {name.upper() for name in set_by_file} if windows else frozenset()
-    kept = {
-        key: value
-        for key, value in source.items()
-        if key not in _ENV_STRIP and key.upper() not in taken
+    stripped = {key: value for key, value in source.items() if key not in _ENV_STRIP}
+    env = {**_without(stripped, set_by_file, windows=windows), **set_by_file}
+    told = {name: value for name, value in last.items() if value is not None}
+    return {**_without(env, last, windows=windows), **told}
+
+
+def _without(env: Mapping[str, str], names: Iterable[str], *, windows: bool) -> dict[str, str]:
+    """*env* less *names*, compared as this platform compares the names of variables."""
+    taken = {name.upper() for name in names} if windows else frozenset(names)
+    return {
+        key: value for key, value in env.items() if (key.upper() if windows else key) not in taken
     }
-    return {**kept, **set_by_file}
 
 
 def _require_encodable(set_by_file: Mapping[str, str]) -> None:
@@ -110,10 +118,14 @@ class CheckRecorder(Protocol):
 
 class SubprocessGateRunner:
     def __init__(
-        self, timeout_seconds: float = 300.0, recorder: CheckRecorder | None = None
+        self,
+        timeout_seconds: float = 300.0,
+        recorder: CheckRecorder | None = None,
+        last_env: Mapping[str, str | None] = MappingProxyType({}),
     ) -> None:
         self._timeout_seconds = timeout_seconds
         self._recorder = recorder
+        self._last_env = last_env
 
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]:
         """Run each check's ``run`` command in ``workspace``, in order.
@@ -151,7 +163,7 @@ class SubprocessGateRunner:
     def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
         set_by_file = dict(check.env)
         _require_encodable(set_by_file)
-        env = gate_env(set_by_file=set_by_file)
+        env = gate_env(set_by_file=set_by_file, last=self._last_env)
         limit = self._limit_of(check)
         started = time.monotonic()
         result = run_with_timeout(check.run, workspace, limit, env=env)
