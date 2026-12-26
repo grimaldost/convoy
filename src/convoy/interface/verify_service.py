@@ -252,7 +252,7 @@ class _Reader:
         try:
             gate = read_envelope(data, source, self.question)
         except NotCountedError as exc:
-            self._leave(source, str(exc))
+            self.aside.append(LeftAside(source, str(exc), exc.gate))
             return
         if gate.cut and beside:
             gate = self._with_lines(gate, _join(folder, _RESULTS))

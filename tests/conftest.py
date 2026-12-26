@@ -37,6 +37,7 @@ import shutil
 from pathlib import Path
 
 import pytest
+from hypothesis import settings
 
 from convoy.interface.headless_spawn import HeadlessSpawn
 from convoy.interface.spawn import SpawnRequest, SpawnResult
@@ -50,6 +51,13 @@ _DEFAULT_BINARY = HeadlessSpawn()._claude_bin
 # so that arm of the guard exists exactly on the machines where the real binary does.
 _real = shutil.which(_DEFAULT_BINARY)
 _REAL_BINARY = Path(_real).resolve() if _real else None
+
+# No property test is red for the time of one example, as on a CI machine. Without a deadline the
+# health check of slow draws allows ten of them 30 seconds in all, and not one: in a fresh
+# worktree the first draws take three on a quiet machine, since hypothesis then builds its tables
+# of characters, which it keeps under ``.hypothesis``, and reads the constants in the code.
+settings.register_profile('suite', deadline=None)
+settings.load_profile('suite')
 
 
 @pytest.fixture(autouse=True)

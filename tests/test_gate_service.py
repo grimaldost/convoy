@@ -664,6 +664,18 @@ def test_convoy_home_defaults_to_the_dot_convoy_dir_under_home() -> None:
     assert convoy_home({'CONVOY_HOME': '/elsewhere'}) == Path('/elsewhere')
 
 
+def test_convoy_home_says_what_to_set_when_the_home_folder_is_not_known(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unknown() -> Path:
+        raise RuntimeError('Could not determine home directory.')
+
+    monkeypatch.setattr(Path, 'home', unknown)
+    with pytest.raises(SpecError, match='home folder is not known.*set CONVOY_HOME'):
+        convoy_home({})
+    assert convoy_home({'CONVOY_HOME': '/elsewhere'}) == Path('/elsewhere')
+
+
 def test_trust_list_is_empty_until_written(tmp_path: Path) -> None:
     env = {'CONVOY_HOME': str(tmp_path / 'home')}
     assert trusted_projects(env) == ()
@@ -1521,6 +1533,36 @@ def test_the_declared_phases_of_a_refusal_are_quoted(tmp_path: Path) -> None:
 
     with pytest.raises(UnknownPhaseError, match=r"\(declared: 'api '\)"):
         run_gate(spec, tmp_path, phases=('api',))
+
+
+def test_the_phases_of_a_refusal_are_told_apart_and_stay_readable(tmp_path: Path) -> None:
+    """U+0430, a Cyrillic letter, prints as the Latin ``a`` does; an accent is there to be read."""
+    prs = ('m\u0430x', 'produ\u00e7\u00e3o')
+    spec = _phased_file(_table('later', f'phases_from = "{prs[0]}"\n'), prs=prs)
+
+    with pytest.raises(UnknownPhaseError) as refused:
+        run_gate(spec, tmp_path, phases=('max',))
+    message = str(refused.value)
+    assert "phase tag(s) 'max' appear on no check" in message
+    assert "'m\u0430x' ('m\\u0430x')" in message
+    assert "'produ\u00e7\u00e3o' ('produ\\xe7\\xe3o')" in message
+
+    with pytest.raises(UnknownPhaseError) as refused:
+        run_gate(spec, tmp_path, phases=('m\u0430x ',))
+    assert "phase tag(s) 'm\u0430x ' ('m\\u0430x ') appear" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    'extra',
+    ['phases_from = "max"\n', 'phases_from = "m\u0430x"\nphases = ["max"]\n'],
+    ids=['phases_from', 'phases'],
+)
+def test_the_loader_tells_look_alike_phases_apart(extra: str) -> None:
+    with pytest.raises(SpecError) as refused:
+        _phased_file(_table('later', extra), prs=('m\u0430x',))
+    message = str(refused.value)
+    assert "'max'" in message
+    assert "declared phases: 'm\u0430x' ('m\\u0430x')" in message
 
 
 def test_without_phases_from_look_alike_phases_of_the_prs_are_not_told() -> None:

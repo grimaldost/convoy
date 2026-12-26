@@ -65,8 +65,9 @@ worse source of wrong answers than the load it is there to prevent.
   advisory of kind `slot`. The gate it ran beside is not told, so `waited_s` 0 does not prove that a
   gate ran alone, and a timeout in either is worth a second look.
 - The limit is per user, and per machine on a home that several machines mount. Two users of one
-  machine do not wait for each other. The machine is known by its network name, so a change of that
-  name while gates run splits the queue.
+  machine do not wait for each other. The machine is known by its network name, which a server keeps
+  from its first gate on. So a change of that name splits the queue until the servers that had run a
+  gate are restarted.
 - The number of slots holds for the gate that reads it. One set to fewer does not see a gate that
   holds a higher slot, as after the number was lowered.
 - Only gates take turns. A suite started by hand, a build or a `convoy run` still slows them.

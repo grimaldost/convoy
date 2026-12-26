@@ -1,6 +1,8 @@
 """What the tests use instead of trusting the machine to be fast."""
 
+import os
 import subprocess
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -86,3 +88,21 @@ def let_the_kill_finish(monkeypatch: pytest.MonkeyPatch, *, drain_seconds: float
     """
     monkeypatch.setattr(proc_module, 'KILL_LIMIT_SECONDS', HANG_GUARD_SECONDS)
     monkeypatch.setattr(proc_module, 'DRAIN_LIMIT_SECONDS', drain_seconds)
+
+
+def refuse_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse every kill of a process tree, as a system short of memory may refuse the command."""
+    real_popen = subprocess.Popen
+
+    def popen(argv: str | list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        if argv[0] == 'taskkill':
+            raise OSError('no process can be started')
+        return real_popen(argv, **kwargs)
+
+    def killpg(group: int, signal: int) -> None:
+        raise OSError('no signal can be sent')
+
+    if sys.platform == 'win32':
+        monkeypatch.setattr(subprocess, 'Popen', popen)
+    else:
+        monkeypatch.setattr(os, 'killpg', killpg)

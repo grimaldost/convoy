@@ -271,8 +271,9 @@ class GateSpec:
     id: str
     checks: tuple[Check, ...]
     timeout_seconds: int
-    # Top-level names and check keys convoy does not read (``unread_key_advisories``). A remark
-    # about the text, not part of the gate, so two specs that gate alike are equal.
+    # Top-level names and check keys convoy does not read, and ``env`` under ``[series]``
+    # (``unread_key_advisories``); with ``phases_from``, look-alike phases too. Remarks about the
+    # text, not part of the gate, so two specs that gate alike are equal.
     advisories: tuple[Advisory, ...] = field(default=(), compare=False)
     # The ``[[prs]].phase`` tags, when a check carries ``phases_from``; empty otherwise. The gate
     # knows them beside the tags its checks list (``core.gate.known_phases``). Outside equality
@@ -371,16 +372,27 @@ def _require_int(data: Mapping[str, Any], key: str, where: str) -> int:
     return value
 
 
-def _require_positive_int(data: Mapping[str, Any], key: str, where: str) -> int:
-    """Like :func:`_require_int` but zero and negatives are rejected.
+# The longest limit a file may set: 30 days. Windows counts the wait for a process in 32 bits of
+# milliseconds, so one above 4294967 s ends early, and above 9223372036 s the wait for a thread
+# raises on every system, when the command has started already.
+MAX_TIMEOUT_SECONDS = 30 * 24 * 60 * 60
+
+
+def _require_timeout_seconds(data: Mapping[str, Any], where: str) -> int:
+    """The ``timeout_seconds`` of a table, above 0 and at most ``MAX_TIMEOUT_SECONDS``.
 
     ``timeout_seconds = 0`` loads as "every check times out instantly", which reads as
     a full red gate — a one-character typo masquerading as a code failure. The same
     posture ``_require_positive_float`` already takes for budgets.
     """
-    value = _require_int(data, key, where)
+    value = _require_int(data, 'timeout_seconds', where)
     if value <= 0:
-        raise SpecError(f'{where}: {key!r} must be positive, got {value}')
+        raise SpecError(f"{where}: 'timeout_seconds' must be positive, got {value}")
+    if value > MAX_TIMEOUT_SECONDS:
+        # The value stays out of the message: it may have hundreds of digits.
+        raise SpecError(
+            f"{where}: 'timeout_seconds' must be at most {MAX_TIMEOUT_SECONDS} (30 days)"
+        )
     return value
 
 
@@ -585,7 +597,7 @@ def _parse_governance(data: Mapping[str, Any]) -> Governance:
         tier_models=_parse_tier_models(data, where),
         effort=_require_choice(data, 'effort', where, EFFORT_LEVELS),
         permission_mode=_require_choice(data, 'permission_mode', where, PERMISSION_MODES),
-        timeout_seconds=_require_positive_int(data, 'timeout_seconds', where),
+        timeout_seconds=_require_timeout_seconds(data, where),
         budgets=_parse_budgets(_require_table(data, 'budgets', where)),
         tools=_parse_tools(_require_table(data, 'tools', where)),
         model=_optional_nonempty_str(data, 'model', where),
@@ -859,9 +871,7 @@ def _parse_check(
         phases=phases,
         env=CheckEnv(_merged_env(shared, own)),
         timeout_seconds=(
-            _require_positive_int(data, 'timeout_seconds', where)
-            if 'timeout_seconds' in data
-            else None
+            _require_timeout_seconds(data, where) if 'timeout_seconds' in data else None
         ),
         pins=tuple(_parse_pins(data, env, where).items()),
     )
@@ -927,6 +937,16 @@ def _dependency_ordered(prs: Sequence[_PRRow]) -> list[_PRRow]:
     return [prs[position] for position in positions]
 
 
+def spelled(name: str) -> str:
+    """*name* in quotes, followed by its ``ascii`` form when it is not plain ASCII.
+
+    Two alphabets share letters that look alike, and a refusal that shows one word twice says
+    nothing. The first form is for reading, with its accents; the second tells the two apart.
+    """
+    shown, exact = repr(name), ascii(name)
+    return shown if shown == exact else f'{shown} ({exact})'
+
+
 def unmatched_phases(listed: Sequence[str], declared: Set[str]) -> str:
     """What is wrong with a check's *listed* tags when some are in no ``[[prs]]``; else ``''``.
 
@@ -937,11 +957,11 @@ def unmatched_phases(listed: Sequence[str], declared: Set[str]) -> str:
     unknown = [phase for phase in listed if phase not in declared]
     if not unknown:
         return ''
-    known = ', '.join(map(repr, sorted(declared))) or '(none)'
+    told, known = (', '.join(map(spelled, each)) for each in (unknown, sorted(declared)))
     nothing = ', so this check would gate nothing' if len(unknown) == len(listed) else ''
     return (
-        f'phases {unknown} match no [[prs]].phase of this file{nothing}; correct the spelling, '
-        f'or declare a [[prs]] with that phase (declared phases: {known})'
+        f'phases [{told}] match no [[prs]].phase of this file{nothing}; correct the spelling, '
+        f'or declare a [[prs]] with that phase (declared phases: {known or "(none)"})'
     )
 
 
@@ -990,14 +1010,14 @@ def _phases_from(
         raise SpecError(f'{where}: {"phases_from"!r} must be non-empty')
     phases = [phase for _, phase, _ in prs]
     if start not in phases:
-        declared = ', '.join(repr(phase) for phase in dict.fromkeys(phases)) or 'none'
+        declared = ', '.join(map(spelled, dict.fromkeys(phases))) or 'none'
         why = ''
         if not prs:
             why = ', and the file has no [[prs]]'
         elif (own := next((phase for pr_id, phase, _ in prs if pr_id == start), None)) is not None:
             why = f' ({start!r} is a PR id, whose phase is {own!r})'
         raise SpecError(
-            f'{where}: phases_from {start!r} names no [[prs]].phase{why}; '
+            f'{where}: phases_from {spelled(start)} names no [[prs]].phase{why}; '
             f'declared phases: {declared}'
         )
     first = phases.index(start)
@@ -1106,15 +1126,22 @@ def _parse_spec_pin(data: Mapping[str, Any]) -> tuple[str, str]:
 # --- public API --------------------------------------------------------------
 
 
+def _read_toml(text: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise SpecError(f'invalid TOML: {exc}') from exc
+    except ValueError as exc:
+        # From ``int``, whose own words are advice on a setting of Python.
+        raise SpecError('invalid TOML: a number has more digits than Python reads') from exc
+
+
 def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
     """Parse and validate TOML *text* into a ``Series``.
 
     Raises ``SpecError`` on any invalid input, including malformed TOML.
     """
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        raise SpecError(f'invalid TOML: {exc}') from exc
+    data = _read_toml(text)
 
     series_table = _require_table(data, 'series', 'series.toml')
     branches = _parse_branches(_require_table(data, 'branches', 'series.toml'))
@@ -1268,13 +1295,10 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     gate envelope keys per-check results by name and a hand-authored gate-only file
     meets no pre-flight that would catch the collision.
 
-    A top-level name or a check key that no loader reads is not refused: it is told on the
-    result's ``advisories`` (:func:`unread_key_advisories`).
+    A top-level name or a check key that no loader reads, or ``env`` under ``[series]``, is not
+    refused: it is told on the result's ``advisories`` (:func:`unread_key_advisories`).
     """
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        raise SpecError(f'invalid TOML: {exc}') from exc
+    data = _read_toml(text)
 
     series_table = _require_table(data, 'series', 'series.toml')
     check_tables = _require_table_array(data, 'checks', 'series.toml')
@@ -1307,7 +1331,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     if 'governance' in data:
         governance = _require_table(data, 'governance', 'series.toml')
         if 'timeout_seconds' in governance:
-            timeout = _require_positive_int(governance, 'timeout_seconds', '[governance]')
+            timeout = _require_timeout_seconds(governance, '[governance]')
 
     return GateSpec(
         id=_require_str(series_table, 'id', '[series]'),

@@ -336,7 +336,8 @@ def check_pins(
 
     Such a file changes with no work in the workspace. For a check that blocks, the gate would
     be red whatever the work is: a Problem. For one that does not, the gate can pass without
-    it: an Advisory. A file inside is judged at gate time alone.
+    it: an Advisory. A file inside is judged at gate time alone. The files are looked at as they
+    are before any check runs, so one that an earlier check of the gate writes is told too.
 
     ``convoy validate`` alone asks for it. :func:`preflight` leaves it out, so a run and its dry
     run do not carry it: the runner is frozen (ADR-0011), and finds a drifted file at its gate.

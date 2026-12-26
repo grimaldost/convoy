@@ -16,7 +16,7 @@ from convoy.interface.proc import (
     DRAIN_LIMIT_SECONDS,
     GIT_HERMETIC_FLAGS,
     TEXT_ENCODING,
-    kill_process_tree,
+    end_process_tree,
 )
 
 GIT: tuple[str, ...] = ('git',)
@@ -72,12 +72,7 @@ def _ask(workspace: Path, *args: str) -> tuple[str, str] | None:
     try:
         stdout, stderr = child.communicate(timeout=GIT_LIMIT_SECONDS)
     except subprocess.TimeoutExpired:
-        try:
-            kill_process_tree(child.pid)
-        except OSError:
-            # The kill is a program of its own on Windows, and may not start.
-            with contextlib.suppress(OSError):
-                child.kill()
+        end_process_tree(child)
         # A process git started may hold the output open; it is not waited for without a limit.
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.communicate(timeout=DRAIN_LIMIT_SECONDS)

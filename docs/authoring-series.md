@@ -33,16 +33,17 @@ all-or-nothing, rejecting the runner on its merits, and discarding the gate with
 implementer. The asset that decides such a check, its oracle, has to be out of the
 implementer's reach, and fail-closed isolation refuses one inside the tree. Keep it under
 `CONVOY_ORACLES` and name it `${CONVOY_ORACLES}/<file>`;
-`convoy gate --init --independent <name>` scaffolds a placeholder, red until written. Then
-prove the checks. Run them on the base, where each is red or is named as an invariant
-(something that already holds and must keep holding); a red with `pin_failed` true did not
-run, and proves nothing. Run them again on a correct version written another way, where
-each is green. A clause on a value accepts the literal or the value the repository
-declares, so reading a limit from the project's settings passes like typing the number.
-Prefer behaviour to wording: count the retries, not the words of a log line. Write a
-fixture whose bytes matter with `write_bytes`, since text mode on Windows turns `\n` into
-`\r\n`. The project's own suite, which `convoy gate --init` scaffolds, is only a
-regression gate: the implementer can satisfy it by self-report.
+`convoy gate --init --independent <name>` scaffolds a placeholder, red until written, with a
+whole new gate file: it takes one name and refuses an existing file, in which you declare the
+check by hand. Then prove the checks. Run them on the base, where each is red or is named as
+an invariant (something that already holds and must keep holding); a red with `pin_failed`
+true did not run, and proves nothing ("Pinned files" in the schema reference). Run them again
+on a correct version written another way, where each is green. A clause on a value accepts
+the literal or the value the repository declares, so reading a limit from the project's
+settings passes like typing the number. Prefer behaviour to wording: count the retries, not
+the words of a log line. Write a fixture whose bytes matter with `write_bytes`, since text
+mode on Windows turns `\n` into `\r\n`. The project's own suite, which `convoy gate --init`
+scaffolds, is only a regression gate: the implementer can satisfy it by self-report.
 
 The adoption has a condition. A gate whose checks are the implementer's own suite
 goes green on work an independent oracle fails — measured, repeatedly, not

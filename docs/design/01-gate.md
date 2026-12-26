@@ -178,14 +178,15 @@ A check that runs past its limit, its own `timeout_seconds` or else the file's, 
 whole process tree, and its `detail` is `timed out after <limit>s`. A gate waits for other gates
 of the machine before its checks start, so that wait is not part of the limit
 ([ADR-0016](../adr/0016-one-gate-at-a-time-on-a-machine.md)). The kill can miss a process: on
-Windows one whose parent has
-already exited, on POSIX one that left the check's process group. Such a process may keep the
-check's output open for as long as it lives, so the gate does not wait for it. It gives the
-kill command 10 s and the output 5 s more to end, keeps what was printed by then, adds to the
-`detail` that a process survived, and runs the next check. It does not look for the
-survivor and does not end it, so one may still be working in the workspace while the later
-checks run. Under `convoy run` more than checks comes next, and a commit takes the whole tree
-(`git add -A`), whatever a survivor wrote there included: after a blocking red with repair
+Windows one whose parent has already exited, on POSIX one that left the check's process group. On
+Windows it is a command of the system. When that cannot start, the check's own process is ended
+directly and what it had started is missed; when it starts and fails, that process may live on too,
+and is told as a survivor. A process that was missed may keep the check's output open for as long as
+it lives, so the gate does not wait for it. It gives the kill command 10 s and the output 5 s more to
+end, keeps what was printed by then, adds to the `detail` that a process survived, and runs the next
+check. It does not look for the survivor and does not end it, so one may still be working in the
+workspace while the later checks run. Under `convoy run` more than checks comes next, and a commit
+takes the whole tree (`git add -A`), whatever a survivor wrote there included: after a blocking red with repair
 attempts left, that of a repair spawn; after a green gate (the check that timed out does not
 block), that of the next PR, which works in the same tree once the branch is integrated.
 

@@ -10,8 +10,9 @@ new process group (``CREATE_NEW_PROCESS_GROUP``) and ``taskkill /T`` walks the t
 kill itself is best-effort — a command that has already exited is not an error.
 
 A process can still outlive the kill: on Windows one whose parent has exited, on POSIX one
-that left the group. While it holds the output pipes open they do not end, so nothing here
-waits for their end without a limit. One that holds neither pipe is not noticed at all.
+that left the group, and whatever the command started when the kill itself cannot start.
+While it holds the output pipes open they do not end, so nothing here waits for their end
+without a limit. One that holds neither pipe is not noticed at all.
 """
 
 import contextlib
@@ -82,6 +83,20 @@ def kill_process_tree(pid: int) -> None:
     # Already reaped, or the group is gone — best-effort, so a missing process is fine.
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(os.getpgid(pid), signal.SIGKILL)
+
+
+def end_process_tree(child: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
+    """Kill ``child`` and all its descendants, or ``child`` alone where that cannot start.
+
+    On Windows the tree kill is a program of its own, and a system short of memory may refuse
+    to start it. What ``child`` had started then lives on. Never raises: a caller whose time
+    limit has passed still has its answer to give.
+    """
+    try:
+        kill_process_tree(child.pid)
+    except OSError:
+        with contextlib.suppress(OSError):
+            child.kill()
 
 
 def process_is_alive(pid: int) -> bool:
@@ -205,7 +220,9 @@ def _ends_within(
     return True
 
 
-def wait_with_timeout(child: subprocess.Popen[bytes], timeout_seconds: float) -> ProcResult:
+def wait_with_timeout(
+    child: subprocess.Popen[bytes], timeout_seconds: float, *, raise_failed_kill: bool = True
+) -> ProcResult:
     """Collect ``child``'s output until it is over, or end it at ``timeout_seconds``.
 
     ``child`` leads a session (POSIX) or process group (Windows) of its own, and its stdout and
@@ -214,11 +231,15 @@ def wait_with_timeout(child: subprocess.Popen[bytes], timeout_seconds: float) ->
     child that exits while a descendant keeps its output open is therefore waited for like one
     that hangs.
 
-    When that takes longer than ``timeout_seconds`` the process tree is killed via
-    :func:`kill_process_tree`, the output gets ``DRAIN_LIMIT_SECONDS`` to end, and what was
-    read by then is returned with ``exit_code=-1`` and ``timed_out=True``. ``survivor`` says
-    that the output was still open, or the child still alive, when the drain ended. Nothing
-    is looked for: a process that outlived the kill without holding the output is not noticed.
+    When that takes longer than ``timeout_seconds`` the process tree is killed, the output gets
+    ``DRAIN_LIMIT_SECONDS`` to end, and what was read by then is returned with ``exit_code=-1``
+    and ``timed_out=True``. ``survivor`` says that the output was still open, or the child still
+    alive, when the drain ended. Nothing is looked for: a process that outlived the kill without
+    holding the output is not noticed.
+
+    A kill that cannot start raises its ``OSError`` and leaves the child alive. That is what the
+    agent spawn of ``convoy run`` gets, whose driver is frozen (ADR-0011). A check passes
+    ``raise_failed_kill=False``: it is ended by :func:`end_process_tree`, and is a timeout.
     """
     assert child.stdout is not None
     assert child.stderr is not None
@@ -230,7 +251,10 @@ def wait_with_timeout(child: subprocess.Popen[bytes], timeout_seconds: float) ->
         # meet its pid in new hands. On POSIX the question is not asked: asking reaps the child,
         # and the group kill still reaches its descendants.
         if sys.platform != 'win32' or child.poll() is None:
-            kill_process_tree(child.pid)
+            if raise_failed_kill:
+                kill_process_tree(child.pid)
+            else:
+                end_process_tree(child)
         # The kill closes the pipes only when it reached every process that holds them.
         survivor = not _ends_within(child, (stdout, stderr), DRAIN_LIMIT_SECONDS)
         child.poll()  # reap a child that is dead while a survivor holds its output
@@ -278,4 +302,4 @@ def run_with_timeout(
         creationflags=creationflags,
         start_new_session=new_session,
     )
-    return wait_with_timeout(child, timeout_seconds)
+    return wait_with_timeout(child, timeout_seconds, raise_failed_kill=False)

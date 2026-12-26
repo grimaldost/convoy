@@ -16,7 +16,12 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, start_timeouts_when
+from clocks import (
+    HANG_GUARD_SECONDS,
+    let_the_kill_finish,
+    refuse_the_kill,
+    start_timeouts_when,
+)
 from survivors import PRINTED, surviving_process, wait_for_file
 
 from convoy.core.gate import CheckResult
@@ -107,6 +112,41 @@ def test_a_timeout_with_a_survivor_says_so_and_the_next_check_runs(
     assert 'kill' not in stuck.detail, 'a command that has exited gets none on Windows'
     assert PRINTED in stuck.output_tail
     assert following.check.name == 'next'
+
+
+def test_a_kill_that_cannot_start_leaves_a_red_check_and_the_next_check_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Of the check only its first process is ended then, and what it started is a survivor."""
+    over = tmp_path / 'over'
+    refuse_the_kill(monkeypatch)
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    with surviving_process(tmp_path) as survivor:
+        script = tmp_path / 'stuck.py'
+        script.write_text(
+            'import os, subprocess, time\n'
+            f'subprocess.run({survivor.exits!r}, shell=True)\n'
+            f'guard = time.monotonic() + {HANG_GUARD_SECONDS}\n'
+            f'while not os.path.exists({str(over)!r}) and time.monotonic() < guard:\n'
+            '    time.sleep(0.02)\n',
+            encoding='utf-8',
+        )
+        ready = iter([survivor.wait_until_orphaned, lambda: wait_for_file(tmp_path / 'next-ran')])
+        start_timeouts_when(monkeypatch, lambda: next(ready)())
+        checks = [
+            _check('stuck', f'"{_PY}" "{script}"'),
+            _check('next', 'echo yes> next-ran'),
+        ]
+        try:
+            stuck, following = SubprocessGateRunner(timeout_seconds=2.0).run(tmp_path, checks)
+        finally:
+            over.touch()
+
+    assert (stuck.passed, stuck.timed_out, stuck.exit_code) == (False, True, None)
+    assert stuck.detail.startswith('timed out after 2s')
+    assert 'survived' in stuck.detail
+    assert PRINTED in stuck.output_tail
+    assert (following.check.name, following.passed) == ('next', True)
 
 
 def test_results_are_one_per_check_in_order(tmp_path: Path) -> None:
