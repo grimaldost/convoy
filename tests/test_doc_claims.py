@@ -14,13 +14,15 @@ deletes. Both earlier fixes for the class were prose — a PR-template line and 
 rule. AGENTS.md already carries the right rule ("if docs and code diverge, code wins"); what
 was missing was something that fails.
 
-What it does NOT do: read prose for meaning, count words, or check that a claim is well
-phrased. It asks only whether each name the code publishes appears where the document
-promises to list them, and whether a stated count matches the real one.
+What it does NOT do: read prose for meaning or check that a claim is well phrased. It asks
+only whether each name the code publishes appears where the document promises to list them,
+and whether a stated count matches the real one. The one word count is the authoring guide's
+budget, which the guide states in its own header.
 """
 
 import asyncio
 import functools
+import hashlib
 import json
 import os
 import re
@@ -30,10 +32,12 @@ import sys
 from pathlib import Path
 
 import pytest
+import typer
 
 import convoy.interface.cli as cli
 from convoy.core.spec import _KNOWN_CHECK_KEYS
 from convoy.interface.gate_runner import _ENV_STRIP
+from convoy.interface.gate_slot import MACHINE_FILE, RUN_ENV, SLOTS_ENV, WAIT_ENV
 from convoy.interface.mcp.server import build_server
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -89,7 +93,7 @@ def test_the_names_being_pinned_are_actually_discovered() -> None:
     difference against two registries. If either stops answering — a typer internal moves,
     the MCP SDK renames ``list_tools`` — the assertions all pass while checking nothing.
     """
-    assert _cli_verbs() >= {'run', 'validate', 'gate', 'clean', 'status', 'init'}
+    assert _cli_verbs() >= {'run', 'validate', 'gate', 'verify', 'clean', 'status', 'init'}
     assert _mcp_tool_names() == {'convoy_run', 'convoy_gate', 'convoy_init', 'convoy_status'}
     assert {'resume', 'detach'} <= _mcp_run_parameters()
 
@@ -572,6 +576,11 @@ _RUN_RECORD_FIELDS = (
     '`started_at`',
     '`finished_at`',
     '`head`',
+    '`tree`',
+    '`path_in_tree`',
+    '`clean`',
+    '`left_out`',
+    '`definition`',
 )
 
 
@@ -592,6 +601,91 @@ def test_the_convoy_gate_tool_docstring_names_the_run_record_fields() -> None:
     for field in _RUN_RECORD_FIELDS:
         assert field.strip('`') in text, field
     assert 'not a claim that the working tree was clean' in text
+
+
+@pytest.mark.parametrize(
+    'parts',
+    [
+        ('skills', 'convoy', 'SKILL.md'),
+        ('docs', 'design', '01-gate.md'),
+        ('docs', 'design', '02-formats.md'),
+        ('docs', 'design', '03-serving.md'),
+        ('src', 'convoy', 'interface', 'mcp', 'server.py'),
+    ],
+)
+def test_the_gate_docs_name_the_field_that_tells_a_failed_pin(parts: tuple[str, ...]) -> None:
+    assert 'pin_failed' in _text(*parts)
+
+
+def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    assert '## Pinned files' in flat
+    section = flat.split('## Pinned files', 1)[1].split(' ## ', 1)[0]
+    for said in (
+        '`pins`',
+        '${CONVOY_*}',
+        'as they are on disk',
+        'belongs outside the workspace',
+        # Git converts wherever it checks out, a folder outside the workspace included.
+        'in any checkout, that of a held-out folder included',
+        '`-text`',
+        '`.gitattributes`',
+        'no checkout',
+        'convoy gate --trust` again',
+        'out of reach, or trusted by hash where the hash is enforced',
+        'and not in `convoy gate`',
+        'A change after that is not seen',
+        '`independent_red`',
+        'stays a refusal of the whole gate',
+        'to put that file back as it was',
+        "A run's telemetry does not carry `pin_failed`",
+        "shown a pinned file's path and both digests",
+        'does not look at pins',
+    ):
+        assert said in section, said
+    assert 'neither the conversion' not in section
+
+
+def test_the_command_the_formats_document_gives_for_a_digest_prints_it(tmp_path: Path) -> None:
+    section = _text('docs', 'design', '02-formats.md').split('## Pinned files', 1)[1]
+    given = re.search(r'python -c "([^"]+)" <file>', section)
+    assert given, 'the section gives no command'
+    file = tmp_path / 'helper.py'
+    file.write_bytes(b'VALUE = 1\r\n')
+    command = [sys.executable, '-c', given[1], str(file)]
+    printed = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    assert printed.strip() == hashlib.sha256(b'VALUE = 1\r\n').hexdigest()
+
+
+def test_the_recipe_sends_a_brief_that_is_the_operators_to_the_operator() -> None:
+    residual = _text('docs', 'recipes', 'workflow-gate.md').split('## A residual red', 1)[1]
+    flat = ' '.join(residual.split('\n## ', 1)[0].split())
+    assert '`Nothing here is for the implementer to repair`' in flat
+    assert 'goes to the operator' in flat
+
+
+@pytest.mark.parametrize(
+    'parts', [('docs', 'design', '02-formats.md'), ('skills', 'convoy', 'SKILL.md')]
+)
+def test_the_docs_say_that_a_failed_pin_leaves_the_repair_hint_out(parts: tuple[str, ...]) -> None:
+    assert 'runs and fails (a failed pin leaves it out)' in ' '.join(_text(*parts).split())
+
+
+def test_the_formats_document_says_what_each_result_field_means_for_a_check_not_run() -> None:
+    """The lines are read back later, where a null or a false must not pass for a result."""
+    flat = _text('docs', 'design', '02-formats.md')
+    record = flat.split('## The record of a gate', 1)[1].split('\n## ', 1)[0]
+    for row in (
+        '| `passed` | `false` |',
+        '| `pin_failed` | `true` |',
+        '| `exit_code` | `null` |',
+        '| `timed_out` | `false` |',
+        '| `duration_s` | `null` |',
+        '| `output_tail` | `""` |',
+        '| `output_truncated` | `false` |',
+        '| `output_path` | `null` |',
+    ):
+        assert row in record, row
 
 
 @pytest.mark.parametrize('where', ['skill', 'serving design', 'tool description'])
@@ -638,6 +732,53 @@ def test_the_brief_and_log_dir_arguments_say_the_brief_answer_names_no_folder() 
     assert 'the brief one does not' in properties['log_dir']['description']
 
 
+def _gate_descriptions() -> dict[str, str]:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    pages = {
+        'skill': _text('skills', 'convoy', 'SKILL.md'),
+        'serving design': _text('docs', 'design', '03-serving.md'),
+        'formats': _text('docs', 'design', '02-formats.md'),
+        'tool description': tools['convoy_gate'].description or '',
+    }
+    return {name: ' '.join(text.split()) for name, text in pages.items()}
+
+
+def test_every_description_of_the_gate_says_that_it_may_wait() -> None:
+    for name, text in _gate_descriptions().items():
+        for word in ('waited_s', 'timeout_seconds', 'another gate'):
+            assert word in text, f'{name}: {word}'
+
+
+def test_the_formats_document_has_the_settings_of_the_machine() -> None:
+    text = _gate_descriptions()['formats']
+    names = (SLOTS_ENV, WAIT_ENV, RUN_ENV, MACHINE_FILE, '[gate] slots', '[gate] wait_seconds')
+    assert [name for name in names if name not in text] == []
+
+
+def test_no_page_says_that_a_gate_takes_no_lock_or_that_a_check_has_no_limit_of_its_own() -> None:
+    pages = [_ROOT / 'README.md', _ROOT / 'skills' / 'convoy' / 'SKILL.md']
+    pages += [*(_ROOT / 'docs' / 'design').glob('*.md'), *(_ROOT / 'docs' / 'recipes').glob('*.md')]
+    unreleased = _text('CHANGELOG.md').split('## [Unreleased]', 1)[1].split('\n## [', 1)[0]
+    texts = {page.name: page.read_text(encoding='utf-8') for page in pages}
+    texts['CHANGELOG.md, unreleased'] = unreleased
+    false_now = (
+        'no branch and takes no lock',
+        'no git mutation, no lock',
+        'no branch, no lock',
+        'has no limit of its own',
+        'sets the limit for all',
+        'sets it for all',
+        'checks x `timeout_seconds`',
+    )
+    offenders = [
+        f'{name}: {claim}'
+        for name, text in texts.items()
+        for claim in false_now
+        if claim in ' '.join(text.split())
+    ]
+    assert offenders == []
+
+
 def test_no_skill_text_puts_a_dollar_sign_before_a_digit() -> None:
     """A host may read ``$`` before a digit in skill text as an argument placeholder."""
     pages = sorted((_ROOT / 'skills').rglob('*.md'))
@@ -662,11 +803,14 @@ def _shipped_text() -> list[Path]:
     ]
 
 
-def test_no_shipped_text_spells_the_environment_without_the_locale_keys() -> None:
+def test_no_shipped_text_spells_the_environment_without_a_key_it_has() -> None:
     short = [
         str(path)
         for path in _shipped_text()
-        if '{shell, bash, lang}' in ' '.join(path.read_text(encoding='utf-8').split())
+        if re.search(
+            r'{shell, bash, lang(, lc_all, lc_ctype)?}',
+            ' '.join(path.read_text(encoding='utf-8').split()),
+        )
     ]
     assert short == []
 
@@ -682,7 +826,7 @@ def test_no_shipped_text_spells_the_environment_without_the_locale_keys() -> Non
 def test_the_gate_envelope_docs_name_the_locale_and_the_env_names(parts: tuple[str, ...]) -> None:
     flat = ' '.join(_text(*parts).split())
     assert 'env_names' in flat
-    assert '{shell, bash, lang, lc_all, lc_ctype}' in flat
+    assert '{shell, bash, lang, lc_all, lc_ctype, platform}' in flat
 
 
 # The rules of ``[env]`` and ``env``, each as the formats document words it.
@@ -742,6 +886,67 @@ def test_the_skill_names_every_variable_convoy_takes_out_of_a_check_s_environmen
         assert f'`{name}`' in body, name
 
 
+def test_no_shipped_text_says_that_no_field_records_the_state_of_the_tree() -> None:
+    """``clean`` records it now."""
+    stale = [
+        str(path)
+        for path in _shipped_text()
+        if "no field records the tree's state" in ' '.join(path.read_text(encoding='utf-8').split())
+    ]
+    assert stale == []
+
+
+def _verify_section() -> str:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    return flat.split('## Which checks a tree has passed', 1)[1].split(' ## ', 1)[0]
+
+
+def test_the_formats_document_lists_every_key_of_the_verify_report() -> None:
+    section = _verify_section()
+    for key in (
+        *('ok', 'outcome', 'exit_code', 'series_file', 'spec_sha256', 'series_id', 'commit'),
+        *('tree', 'phases', 'checks', 'not_asked', 'left_aside', 'unused_acceptances'),
+        *('platform_asked', 'convoy_version', 'state', 'definition', 'source', 'red_results'),
+        *('accepted_by', 'accepted_reason', 'platforms', 'note'),
+    ):
+        assert f'`{key}`' in section, key
+    for word in ('covered', 'uncovered', 'accepted', 'usage'):
+        assert re.search(rf'\| `[0135]` \| `{word}` \|', section), word
+    assert 'exits with 2 and prints no word' in section
+
+
+def test_the_formats_document_says_that_pins_are_in_a_definition() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    covers = flat.split('- **`definition`** covers', 1)[1].split('. ', 1)[0]
+    for said in ('`run`', '`independent`', '`asset`', '`pins`', 'names'):
+        assert said in covers, said
+    assert '`pins`' in _verify_section().split('What it does not notice', 1)[1]
+
+
+def test_the_formats_document_says_what_verify_does_not_notice() -> None:
+    unnoticed = _verify_section().split('What it does not notice', 1)[1]
+    for said in ('environment', 'ignored file', 'submodule', 'version of convoy', '`asset`'):
+        assert said in unnoticed, said
+    assert '${CONVOY_*}' in unnoticed
+    assert 'assume unchanged' not in unnoticed
+
+
+@pytest.mark.parametrize('where', ['formats document', 'skill', 'help text'])
+def test_verify_is_described_as_coverage_and_not_authorship(where: str) -> None:
+    if where == 'help text':
+        text = cli.verify.__doc__ or ''
+    elif where == 'skill':
+        text = _text('skills', 'convoy', 'SKILL.md').split('**Which checks a tree has passed.**')[1]
+        text = text.split('\n\n')[0]
+    else:
+        text = _verify_section().lower()
+    flat = ' '.join(text.split())
+    assert 'coverage' in flat
+    assert 'not authorship' in flat
+    assert 'any program of the same user can write such a file' in flat.lower()
+    assert 'acceptance file' in flat
+
+
 def test_the_manual_marks_as_required_what_the_tools_require() -> None:
     """A model that reads ``series_file (required)`` under ``convoy_gate`` always passes it,
     and so never meets the question of whether the project's own spec is trusted."""
@@ -751,3 +956,67 @@ def test_the_manual_marks_as_required_what_the_tools_require() -> None:
         section = arguments.split(f'### `{tool.name}`', 1)[1].split('\n### ', 1)[0]
         marked = set(re.findall(r'^- `(\w+)` \(required\)', section, re.MULTILINE))
         assert marked == set(tool.input_schema.get('required', [])), tool.name
+
+
+def test_the_authoring_guide_stays_within_its_word_budget() -> None:
+    text = _text('docs', 'authoring-series.md')
+    stated = re.search(r'Word budget: ([\d,]+) words', text)
+    assert stated, 'the guide no longer states its budget in its header'
+    budget = int(stated[1].replace(',', ''))
+    words = len(text.split())  # what `wc -w` counts
+    assert words <= budget, f'{words} words, budget {budget}: fold or retire something'
+
+
+def test_the_authoring_guide_says_how_to_prove_an_independent_check() -> None:
+    paragraphs = _text('docs', 'authoring-series.md').split('\n\n')
+    (found,) = [p for p in paragraphs if p.startswith('**Judge before defendant.**')]
+    flat = ' '.join(found.split())
+    for rule in (
+        'on the base',
+        '`pin_failed` true did not run',
+        'invariant',
+        'written another way',
+        'repository declares',
+        'behaviour',
+        '`write_bytes`',
+    ):
+        assert rule in flat, rule
+    # The recipe sends its reader there before the first dispatch.
+    step = _text('docs', 'recipes', 'workflow-gate.md').split('## Step 1')[1].split('\n## ')[0]
+    assert '../authoring-series.md' in step
+    assert 'Judge before defendant' in step
+
+
+@pytest.mark.parametrize(
+    ('parts', 'sentence'),
+    [
+        (('docs', 'design', '02-formats.md'), 'a spec error and no `dag` problem'),
+        (('docs', 'design', '02-formats.md'), 'known when another check lists it'),
+        (('docs', 'design', '02-formats.md'), 'the gate then forgets the phase of the PR left out'),
+        (('docs', 'recipes', 'workflow-gate.md'), 'each tag needs a blocking check of its own'),
+        (('skills', 'convoy', 'SKILL.md'), 'each needs a blocking check of its own'),
+        (('docs', 'backlog.md'), 'bring with it the refusal of a tag no `[[prs]]` declares'),
+        (('CHANGELOG.md',), 'Each phase asked for needs a blocking check of its own'),
+    ],
+    ids=lambda value: value[-1] if isinstance(value, tuple) else None,
+)
+def test_the_texts_say_how_phases_and_the_graph_are_judged(
+    parts: tuple[str, ...], sentence: str
+) -> None:
+    assert sentence in ' '.join(_text(*parts).split())
+
+
+@pytest.mark.parametrize('command', ['gate', 'verify'])
+def test_the_help_of_phase_says_each_tag_is_judged(command: str) -> None:
+    [phase] = [
+        option
+        for option in typer.main.get_command(cli.app).commands[command].params
+        if option.name == 'phase'
+    ]
+    assert 'a tag no blocking check covers is refused' in phase.help
+
+
+def test_the_phases_argument_says_each_tag_is_judged() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    described = tools['convoy_gate'].input_schema['properties']['phases']['description']
+    assert 'a tag no blocking check covers is refused' in described

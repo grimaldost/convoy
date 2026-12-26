@@ -1,7 +1,8 @@
 # convoy — C1/C3: the formats
 
 > Draft, 2026-07-03. convoy's public formats — the **series spec** it reads, the
-> **telemetry** a run writes and the **folder** a gate leaves. These are convoy's own, general-purpose, and
+> **telemetry** a run writes, the **folder** a gate leaves and the **settings of a machine**. These
+> are convoy's own, general-purpose, and
 > self-contained: any tool can author a series or consume the telemetry. All are
 > versioned; fields are added, never renamed or repurposed.
 
@@ -21,7 +22,7 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `env` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check fails; `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `env` is an optional table of variables for this check alone, over `[env]` |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
@@ -30,18 +31,18 @@ otherwise loads and runs as if it were absent. A required table under a mistyped
 no right one (`[[check]]` with no `[[checks]]`, or `[gouvernance]` for `[governance]` in a
 series) is refused as missing, with no suggestion; a `[[check]]` beside `[[checks]]` is not run.
 `convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in an advisory
-of kind `spec`, with the nearest known name when one is close; for `timeout_seconds` on a
-check it says that a check has no limit of its own and that `[governance] timeout_seconds`
-sets it for all. The gate envelope lists them before its `shell` advisories, `convoy gate`
+of kind `spec`, with the nearest known name when one is close. The gate envelope lists them
+before its `shell` advisories, `convoy gate`
 and `convoy validate` print them on stderr, and they change no verdict and no exit code.
 The brief envelope, the hook's output and a run's report do not carry them, and neither does a
 refusal, whose usage envelope has no advisories. So a check that says `phase = "core"` where
 `phases` was meant, in a gate asked for that phase, is answered by the refusal of the phase
-alone: `convoy gate` has named the key on stderr, and `convoy_gate` names it nowhere. Where
-`[[prs]]` declares `core` in a file with `phases_from`, the gate knows the phase and runs, the
-misspelt check with it since it is unscoped, and names the key in its advisories. An `env`
-written inside `[series]` gets one, which says where it is read. Other keys inside `[series]`,
-`[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such advisory. Under
+alone when nothing else makes the phase known: `convoy gate` has named the key on stderr, and
+`convoy_gate` names it nowhere. The phase is known when another check lists it, or when
+`[[prs]]` declares it in a file with `phases_from`; the gate then runs, the misspelt check with
+it since it is unscoped, and names the key in its advisories. An `env` written inside
+`[series]` gets one, which says where it is read. Other keys inside `[series]`, `[branches]`,
+`[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such advisory. Under
 `[governance]`, a full series with an unknown key is refused by `validate` and
 `run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
 `gate` ignores it in a full series too.
@@ -124,8 +125,9 @@ Per-PR governance follows four rules:
   reached one and a **blocking** check does not gate its phase, it would be integrated without
   the check: the file is refused, naming the check, the PR and the reached PR it follows. Move
   its table after that one or list its phase in `phases`; where leaving it out is meant, list
-  the wanted tags in `phases` and drop `phases_from`. A check that does not block refuses no
-  follower. The opposite case is allowed: a reached PR that `depends_on` runs before the named
+  the wanted tags in `phases` and drop `phases_from` (the gate then forgets the phase of the PR
+  left out, unless a check lists it). A check that does not block refuses no follower. A tag the
+  check lists that no `[[prs]]` declares is refused first, by both loaders. The opposite case is allowed: a reached PR that `depends_on` runs before the named
   phase is still gated, and is red there if the phase has not landed. A check is selected by
   tag, so an earlier PR carrying the same tag as a later one is gated too. Both loaders resolve
   the key when the file loads, into the check's `phases`: the listed tags first, then the others
@@ -142,7 +144,9 @@ Per-PR governance follows four rules:
   table declares, and takes the checks a run takes for it: a tag only `[[prs]]` declares runs
   the unscoped checks, and is refused like any selection when none of them is blocking.
   Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
-  dumped file holds no `phases_from`, so it no longer declares the others.
+  dumped file holds no `phases_from`, so it no longer declares the others. Phases of `[[prs]]`
+  that differ only in case or in spaces at their ends are different phases; the gate's envelope
+  and `convoy validate` name them, and their PRs, in a `spec` advisory.
 - **A `phases` tag no PR declares is a load-time-adjacent pre-flight error.** A typo
   would reduce the check to gating nothing, and a check that never runs is worse than a
   missing one, because the series still looks gated. In a file with `phases_from` the gate
@@ -155,6 +159,12 @@ Per-PR governance follows four rules:
   in no check's `phases`, in a file without `phases_from`. The unscoped checks gate the PR in
   a run all the same. A PR that no blocking check gates has its own advisory and is not named
   twice. `validate` alone says this; `convoy run`, its dry run and the `run_start` line do not.
+- **`timeout_seconds` on a check is the limit of that check.** It is a whole number above 0, as
+  `[governance] timeout_seconds` is, and replaces that value for the check, in a run as in a gate.
+  Anything else is refused at load. Each check entry of the envelope has `timeout_seconds`, the
+  limit that applied, and the `detail` of a check that ran past it begins `timed out after
+  <limit>s`. The hook and `convoy validate` add up the limits of the checks to know how long a gate
+  can take. A convoy older than the key does not read it: the check has the limit of the file.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -247,11 +257,12 @@ depends_on = ["pr-1-lexer"]            # no per-PR governance: inherits [governa
 references resolve; per-PR governance keys are optional, `budget`/`budgets` are
 rejected); DAG acyclicity and duplicate-id
 detection are the pure pre-flight's job (`core/preflight.check_dag` via `dag.order`),
-run by `convoy validate` and by `convoy run` before any mutation — not `load_series`'s.
-Anything that touches
+run by `convoy validate` and by `convoy run` before any mutation — not `load_series`'s, except
+in a file with `phases_from`: there both loaders judge the graph at load, and a fault of it is
+a spec error and no `dag` problem. Anything that touches
 the filesystem — do `[paths]` exist, and does a blocking `independent` check's
-asset live **outside the scored workspace and exist** — is a **shell** concern
-(`fs_probe.py`), fed back into the pure verdict as data. convoy verifies workspace
+asset live **outside the scored workspace and exist**, does a pinned file hold the bytes it
+was pinned with — is a **shell** concern (`fs_probe.py`, `pin_probe.py`), fed back into the pure verdict as data. convoy verifies workspace
 containment (the asset is outside the scored tree) and existence; it does **not**
 verify write permissions. `spec.py` never reads the disk.
 
@@ -446,10 +457,11 @@ without parsing telemetry:
 `convoy gate` and `convoy_gate` run every check of the file unless the caller narrows it, by
 phase tag (`--phase`, `phases`) or by check name (`--check <name>`, repeatable; `checks` over
 MCP). The tags it knows are those the checks list and, in a file with `phases_from`, those
-`[[prs]]` declares; any other is refused. Named checks run in the order the file declares them, each once, with the isolation
-guard and the refusals of any gate. A name no check has, and a name together with a phase tag,
-are usage refusals (exit `3`, `error_kind: spec`) before any check runs; so is a selection with
-no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.
+`[[prs]]` declares; any other is refused. Each tag asked for is judged by itself too: a tag no
+blocking check covers is refused by name, also beside tags that are covered. Named checks run in
+the order the file declares them, each once, with the isolation guard and the refusals of any
+gate. A name no check has, and a name together with a phase tag, are usage refusals (exit `3`,
+`error_kind: spec`) before any check runs; so is a selection with no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.
 
 The full envelope and the brief one carry `partial`: true exactly when the checks were selected
 by name, also when the names cover every check. `outcome`, `ok` and the exit code keep their
@@ -464,7 +476,9 @@ A check runs with the host's environment less the launcher variables `VIRTUAL_EN
 `VIRTUAL_ENV_PROMPT` and `UV_PROJECT`, then with what the series file sets: the top-level
 `[env]` table, for every check, and then the check's own `env` table, the later one winning.
 Both loaders merge the two into the check, so `convoy run` and `convoy gate` give a check the
-same environment. What the file sets is applied after the removal, so an author's own
+same environment, but for one variable: a gate sets `CONVOY_GATE_RUN` last, over the file, and a
+run does not (see "One gate at a time"). `env_names` has it only when the file sets it too, and
+that value is dropped. What the file sets is applied after the removal, so an author's own
 `VIRTUAL_ENV` stands.
 
 ```toml
@@ -496,8 +510,8 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   does in `run`, with the same refusals, an unset name and a variable that carries shell
   syntax, except that `;`, which separates the folders of a list on Windows, is taken. It
   reads the environment convoy was started in, never a name that `[env]` sets; a project spec
-  has `CONVOY_ORACLES` filled in ([03-serving.md](03-serving.md)). `status`, `clean`, `unlock`
-  and `convoy_status` load the file too, so they need the same `${CONVOY_*}` variables.
+  has `CONVOY_ORACLES` filled in ([03-serving.md](03-serving.md)). `verify`, `status`, `clean`,
+  `unlock` and `convoy_status` load the file too, so they need the same `${CONVOY_*}` variables.
   `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set. Any
   other `${...}` is refused.
 - **Messages.** A refused table is a `SpecError` that names the key and what is wrong, and
@@ -527,6 +541,71 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   closing NUL included, are refused when the file loads, as a `SpecError` that names the
   variable, so that nothing has run.
 
+## Pinned files
+
+A held-out check rests on more files than the one its command names, and one of them can change
+while the check keeps its name and its command. `pins` on a check lists the files it runs, helpers
+included, each with the SHA-256 its bytes must have
+([ADR-0014](../adr/0014-held-out-files-are-pinned-per-check.md)):
+
+```toml
+[[checks]]
+name = "contract"
+run = "python ${CONVOY_ORACLES}/contract.py"
+blocking = true
+independent = true
+asset = "${CONVOY_ORACLES}/contract.py"
+
+[checks.pins]
+"${CONVOY_ORACLES}/contract.py" = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+"${CONVOY_ORACLES}/helper.py" = "60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752"
+```
+
+- **Paths.** `${CONVOY_*}` expands as it does in `asset`. An absolute path stands as written, and a
+  relative one resolves against the workspace. A path with a dot has to be quoted, or TOML reads it
+  as a table inside a table. A blank path is refused at load, and so are two that have the same
+  text once expanded; two other spellings of one file are two pins.
+- **Digests** are 64 hexadecimal characters in either case. Anything else is a `SpecError` that names
+  the path. Only the files listed are looked at: convoy does not find out what a command opens. This
+  prints one on every system (`python3` where Python has that name):
+
+  ```
+  python -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" <file>
+  ```
+- **The bytes are hashed as they are on disk.** A pinned file belongs outside the workspace, where the
+  implementer does not reach it. Git may convert line endings in any checkout, that of a held-out
+  folder included, so a pin made on Windows can be red on Linux: mark such files `-text` in the
+  `.gitattributes` of their repository, or keep them in a folder that is no checkout, as the default
+  one of `CONVOY_ORACLES` is.
+- **What a pin is worth.** It protects only as far as the file that holds it is out of reach, or
+  trusted by hash where the hash is enforced: over `convoy_gate` and the hook, for a file they
+  discover, and not in `convoy gate`, which runs a changed file with a note, nor for a `series_file`
+  a caller names. Whoever can edit the gate file can pin other bytes. After a pin changes in a file
+  trusted by hash, run `convoy gate --trust` again.
+- **When.** Just before the check's command, after its isolation guard. A change after that is not
+  seen, one the command itself makes included. When a file is missing, is
+  not a file, cannot be read or has another digest, the command does not run and the check is red,
+  with `pin_failed` true and a `detail` that begins with `pin failed` and names each such file with
+  the digest it should have and the one it has, or why it has none; for a relative path it says where
+  convoy looked. The other checks run.
+- **A pinned `asset`.** For a blocking independent check, an `asset` that is missing when the gate
+  starts stays a refusal of the whole gate, pinned or not, and one removed while the gate runs is a
+  red of its isolation and not of its pin.
+- **What the red means.** It is about the check and not about the work. A blocking check that is red
+  for it blocks the gate like any red. It does not count towards `independent_red`, and
+  `repair_brief` lists it for the operator, apart from what the implementer repairs. The operator
+  restores the file, or pins it again when the change was meant. The exception is a file the
+  implementer changed itself, as it can one inside the workspace: the brief tells it to put that
+  file back as it was, and never to edit the pin. Either way the implementer is shown a pinned file's
+  path and both digests, which the operator needs and which give no content.
+- **In the logs.** The hook's log has `pin_failed` for each check of a gate in which some check has
+  pins, and no such key otherwise. A run's telemetry does not carry `pin_failed`; the check's `detail`
+  says it there.
+- **Before a run.** `convoy validate` reports a pin that fails on a file outside the workspace, with
+  kind `pins`: a problem when the check blocks, an advisory when it does not. One on a file inside it
+  is judged at gate time alone. The pre-flight of `convoy run`, its dry run included, does not look at
+  pins: a run finds a drifted file at its gate.
+
 ## The record of a gate — the run folder
 
 A `convoy gate` or `convoy_gate` run that starts its checks writes a folder of its own, outside the
@@ -552,8 +631,9 @@ folder. The hook and `convoy run` write none.
 - `schema_version` is the first field of each line of `results.jsonl`, now `1`. It follows the
   telemetry's rule: a field added later does not change it, and a reader ignores the fields it does
   not know. The entries of the envelope itself do not have it.
-- A check that finished without its command running has its line in `results.jsonl`, with
-  `output_path` `null` and `output_truncated` `false`, and no log file. It still counts in `NN`.
+- A check that finished without its command running, which a failed pin does, has its line in
+  `results.jsonl` and no log file. It still counts in `NN`. "A check whose command did not run"
+  below says what its fields mean.
 - `results.jsonl` has a line for every finished check, also past the number at which the envelope
   cuts its `checks` list.
 - A folder with `results.jsonl` and no `envelope.json` belongs to a gate that is still running, was
@@ -569,6 +649,30 @@ one. In a check's entry, `output_path` is the absolute path of its log, or `null
 blank space aside. The envelope's `truncated` is another thing: the checks its list leaves out. The
 usage envelope always has `log_dir`: the path when an error ended a gate whose folder existed, and
 `null` otherwise. The brief envelope has none of these.
+
+**A check whose command did not run.** Its entry in the envelope, and its line in `results.jsonl`, has
+the keys of any other, and here a `null`, a `false` or an empty text is no result of a command:
+
+| Key | Value | What it says |
+|---|---|---|
+| `passed` | `false` | The check is not green. It says nothing about the work |
+| `pin_failed` | `true` | A pinned file is why the command did not run. `false` for any other reason, and for every command that ran |
+| `exit_code` | `null` | There was no command to exit. A timeout has `null` too, with `timed_out` `true` |
+| `timed_out` | `false` | No time limit ran out |
+| `timeout_seconds` | a number | The limit the command would have had |
+| `duration_s` | `null` | No command ran. For one that ran, a timeout included, it is a number: this is the key that tells the two apart |
+| `output_tail` | `""` | There was no output to keep. A command that printed nothing has `""` too |
+| `output_truncated` | `false` | Nothing was left out, since nothing was printed |
+| `output_path` | `null` | No log was written. A command that ran has `null` too in a gate without a folder, or when its log could not be written |
+| `detail` | `pin failed: …` | The files, with both digests, for a person to read |
+
+`command`, `env_names` and the keys that describe the check say what would have run. `pin_failed`
+`false` alone does not say that a check has pins or that they matched: `false` with a number in
+`duration_s` says that every pin the file set for the check matched just before its command. An entry
+without the key was written before convoy read pins. The one other reason a command does not run is
+unbacked isolation, which `convoy gate` and `convoy_gate` refuse before the first check. An `asset`
+removed after that gives an entry with the values above, except that `pin_failed` is `false` and
+`detail` begins with `isolation failed`.
 
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
@@ -602,6 +706,244 @@ files of the folder are missing or incomplete, because a write failed or because
 changed a log. Neither changes a verdict or an exit code. A check whose log could not be written has
 `output_path` `null`. An `envelope.json` that could not be written is said on stderr alone by the CLI,
 and over MCP by a `record` advisory in the answer. The brief envelope has no advisories.
+
+## The tree a gate judged
+
+An envelope says which tree its verdicts belong to, so that they can be read again later. The full
+envelope has these fields; the brief one has none of them, and the hook does not look.
+
+| Field | What it says |
+|---|---|
+| `tree` | The git tree hash of `HEAD` for the whole repository the workspace belongs to; `null` where `head` is |
+| `path_in_tree` | The workspace's folder in that repository, with forward slashes; empty for the top one, `null` where `tree` is |
+| `clean` | `true` when git reported no change before the first check and none after the last, with `HEAD` still the same commit; `false` when either look showed one, and when the workspace is no folder of that tree, as an ignored copy is not; `null` when git could not say, as where there is no commit yet, and when a tracked file is marked "assume unchanged" or "skip worktree" (a sparse checkout), since git then does not look at it |
+| `left_out` | The checks of the file this run did not select, in file order, each `{name, blocking, phases}`; empty when all were selected, and never cut |
+| `environment.platform` | Python's name for the system the gate ran on, `sys.platform`: `linux`, `win32` |
+| `definition`, on a check entry and so on each line of `results.jsonl` | A SHA-256, in hexadecimal, over what the check is |
+
+- **A change** is one to a tracked file, staged or not, or an untracked file that is not ignored,
+  anywhere in the repository, submodules included. A setting that hides untracked files, such as
+  `status.showUntrackedFiles`, does not apply. **Ignored files are not looked at**, whichever rule
+  ignores them, the user's own ignore file included. A record folder inside the repository is such an
+  untracked file, so name one outside it.
+- The looks write nothing, the index included, and a git that fails or takes longer than 30 seconds
+  to answer changes no verdict. They ask about the repository the workspace lies in, also when a git
+  hook that started the gate names another in `GIT_DIR`.
+- **`definition`** covers `run`, `independent`, `asset`, `pins` and the names the file writes for
+  the check's environment, each as the file writes it, before `${CONVOY_*}` expands. Every name of
+  `[env]` and of the check's `env` counts, also one of a pair in two cases that the check is not
+  given, since which is given depends on the values. Two machines with their own paths therefore
+  give one check one definition. Of `pins` it takes each path and digest;
+  their order and the case of a digest change nothing, and an empty table is none. A series file
+  convoy writes from a loaded one holds expanded values, so its checks have definitions of their own.
+  The values of the environment are not in it, because a digest of a short secret can be guessed: a
+  changed value is not noticed.
+
+## Which checks a tree has passed — `convoy verify`
+
+`convoy verify [SERIES] --results DIR [--commit REV] [--accepted FILE] [--pass-accepted]
+[--platform NAME] [--phase TAG]... [-w DIR] [--json]` answers, for the tree of one commit and for
+each blocking check, whether a recorded gate shows it passed
+([ADR-0015](../adr/0015-verify-answers-for-a-tree.md)). It runs no command of the series, so it asks
+for no trust, and it writes nothing.
+
+**The question** is about one tree and a set of checks.
+
+- `SERIES` is found and read as `convoy gate` does. It comes from disk and not from `REV`: it is the
+  caller's statement of what has to pass. The report names it, with the SHA-256 of its bytes.
+- `REV` defaults to `HEAD` of the workspace. Two commits with one tree have one answer, and
+  uncommitted work plays no part, except in the series file itself.
+- `--phase` selects as it does for `convoy gate`. Without it every blocking check of the file counts.
+  For one task, ask about its own commit with its phase; for the tree that joins the tasks, ask about
+  that commit without one.
+
+**What counts.** Every file ending in `.json`, in any case, under `DIR` is read, at any depth, so a
+folder of run folders is read as it is. One counts when it is a full envelope with the `outcome`
+`completed` or `blocked`, the `series_id` of the file, the `tree` asked about, the `path_in_tree` of the
+workspace `verify` is asked in, since the commands of a check run there, `clean` true, a `finished_at`
+with an offset and a `platform`. Any other is left aside and reported with its reason, and so are a
+folder with `results.jsonl` and no `envelope.json`, whose gate did not end and names no tree, and a file
+or folder that cannot be opened. In an envelope that counts, an entry is evidence for the check of the
+same `name` and `definition`, with two exceptions, which hide no earlier result and cannot be accepted.
+Its command did not run (`duration_s` `null`), as after a failed pin. Or the check did not block then
+(`blocking` false), so that its isolation was not enforced. One envelope present twice under `DIR`
+counts as two results, which changes no state.
+
+An envelope lists at most 50 checks. It cut its list when `truncated` says so, and also when it lists
+fewer than `counts.selected` or has no such number. The lines of a `results.jsonl` beside it are then
+read instead, if each has the `schema_version` `1` and they are its own: as many as `counts.selected`,
+and each entry it lists equal to one of them. Others are reported and not used, and the envelope still
+counts. A check that such an envelope does not list, that its lines, when used, do
+not have and that `left_out` does not name is a **lost result**: it is `never_run`, whatever older gates
+say, until a later gate on that platform runs it.
+
+**The state of a check**
+
+| State | When |
+|---|---|
+| `green` | On every platform that gave evidence, the latest result, by `finished_at`, passed |
+| `red` | On one of them it did not. Of two that ended at the same time the red one decides |
+| `accepted` | It is red, and each platform whose latest result is red has an acceptance of its own |
+| `never_run` | There is no evidence, or a result is lost |
+
+A later green on Linux does not hide a red on Windows. A timeout is a red like any other, and a later
+result on the same platform takes its place. `--platform NAME` lets only the results of that platform
+count. A red left aside because `clean` was not true changes no state either; when it ended after the
+result that decided, for the check or on its platform, the check's `note` says so, and when. Any other
+file left aside is listed in `left_aside` and changes no state, however new it is.
+
+**Exit codes**, with the word plain mode prints alone on stdout:
+
+| Code | Word | Meaning |
+|---|---|---|
+| `0` | `covered` | Every blocking check asked about is green |
+| `1` | `uncovered` | At least one is red or never ran |
+| `5` | `accepted` | None is red or never ran, and at least one is accepted |
+| `3` | `usage` | The question has no answer: no `--results`, a `DIR` that is no folder, a commit git does not know, a workspace that is no folder of its tree, an unknown phase, no blocking check, a series or acceptance file that cannot be used. `--json` prints the usage envelope of `convoy gate` |
+
+A command line that cannot be read, such as an option without its value, never becomes a question: it
+exits with 2 and prints no word.
+
+An accepted red is a decision somebody signed and not a green, so a caller has to ask for code 5 to
+pass on it. `--pass-accepted` asks for a caller that reads only success or failure: the exit code is
+`0` where it would be `5`, and nothing else changes. It is an option of the command line alone; no
+file turns it on.
+
+**The acceptance file** is TOML, apart from the series file, so that accepting a red does not change
+what is judged:
+
+```toml
+[[accepted]]
+check = "suite"
+tree = "9f2c…"        # the full hash
+definition = "41d0…"  # this and platform as the report prints them for the check
+platform = "win32"
+by = "the person who decided"
+reason = "why the red may stand"
+```
+
+Each value is a non-empty string. A missing key, an unknown one, a check the series file does not
+declare, or two tables for one check, tree, definition and platform is a usage refusal. An acceptance
+that changed nothing is reported as unused. A check that never ran cannot be accepted.
+
+**The report.** In plain mode stderr has a line for each check, with its state and platforms; for a
+red one also the `tree`, `definition` and `platform` an acceptance would need. `--json` prints one
+object:
+
+- `ok` (true only for `covered`), `outcome`, `exit_code` (the code the process ends with),
+  `series_file`, `spec_sha256`, `series_id`, `commit`, `tree`, `phases`, `platform_asked` (`null`
+  without `--platform`) and `convoy_version`;
+- `checks`, one object for each blocking check asked about: `name`, `state`, `independent`, `phases`,
+  `definition`, `platform`, `finished_at`, `source`, `accepted_by`, `accepted_reason`, `results` and
+  `red_results` (how many results counted, and how many of them were red, so that a green after a red
+  is seen), `platforms` and `note`. `source` is the path of the envelope under `DIR`, with forward
+  slashes. `platforms` has one object for each platform that gave evidence: `platform`, `state`,
+  `finished_at`, `source`, `accepted_by` and `accepted_reason`. The check's own five are those of the
+  result that decided, `null` for `never_run`: the latest red without an acceptance, else the latest
+  red, else the latest;
+- `not_asked`, the names of the blocking checks `--phase` left out;
+- `left_aside`, each `{path, reason}`;
+- `unused_acceptances`, each `{check, tree, definition, platform, reason}`, where `reason` says why it
+  changed nothing.
+
+**What it does not notice:**
+
+- a changed value of the environment, the file's or the host's;
+- a changed ignored file, and a submodule that is not checked out, or a file git does not look at
+  inside one;
+- another version of convoy than the one that asks;
+- the content of an `asset`, or of any other file outside the repository that a check runs, unless
+  `pins` lists it: other bytes need another digest there, which is another definition. The `note` of a
+  check says so of an `asset` whose path, once expanded, is not that of a pin;
+- a pinned file that has changed since the gate while its pin has not. No file of a check is opened, and
+  the result stands for the bytes that were pinned;
+- a changed value of a `${CONVOY_*}` variable, since `run` is compared as written;
+- a changed `timeout_seconds` of a check, which is not part of its `definition`.
+
+**Coverage, not authorship.** Any program of the same user can write such a file. Whoever merges runs
+the gate on the merged tree, or takes only envelopes a judge wrote where the implementer cannot. The
+same holds for the acceptance file: with `--pass-accepted`, whoever can write it can pass a red. The
+hook writes no envelope, so its verdicts are no evidence here.
+
+## One gate at a time — the slots of a machine
+
+Gates that run side by side slow each other, until a limit ends a check that would have passed
+alone. So `convoy gate`, `convoy_gate` and `convoy hook` run their checks inside a **slot** of the
+machine, one gate at a time unless its settings say otherwise
+([ADR-0016](../adr/0016-one-gate-at-a-time-on-a-machine.md)). `convoy run` takes no slot.
+
+A gate refuses what it has to refuse and makes its run folder first, and then waits for another gate
+to end. The wait comes before `started_at`, and is no part of `duration_s` or of a check's limit.
+The envelope has `waited_s`: the seconds the gate waited, `0` when a slot was free, `null` when it
+ran without taking one. The brief envelope does not have it. `convoy gate` says on stderr when a
+wait begins, with who holds the slot (process, machine, series, workspace, since when), and when it
+ends. `convoy_gate` and the hook print nothing about it.
+
+### The settings
+
+They are read from `machine.toml` in convoy's per-user directory (`CONVOY_HOME`, default
+`~/.convoy`), whichever way convoy was started, and from two variables of the environment it was
+started with, which win over the file. An empty variable counts as unset. A `CONVOY_HOME` inside the
+repository a gate judges has to be ignored by git, or the files of the queue make `clean` false.
+
+```toml
+[gate]
+slots = 1
+wait_seconds = 600
+```
+
+| Setting | What it decides | Default, and why | What another machine would set |
+|---|---|---|---|
+| `[gate] slots`, `CONVOY_GATE_SLOTS` | How many gates may run their checks at once. A whole number; `0` is no limit | `1`: how many suites a machine can run side by side is known to its owner alone, and a gate that waited says the same as one that ran alone | One with the memory and processors for several suites: that number. One whose gates are short and small: `0` |
+| `[gate] wait_seconds`, `CONVOY_GATE_WAIT_SECONDS` | How long a gate waits for a slot before it runs without one. A whole number; `0` is not at all | No limit: running anyway is what the slot is there to avoid, and whoever started `convoy gate` can see that it waits and interrupt it. The caller of `convoy_gate` sees a silent call until the answer, so a server may want a limit here | A server nobody watches, or one that runs many gates: the longest wait it can afford, such as `600`, so that a gate that hangs holds up the others for that long at most |
+
+- **Who sets it.** The machine's owner in the file, or whoever starts convoy in a variable. No key
+  of a series file does, since two series of one machine could disagree, and a file's `[env]` has no
+  effect on either.
+- **A wrong value.** In a variable it is a usage refusal before any check (exit `3`). The file
+  refuses no gate: a wrong value counts as absent, and so does the whole file when it cannot be read
+  or is no TOML, each with an advisory of kind `slot` that names the file and the key. A key convoy
+  does not know gets one of kind `spec` that names the file. The file is read, and these are told,
+  also when variables set both values. In the envelope they are the last of `advisories`; `convoy
+  gate` prints them on stderr too, and the hook writes them to its log alone.
+- **When the wait ends without a slot,** the gate runs its checks beside the others: `waited_s` is
+  `null` and an advisory of kind `slot` says how long it waited. The hook waits for the shorter of
+  the setting and what its own timeout leaves ([03-serving.md](03-serving.md)).
+- **For whom it holds.** The queue is a folder of the per-user directory,
+  `gate-slots/<machine>-<system>/`, so the limit is per user of a machine: gates of two users, or of
+  two `CONVOY_HOME`, do not wait for each other. On a home that several machines mount, each has its
+  own slots, and `machine.toml` holds for all of them; one that needs other values sets the
+  variables. A Linux that runs inside Windows counts as another machine.
+
+### The queue
+
+- **Order.** Gates take a slot in the order they began to wait. One that ended, was killed or gave
+  up holds nobody back. Nor does one that was suspended: a waiting gate dates its file every few
+  seconds, and one whose date is more than half a minute off is passed over until it goes on, when
+  it has its place again. A clock that was set, or a machine that slept, may upset the order for a
+  moment. A suspended gate that has a slot keeps it, and `wait_seconds` bounds the wait for it.
+- **A slot ends with its gate.** It is a lock the operating system frees when the process ends,
+  however that happens, and a process a check left behind does not keep it. Two gates of one
+  process, as in the MCP server, are two. A waiting gate's file that nobody locks is taken for
+  one its gate left behind when its time is more than a few seconds from now, before or after.
+- **A gate inside a gate does not wait.** A gate that a check starts, at any depth, runs at once
+  while the gates around it still run, with `waited_s` `null` and no advisory; once the nearest has
+  ended, it waits like any other. It knows by
+  `CONVOY_GATE_RUN`, which every gate sets for its checks, also with `slots = 0`, after a wait that
+  ended without a slot, and when no slot could be managed. The value is the path of a file the outer
+  gate keeps locked until it ends. One that is left over, copied or made up is ignored, and that
+  gate waits like any other. A check that starts its command with a cleared environment loses the
+  variable: a gate inside it then waits for its own outer gate, until the limit of the check. A gate
+  that cannot make that file tries for a few seconds, and then sets no variable and says so in an
+  advisory of kind `slot`.
+- **It never decides a verdict.** When the per-user directory cannot be determined, a folder or a
+  file cannot be made, the file system has no locks, or a file of the queue cannot be opened because
+  another program holds it, which is tried again for a few seconds, the gate runs without a slot
+  and an advisory of kind `slot` says why. No exit code changes.
+- **A caller that left.** A `convoy_gate` call that is cancelled while it waits, or whose server is
+  shutting down, leaves the queue and runs no check. One cancelled after its checks started runs to
+  its end.
+- The files of the queue are convoy's own, and what they hold may change in any version.
 
 ## Versioning discipline
 

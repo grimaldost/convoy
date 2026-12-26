@@ -83,14 +83,10 @@ _KNOWN_CHECK_KEYS = frozenset(
         'phases',
         'phases_from',
         'env',
+        'timeout_seconds',
+        'pins',
     }
 )
-# Said of an unread check key instead of the nearest name, when there is more to say.
-_UNREAD_CHECK_KEY_NOTES = {
-    'timeout_seconds': (
-        'a check has no limit of its own, and [governance] timeout_seconds sets it for all checks'
-    ),
-}
 
 
 class SpecError(ValueError):
@@ -202,6 +198,18 @@ class CheckEnv:
 
 
 @dataclass(frozen=True)
+class CheckText:
+    """What a file says a check is, before ``${CONVOY_*}`` expands: the same on every machine."""
+
+    run: str
+    asset: str = ''
+    # As ``Check.pins``, with each path as written.
+    pins: tuple[tuple[str, str], ...] = ()
+    # Every name the file writes for the check, in ``[env]`` and in its own ``env``, sorted.
+    env_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class Check:
     name: str
     run: str
@@ -211,7 +219,7 @@ class Check:
     # enforced at gate time (fail-closed), not at spec-load; empty when unused.
     asset: str = ''
     # Repo-declared repair recipe for THIS check — a command or one-line instruction
-    # appended verbatim to the fix brief when the check fails. The repo knows its
+    # appended verbatim to the fix brief when the check runs and fails. The repo knows its
     # regeneration recipes; without a declared one, whether a fix spawn infers the
     # right command from the failure text is luck. Empty when unused.
     repair_hint: str = ''
@@ -227,9 +235,22 @@ class Check:
     # merged at load. Always a :class:`CheckEnv`, whose text shows no value: a plain
     # mapping given here is copied into one.
     env: CheckEnv = field(default_factory=CheckEnv)
+    # The seconds this check may take, in place of ``[governance] timeout_seconds``; ``None``
+    # for a check that sets none.
+    timeout_seconds: int | None = None
+    # The files this check rests on, each path (expanded) with the SHA-256 its bytes must have,
+    # in lower case; sorted, since a table has no order, and pairs so that the check hashes. A
+    # plain mapping given here is read into them. The files are hashed at gate time
+    # (``interface.pin_probe``).
+    pins: tuple[tuple[str, str], ...] = ()
+    # The text of the file this check was loaded from; ``None`` for one built without a file.
+    # Two checks that run alike are equal, so it takes no part in that. It is what
+    # ``core.coverage.definition`` reads, so a field added there is added here.
+    written: CheckText | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'env', CheckEnv(dict(self.env)))
+        object.__setattr__(self, 'pins', tuple(sorted(dict(self.pins).items())))
 
 
 # What a gate-only invocation waits on a check for when the file names no timeout.
@@ -257,6 +278,14 @@ class GateSpec:
     # knows them beside the tags its checks list (``core.gate.known_phases``). Outside equality
     # because a dumped spec holds neither ``phases_from`` nor ``[[prs]]``.
     pr_phases: tuple[str, ...] = field(default=(), compare=False)
+
+    @property
+    def worst_case_seconds(self) -> int:
+        """How long all the checks take when each one uses the whole of its limit."""
+        return sum(
+            self.timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
+            for check in self.checks
+        )
 
 
 @dataclass(frozen=True)
@@ -608,7 +637,7 @@ def expand_env(
     *,
     refused: re.Pattern[str] = _SHELL_SYNTAX,
 ) -> str:
-    """Expand ``${CONVOY_*}`` references in a check's ``run``, ``asset`` or ``env`` from *env*.
+    """Expand ``${CONVOY_*}`` in a check's ``run`` or ``asset``, an ``env`` value or a pinned path.
 
     Only the braced form of a ``CONVOY_``-prefixed name expands; ``$NAME`` and ``%NAME%``
     pass through untouched, so a command keeps its own shell syntax on either platform,
@@ -756,6 +785,45 @@ def _merged_env(shared: Mapping[str, str], own: Mapping[str, str]) -> dict[str, 
     return {**kept, **own}
 
 
+_SHA256 = re.compile('[0-9A-Fa-f]{64}')
+
+
+def _parse_pins(data: Mapping[str, Any], env: Mapping[str, str], where: str) -> dict[str, str]:
+    """The ``pins`` table of a check: each path expanded, each digest in lower case."""
+    if 'pins' not in data:
+        return {}
+    table = data['pins']
+    if not isinstance(table, Mapping):
+        raise SpecError(
+            f'{where}: {"pins"!r} must be a table of "path" = "sha256", got {type(table).__name__}'
+        )
+    pins: dict[str, str] = {}
+    for written, digest in cast('Mapping[str, Any]', table).items():
+        if not (isinstance(digest, str) and _SHA256.fullmatch(digest)):
+            raise SpecError(
+                f'{where}: the pin of {written!r} must be a SHA-256 digest, 64 hexadecimal '
+                + (
+                    'characters, got a table; a path with a dot has to be quoted'
+                    if isinstance(digest, Mapping)
+                    else f'characters, got {digest!r}'
+                )
+            )
+        path = expand_env(written, env, where, 'pins')
+        if not path.strip():
+            raise SpecError(f'{where}: {"pins"!r} has a blank path')
+        if path in pins:
+            # A table holds one of the two, so the other digest would go unchecked.
+            raise SpecError(f'{where}: {"pins"!r} names {path!r} twice once expanded')
+        pins[path] = digest.lower()
+    return pins
+
+
+def _written_pins(data: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """The ``pins`` table of a check :func:`_parse_pins` has accepted, its paths as written."""
+    table = cast('Mapping[str, str]', data.get('pins', {}))
+    return tuple(sorted((path, digest.lower()) for path, digest in table.items()))
+
+
 def _parse_check(
     data: Mapping[str, Any], index: int, env: Mapping[str, str], shared: Mapping[str, str]
 ) -> Check:
@@ -764,9 +832,9 @@ def _parse_check(
     independent = _require_bool(data, 'independent', where) if 'independent' in data else False
     # A blocking independent check is allowed: its independence is enforced
     # fail-closed at gate time by asset isolation, not forbidden here.
-    asset = _optional_str(data, 'asset', where)
-    if asset is not None:
-        asset = expand_env(asset, env, where, 'asset')
+    written = CheckText(
+        run=_require_str(data, 'run', where), asset=_optional_str(data, 'asset', where) or ''
+    )
     # ``repair_hint`` is prose shown to a model; a ``${...}`` in it stays literal.
     repair_hint = _optional_str(data, 'repair_hint', where)
     phases = _optional_str_tuple(data, 'phases', where)
@@ -776,18 +844,29 @@ def _parse_check(
         if not phase.strip():
             raise SpecError(f'{where}: {"phases"!r} entries must be non-empty')
     name = _require_str(data, 'name', where)
-    run = expand_env(_require_str(data, 'run', where), env, where, 'run')
+    run = expand_env(written.run, env, where, 'run')
+    asset = expand_env(written.asset, env, where, 'asset')
     own = _parse_env(data, env, where, f'{where}.env', check=name)
-    return Check(
+    check = Check(
         name=name,
         run=run,
         blocking=blocking,
         independent=independent,
-        asset='' if asset is None else asset,
+        asset=asset,
         repair_hint='' if repair_hint is None else repair_hint,
         phases=phases,
         env=CheckEnv(_merged_env(shared, own)),
+        timeout_seconds=(
+            _require_positive_int(data, 'timeout_seconds', where)
+            if 'timeout_seconds' in data
+            else None
+        ),
+        pins=tuple(_parse_pins(data, env, where).items()),
     )
+    # The names as the file writes them, not the merged ones: whether a pair in two cases is
+    # kept or one of it dropped depends on the expanded values, which differ by machine.
+    written = replace(written, pins=_written_pins(data), env_names=tuple(sorted({*shared, *own})))
+    return replace(check, written=written)
 
 
 def _parse_pr(data: Mapping[str, Any], index: int) -> PR:
@@ -849,16 +928,18 @@ def _dependency_ordered(prs: Sequence[_PRRow]) -> list[_PRRow]:
 def unmatched_phases(listed: Sequence[str], declared: Set[str]) -> str:
     """What is wrong with a check's *listed* tags when some are in no ``[[prs]]``; else ``''``.
 
-    The words of pre-flight (``core.preflight.check_phases``), which the gate loader says
-    too for a file whose check carries ``phases_from``.
+    The words of pre-flight (``core.preflight.check_phases``), which the loaders say too for
+    a file whose check carries ``phases_from``. *listed* is every tag the check has, so that
+    it is said to gate nothing only when none of them exists.
     """
     unknown = [phase for phase in listed if phase not in declared]
     if not unknown:
         return ''
-    known = ', '.join(sorted(declared)) or '(none)'
+    known = ', '.join(map(repr, sorted(declared))) or '(none)'
+    nothing = ', so this check would gate nothing' if len(unknown) == len(listed) else ''
     return (
-        f'phases {unknown} match no [[prs]].phase, so this check would gate '
-        f'nothing; declared phases: {known}'
+        f'phases {unknown} match no [[prs]].phase of this file{nothing}; correct the spelling, '
+        f'or declare a [[prs]] with that phase (declared phases: {known})'
     )
 
 
@@ -866,7 +947,8 @@ def _refuse_a_tag_no_pr_declares(checks: Sequence[Check], prs: Sequence[_PRRow])
     """Refuse a check that lists a tag no ``[[prs]]`` declares, as pre-flight would.
 
     With ``phases_from`` the gate knows the phases of ``[[prs]]``, so asking for one that a
-    misspelt tag was meant to be would run the other checks and be green.
+    misspelt tag was meant to be would run the other checks and be green. *checks* have their
+    ``phases_from`` resolved, so that one which is wrong in itself has been told first.
     """
     declared = {phase for _, phase, _ in prs}
     for check in checks:
@@ -926,6 +1008,9 @@ def _phases_from(
                 'has a blank phase; give it one'
             )
     gated = tuple(dict.fromkeys((*check.phases, *(phase for _, phase, _ in reached))))
+    # Before the followers: a misspelt tag is the fault, not the PR it would leave out.
+    if fault := unmatched_phases(gated, set(phases)):
+        raise SpecError(f'{where}: {fault}')
     # A red of a check that does not block stops no integration: no PR is left ungated by it.
     if check.blocking:
         _refuse_an_ungated_follower(where, start, gated, prs, first, ordered)
@@ -969,7 +1054,8 @@ def _refuse_an_ungated_follower(
             f'ungated: it follows {followed!r}, which the check gates, and phases_from goes '
             f'by the order of the file. Move the [[prs]] table of {pr_id!r} after that of '
             f"{followed!r}, or list {phase!r} in the check's phases; to leave that PR out on "
-            "purpose, drop phases_from and list the wanted tags in 'phases'"
+            "purpose, drop phases_from and list the wanted tags in 'phases' (the gate then "
+            "forgets that PR's phase unless a check lists it)"
         )
 
 
@@ -1103,22 +1189,18 @@ def _unread_keys(data: Mapping[str, Any]) -> tuple[Advisory, ...]:
     for table in data.get('checks', ()):
         where = f'[[checks]] {table["name"]!r}'
         found.extend(
-            _unread(where, 'key', name, _KNOWN_CHECK_KEYS, _UNREAD_CHECK_KEY_NOTES.get(name))
+            _unread(where, 'key', name, _KNOWN_CHECK_KEYS)
             for name in table
             if name not in _KNOWN_CHECK_KEYS
         )
     return tuple(found)
 
 
-def _unread(
-    where: str, what: str, name: str, known: frozenset[str], note: str | None = None
-) -> Advisory:
-    """The advisory for one unread *name*: *note* when there is one, else the nearest name."""
+def _unread(where: str, what: str, name: str, known: frozenset[str]) -> Advisory:
+    """The advisory for one unread *name*, with the nearest known name when one is close."""
     message = f'convoy does not read the {what} {name!r}'
     near = _nearest(name, known)
-    if note is not None:
-        message += f': {note}'
-    elif near is not None:
+    if near is not None:
         message += f'; did you mean {near!r}?'
     return Advisory(kind='spec', where=where, message=message)
 
@@ -1133,6 +1215,34 @@ def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
     the series and so off a run's report.
     """
     return _unread_keys(tomllib.loads(text))
+
+
+def lookalike_phase_advisories(prs: Sequence[tuple[str, str]]) -> tuple[Advisory, ...]:
+    """A ``spec`` advisory for each set of phases that differ only in case or in end spaces.
+
+    *prs* is ``(id, phase)`` of each ``[[prs]]`` in file order. For a file whose check carries
+    ``phases_from``: the gate then knows each spelling as a phase of its own, so one written
+    for another passes with the checks that do not name a phase, and nothing else says so.
+    A gate spec carries these after the unread names; ``convoy validate`` asks here.
+    """
+    spellings: dict[str, dict[str, list[str]]] = {}
+    for pr_id, phase in prs:
+        if phase.strip():
+            alike = spellings.setdefault(phase.strip().casefold(), {})
+            alike.setdefault(phase, []).append(pr_id)
+    found: list[Advisory] = []
+    for alike in spellings.values():
+        if len(alike) < 2:
+            continue
+        named = ' and '.join(
+            f'{phase!r} (PR {", ".join(map(repr, ids))})' for phase, ids in alike.items()
+        )
+        message = (
+            f'phases {named} differ only in case or in the spaces at their ends, and are '
+            'taken as different phases: a check of one does not gate the other'
+        )
+        found.append(Advisory(kind='spec', where='[[prs]]', message=message))
+    return tuple(found)
 
 
 def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSpec:
@@ -1181,12 +1291,14 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
             )
         seen.add(check.name)
     pr_phases: tuple[str, ...] = ()
+    alike: tuple[Advisory, ...] = ()
     if any('phases_from' in table for table in check_tables):
         rows = _pr_rows(data)
         ordered = _dependency_ordered(rows)
-        _refuse_a_tag_no_pr_declares(checks, rows)
         checks = _resolve_phases_from(check_tables, checks, rows, ordered)
+        _refuse_a_tag_no_pr_declares(checks, rows)
         pr_phases = _pr_tags(rows)
+        alike = lookalike_phase_advisories([(pr_id, phase) for pr_id, phase, _ in rows])
 
     timeout = DEFAULT_GATE_TIMEOUT_SECONDS
     if 'governance' in data:
@@ -1198,7 +1310,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
         id=_require_str(series_table, 'id', '[series]'),
         checks=checks,
         timeout_seconds=timeout,
-        advisories=_unread_keys(data),
+        advisories=(*_unread_keys(data), *alike),
         pr_phases=pr_phases,
     )
 
@@ -1206,11 +1318,11 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
 def _check_table(check: Check) -> dict[str, Any]:
     """One ``[[checks]]`` table for ``dump_series``.
 
-    ``asset``, ``repair_hint``, ``phases`` and ``env`` are omitted when empty (each
-    re-parses as its own empty default), so a check that never used them round-trips to the
-    same minimal table. ``phases`` is the resolved list, so no ``phases_from`` is written.
-    ``env`` is the merged one, values included, so no ``[env]`` is written: the dump is a
-    series file, not a record.
+    ``asset``, ``repair_hint``, ``phases``, ``env`` and ``pins`` are omitted when empty, and
+    ``timeout_seconds`` when unset (each re-parses as its own default), so a check that never
+    used them round-trips to the same minimal table. ``phases`` is the resolved list, so no
+    ``phases_from`` is written. ``env`` is the merged one, values included, so no ``[env]`` is
+    written: the dump is a series file, not a record.
     """
     table: dict[str, Any] = {
         'name': check.name,
@@ -1226,6 +1338,10 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['phases'] = list(check.phases)
     if check.env:
         table['env'] = dict(check.env)
+    if check.timeout_seconds is not None:
+        table['timeout_seconds'] = check.timeout_seconds
+    if check.pins:
+        table['pins'] = dict(check.pins)
     return table
 
 

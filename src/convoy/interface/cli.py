@@ -1,5 +1,6 @@
 """convoy command-line interface."""
 
+import errno
 import json
 import os
 import sys
@@ -16,10 +17,12 @@ from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
+    GateSpec,
     Series,
     SpecError,
     load_gate_spec,
     load_series,
+    lookalike_phase_advisories,
     unread_key_advisories,
 )
 from convoy.interface.drivers.headless import (
@@ -36,7 +39,6 @@ from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
-    JUDGE_MIN_WAIT_SECONDS,
     advisory_only_detail,
     find_gate_spec,
     gate_brief_envelope,
@@ -47,6 +49,7 @@ from convoy.interface.gate_service import (
     gated_tree,
     judged_target,
     load_gate_spec_file,
+    machine_slots,
     oracles_root_for,
     resolve_gate_spec,
     run_gate,
@@ -55,8 +58,9 @@ from convoy.interface.gate_service import (
     working_tree_of,
 )
 from convoy.interface.git import Git, GitError
-from convoy.interface.hook import run_hook
-from convoy.interface.preflight_probe import preflight
+from convoy.interface.hook import run_hook, slot_wait_seconds, time_to_spare
+from convoy.interface.preflight_probe import check_pins, preflight
+from convoy.interface.proc import DRAIN_LIMIT_SECONDS, KILL_LIMIT_SECONDS
 from convoy.interface.reporter import NullReporter, Reporter, StderrReporter
 from convoy.interface.run_service import (
     PreflightError,
@@ -72,6 +76,8 @@ from convoy.interface.run_summary import (
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
 from convoy.interface.streams import harden_std_streams, say
+from convoy.interface.verify_service import read_series, verify_lines, verify_report
+from convoy.interface.verify_service import verify as verify_tree
 from convoy.interface.workspace_lock import (
     WorkspaceBusyError,
     lock_ownership,
@@ -213,8 +219,10 @@ def _validate_gate_only_or_exit(
     the pair of refusals ``convoy gate`` can decide from the spec alone: a selection with
     no blocking check assures nothing, and a blocking independent check whose oracle is
     in-tree or absent makes the gate self-graded. Both are told before the checks cost
-    anything, in the gate's own words. The refusals that depend on a selection are left to
-    the gate, which alone takes ``--phase`` and ``--check``.
+    anything, in the gate's own words, and with them a pinned file outside the workspace that
+    is not as pinned: a problem for a check that blocks, an advisory for one that does not. The
+    refusals that depend on a selection are left to the gate, which alone takes ``--phase`` and
+    ``--check``.
 
     When both loaders refuse, the gate loader's reason is reported for a file with
     ``[[checks]]`` and neither ``[branches]`` nor ``[[prs]]`` (:func:`_declares_a_gate`), and
@@ -246,50 +254,79 @@ def _validate_gate_only_or_exit(
         raise typer.Exit(EXIT_USAGE)
     target = _workspace_or_exit(workspace)
     refused = [result for check in spec.checks if (result := isolation_result(target, check))]
-    if refused:
-        problems = [
-            Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
-            for r in refused
-        ]
+    problems = [
+        Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
+        for r in refused
+    ]
+    pin_problems, pin_advisories = check_pins(spec.checks, target)
+    problems += pin_problems
+    if pin_advisories:
+        say(format_advisories(pin_advisories))
+    if problems:
         say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
-    warning = _gate_budget_warning(len(spec.checks), spec.timeout_seconds)
+    warning = _gate_budget_warning(spec)
     if warning:
         say(warning)
     typer.echo('ok (gate-only)')
 
 
-def _gate_budget_warning(checks: int, timeout_seconds: int) -> str:
-    """The advisory for a gate whose worst case passes the budget, or ``''``.
+# With less than this for its two waits, a firing of the hook hardly ever meets the end of
+# another gate.
+_LEAST_WAIT_SECONDS = 60
 
-    The threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into
-    and the hook plans its wait against, not the bare hook timeout: a gate between the two
-    fits the timeout but leaves a firing that finds the tree busy too little time to wait.
+
+def _gate_budget_warning(spec: GateSpec) -> str:
+    """The advisory for a gate that leaves a firing of the hook too little time, or ``''``.
+
+    One threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into, not
+    the bare hook timeout: a gate between the two fits the timeout but leaves a firing that
+    finds another gate running little time to wait, or none. How much is the hook's own plan
+    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file. It keeps time to
+    end each check, so many short ones may use it up inside the budget: the other threshold is
+    ``_LEAST_WAIT_SECONDS`` of it.
 
     The hook consequence is stated conditionally: only the project's own spec ever runs
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
     argument, is bounded by its checks' own timeouts alone.
     """
-    worst_case = checks * timeout_seconds
-    if worst_case <= GATE_BUDGET_SECONDS:
+    worst_case = spec.worst_case_seconds
+    spare = time_to_spare(worst_case, len(spec.checks))
+    over = worst_case > GATE_BUDGET_SECONDS
+    if not over and spare >= _LEAST_WAIT_SECONDS:
         return ''
     found = (
-        f'warning: {checks} checks x timeout_seconds = {timeout_seconds} is {worst_case} s, '
-        f'over the {GATE_BUDGET_SECONDS} s a gate may use of the {HOOK_TIMEOUT_SECONDS} s '
-        'hook timeout'
+        f'warning: the limits of the {len(spec.checks)} check(s) add up to {worst_case} s, '
+        f'{"over" if over else "within"} the {GATE_BUDGET_SECONDS} s a gate may use of the '
+        f'{HOOK_TIMEOUT_SECONDS} s hook timeout'
     )
+    if not over:
+        found += f', but their number leaves a firing less than {_LEAST_WAIT_SECONDS} s to wait'
     if worst_case > HOOK_TIMEOUT_SECONDS:
         consequence = 'Claude Code kills a hook that outlasts the timeout without a word'
     else:
+        ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
         consequence = (
-            f'the rest holds {HOOK_MARGIN_SECONDS} s for the hook itself and at least '
-            f'{JUDGE_MIN_WAIT_SECONDS} s for a firing to wait while another firing gates the '
-            'same tree, so with this gate such a firing waits less, or not at all, and gives up'
+            f'the rest holds {HOOK_MARGIN_SECONDS} s for the hook itself and {ending:g} s to end '
+            'checks that pass their limit, so '
         )
+        if spare:
+            consequence += (
+                f'a firing can wait {spare:g} s in all: {slot_wait_seconds(spare):g} s for a slot '
+                'of the machine, after which it runs its gate without one, and at least '
+                f'{spare - slot_wait_seconds(spare):g} s for another firing that gates the same '
+                'tree, after which it gives up'
+            )
+        else:
+            consequence += (
+                'a firing does not wait: it runs beside another gate of the machine, and gives '
+                'up when another firing gates the same tree'
+            )
     return (
         f"{found}: if this file is the project's hook spec, {consequence}. "
         'A file only ever given to convoy_gate, or to `convoy gate` as an argument, never '
-        'runs under the hook timeout. Lower timeout_seconds or split the checks.'
+        'runs under the hook timeout. Lower timeout_seconds, or have fewer checks in the file: '
+        'merge short ones, or move some to another file.'
     )
 
 
@@ -343,21 +380,26 @@ def validate(
 ) -> None:
     """Validate a series without running it: structure, model resolution, paths, gate isolation.
 
-    The filesystem checks — ``[paths]`` existence, ``outputs`` out-of-tree, and
-    independent-check asset isolation — are evaluated against ``--workspace`` (default:
-    the current directory), so validate against the same tree you will run against.
+    The filesystem checks — ``[paths]`` existence, ``outputs`` out-of-tree,
+    independent-check asset isolation, and pinned files outside the workspace — are
+    evaluated against ``--workspace`` (default: the current directory), so validate against
+    the same tree you will run against.
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
     would refuse while a check is scoped, a top-level name or check key convoy does not
-    read) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the
-    exit stays 0, because an advisory describes an unusual series, not an invalid one.
+    read, a pinned file that is not as pinned for a check that does not block, and with
+    ``phases_from`` phases that differ only in case or end spaces) print to
+    stderr and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0,
+    because an advisory describes an unusual series, not an invalid one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
     input ``convoy gate`` accepts — is validated as the gate it is rather than rejected
     as a series missing its orchestration sections. It gets the two refusals that stay
     decidable without a run, both in ``convoy gate``'s own words: the selection must
     contain a blocking check, and every blocking independent check must back its
-    isolation. Stdout then says ``ok (gate-only)``, naming the narrower answer.
+    isolation. It is refused too, as a series is, when a check that blocks pins a file outside
+    the workspace that is not as pinned. Stdout otherwise says ``ok (gate-only)``, naming the
+    narrower answer.
 
     The narrower answer is only ever given to a file that is actually gate-shaped. A
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is an
@@ -375,14 +417,26 @@ def validate(
     except SpecError as series_error:
         _validate_gate_only_or_exit(text, workspace, series_error, series_file)
         return
-    report = preflight(series, _workspace_or_exit(workspace))
-    # The unread keys and the unlisted phases are said here alone, not by the pre-flight, so
-    # no run report has them.
-    advisories = (*unread_key_advisories(text), *report.advisories, *unlisted_phases(series))
+    target = _workspace_or_exit(workspace)
+    report = preflight(series, target)
+    pin_problems, pin_advisories = check_pins(series.checks, target)
+    rows = [(pr.id, pr.phase) for pr in series.prs]
+    # Look-alike phases matter where the gate knows the phases of [[prs]]: with phases_from.
+    alike = lookalike_phase_advisories(rows) if series.pr_phases else ()
+    # What these add to the pre-flight's own advisories is said here alone, so no run report
+    # has it.
+    advisories = (
+        *unread_key_advisories(text),
+        *alike,
+        *report.advisories,
+        *unlisted_phases(series),
+        *pin_advisories,
+    )
     if advisories:
         say(format_advisories(advisories))
-    if not report.clean:
-        say(format_problems(report.problems))
+    problems = (*report.problems, *pin_problems)
+    if problems:
+        say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
     typer.echo('ok')
 
@@ -412,6 +466,42 @@ def _gate_usage_exit(
     return typer.Exit(EXIT_USAGE)
 
 
+def _note_the_hooks_decision(spec_path: Path, target: Path) -> None:
+    """Say on stderr when the hook would not run the discovered *spec_path* as it stands.
+
+    A discovered project spec is used here because the operator asked; the hook would not run
+    it until the project is trusted, and a silent difference between the two surfaces is
+    exactly what an operator cannot see. The note describes the hook's own decision
+    (``judged_target``), fallback included.
+    """
+    try:
+        hooked = judged_target(spec_path, target, os.environ)
+        decision = hooked.decision
+        hint = trust_hint(hooked.workspace, os.environ)
+    except (OSError, UnicodeDecodeError, SpecError) as exc:
+        hooked, decision, hint = None, None, ''
+        say(f'note: {exc}')
+    status = 'untrusted' if decision is None else decision.status
+    if status == 'trusted' and hooked is not None and hooked.fallback_from is not None:
+        judged = gated_tree(hooked, working_tree_of(target) or target.resolve())
+        say(
+            f'note: {spec_path} is not vouched for, so the hook judges {judged} with '
+            f'{hooked.spec} instead',
+        )
+    elif status == 'differs' and decision is not None:
+        say(
+            f"note: this worktree's gate spec differs from the one trusted for "
+            f'{decision.anchor}; the hook refuses it until the two match (commit the '
+            f'trusted spec where the worktree is made from)',
+        )
+    elif status == 'changed':
+        say(
+            f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}',
+        )
+    elif status != 'trusted' and decision is not None:
+        say(f'note: the hook is not armed for this project; to arm it, {hint}')
+
+
 @app.command()
 def gate(
     series_file: Annotated[
@@ -438,7 +528,8 @@ def gate(
             '--phase',
             help=(
                 'Run the checks a PR carrying this phase tag would be gated on — the '
-                'unscoped checks plus the ones scoped to it. Repeatable (tags union). '
+                'unscoped checks plus the ones scoped to it. Repeatable: the tags union, '
+                'and a tag no blocking check covers is refused. '
                 'Without it and without --check, the whole gate runs. A tag that no check '
                 'declares, nor [[prs]] in a file with phases_from, is refused (usage), not '
                 'silently narrowed to a green.'
@@ -561,7 +652,14 @@ def gate(
     the run's own: 0 green (a non-blocking red advises without blocking), 1 blocking
     red, 3 usage. The run leaves a folder outside the workspace with each check's whole
     output (``--log-dir``); a gate that is stopped leaves its finished checks there.
-    Convoy writes nothing to the workspace and takes no lock — but the
+
+    One gate of this user runs at a time on a machine unless its settings say otherwise
+    (``CONVOY_GATE_SLOTS``, or ``slots`` under ``[gate]`` in ``~/.convoy/machine.toml``). A gate
+    that finds another one running waits, without a limit unless one is set
+    (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
+    and how long it waited, and reports the wait in ``waited_s``.
+
+    Convoy writes nothing to the workspace and does not lock it — but the
     check commands run in the tree and may write (caches, build output), so do not gate
     a workspace a ``convoy run`` is actively driving: beyond gating whatever that
     driver has checked out, the run's commit step stages the whole tree and can commit
@@ -624,38 +722,20 @@ def gate(
     for advisory in spec.advisories:
         say(f'gate spec: {advisory.where}: {advisory.message}')
     if series_file is None:
-        # A discovered project spec runs here because the operator asked; the hook would
-        # not run it until the project is trusted, and a silent difference between the
-        # two surfaces is exactly what an operator cannot see. Say so.
-        # The note describes the hook's own decision (`judged_target`), fallback included.
-        try:
-            hooked = judged_target(spec_path, target, os.environ)
-            decision = hooked.decision
-            hint = trust_hint(hooked.workspace, os.environ)
-        except SpecError as exc:
-            hooked, decision, hint = None, None, ''
-            say(f'note: {exc}')
-        status = 'untrusted' if decision is None else decision.status
-        if status == 'trusted' and hooked is not None and hooked.fallback_from is not None:
-            judged = gated_tree(hooked, working_tree_of(target) or target.resolve())
-            say(
-                f'note: {spec_path} is not vouched for, so the hook judges {judged} with '
-                f'{hooked.spec} instead'
-            )
-        elif status == 'differs' and decision is not None:
-            say(
-                f"note: this worktree's gate spec differs from the one trusted for "
-                f'{decision.anchor}; the hook refuses it until the two match (commit the '
-                f'trusted spec where the worktree is made from)'
-            )
-        elif status == 'changed':
-            say(f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}')
-        elif status != 'trusted' and decision is not None:
-            say(f'note: the hook is not armed for this project; to arm it, {hint}')
+        _note_the_hooks_decision(spec_path, target)
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir, tell=say)
     try:
-        outcome = run_gate(spec, target, phases, names=tuple(check or ()), recorder=recorder)
+        slots = machine_slots(os.environ, tell=say)
+        outcome = run_gate(
+            spec,
+            target,
+            phases,
+            names=tuple(check or ()),
+            recorder=recorder,
+            tree_facts=True,
+            turn=slots.turn,
+        )
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
     except OSError as exc:
@@ -685,6 +765,160 @@ def gate(
     else:
         typer.echo('blocked' if outcome.verdict.blocking_red else 'completed')
     raise typer.Exit(outcome.exit_code)
+
+
+def _verify_usage_exit(exc: Exception, json_summary: bool, series_id: str | None) -> typer.Exit:
+    """Report a question ``convoy verify`` cannot answer; stdout says ``usage`` or the envelope."""
+    say(str(exc))
+    envelope = gate_usage_envelope(exc, error_kind=error_kind(exc), series_id=series_id)
+    typer.echo(json.dumps(envelope) if json_summary else 'usage')
+    return typer.Exit(EXIT_USAGE)
+
+
+@app.command()
+def verify(
+    series_file: Annotated[
+        Path | None,
+        typer.Argument(
+            help=(
+                'The file whose blocking checks have to pass, read from disk and not from the '
+                'commit. Omitted, the project gate spec is found as `convoy gate` finds it.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    _series_flag: _RejectedSeriesFlag = None,
+    results: Annotated[
+        str | None,
+        typer.Option(
+            '--results',
+            metavar='DIR',
+            help=(
+                'The folder with the recorded gates. Every .json file under it is read, at any '
+                'depth: the folders of --log-dir and $CONVOY_GATE_LOG_ROOT as they are, or '
+                'saved --json output. Required.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    commit: Annotated[
+        str,
+        typer.Option(
+            '--commit',
+            metavar='REV',
+            help='The commit whose tree is asked about. Commits with one tree have one answer.',
+        ),
+    ] = 'HEAD',
+    accepted: Annotated[
+        Path | None,
+        typer.Option(
+            '--accepted',
+            metavar='FILE',
+            help=(
+                'A TOML file of [[accepted]] tables, each a red somebody signed for: check, '
+                'tree, definition, platform, by and reason. The report of a red prints the '
+                'values it needs.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    pass_accepted: Annotated[
+        bool,
+        typer.Option(
+            '--pass-accepted',
+            help=(
+                'Exit 0 where the code would be 5, for a caller that reads only success or '
+                'failure. The word stays accepted. Whoever can write the acceptance file can '
+                'then pass a red.'
+            ),
+        ),
+    ] = False,
+    platform: Annotated[
+        str | None,
+        typer.Option(
+            '--platform',
+            metavar='NAME',
+            help=(
+                "Count only results from this platform, by Python's name for it (linux, win32). "
+                'Without it all count, and a red on any of them stands.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    phase: Annotated[
+        list[str],
+        typer.Option(
+            '--phase',
+            help=(
+                'Ask only about the checks a PR carrying this phase tag is gated on. '
+                'Repeatable: the tags union, and a tag no blocking check covers is refused. '
+                'Without it, every blocking check of the file.'
+            ),
+        ),
+    ]
+    | None = None,
+    workspace: Annotated[
+        Path | None, typer.Option('--workspace', '-w', help=_WORKSPACE_HELP)
+    ] = None,
+    json_summary: Annotated[
+        bool,
+        typer.Option(
+            '--json',
+            help='Print the report to stdout as one JSON object, instead of the outcome word.',
+        ),
+    ] = False,
+) -> None:
+    """Say which blocking checks the tree of a commit has passed, from recorded gates.
+
+    A result counts for a check when a gate recorded it in that tree, in the folder of the
+    workspace, clean from before the first check to after the last, and the check blocked then
+    and is still defined as it was. The latest result
+    on each platform decides, and a red on one platform is not hidden by a green on another.
+    What does not count is reported with its reason.
+
+    Stdout carries one word, or one JSON object under --json, and the exit code says the same:
+    0 covered, every blocking check green; 1 uncovered, at least one red or never run; 5
+    accepted, no red but those somebody signed for in --accepted; 3 usage.
+
+    The answer is coverage and not authorship: any program of the same user can write such a
+    file. Whoever merges runs the gate on the merged tree, or takes only envelopes a judge
+    wrote where the implementer cannot. The same holds for the acceptance file.
+
+    No command of the series is run and nothing is written.
+    """
+    series_id = None
+    try:
+        if not results:
+            raise GateUsageError('--results DIR is required: the folder with the recorded gates')
+        target = (Path.cwd() if workspace is None else workspace).absolute()
+        if not target.is_dir():
+            raise NotADirectoryError(
+                errno.ENOTDIR, 'the workspace is not an existing directory', str(target)
+            )
+        series = read_series(series_file, target, os.environ)
+        series_id = series.spec.id
+        say(f'series file {series.path} (sha256 {series.sha256})')
+        for advisory in series.spec.advisories:
+            say(f'gate spec: {advisory.where}: {advisory.message}')
+        if series_file is None:
+            _note_the_hooks_decision(series.path, target)
+        answer = verify_tree(
+            series,
+            target,
+            Path(results),
+            commit=commit,
+            accepted=accepted,
+            phases=tuple(phase or ()),
+            platform=platform,
+        )
+    except (OSError, UnicodeDecodeError, SpecError, GateUsageError, GitError) as exc:
+        raise _verify_usage_exit(exc, json_summary, series_id) from exc
+    report = verify_report(answer, pass_accepted=pass_accepted)
+    if not json_summary:
+        for line in verify_lines(answer):
+            say(line)
+    typer.echo(json.dumps(report) if json_summary else report['outcome'])
+    raise typer.Exit(report['exit_code'])
 
 
 def _emit_failure_json(
@@ -1097,7 +1331,8 @@ def hook() -> None:
     it may not stop yet — one repair round, then it may stop; read-only subagents are
     not gated. On ``PostToolUse`` for ``Agent``/``Task`` (the messenger, synchronous
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
-    shown to the orchestrator, its cue to dispatch a fix subagent. Nothing happens
+    shown to the orchestrator, its cue to dispatch a fix subagent. When every blocking red is
+    a failed pin, neither leg asks for a fix: the brief is the operator's. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
     upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
     ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this
@@ -1107,7 +1342,9 @@ def hook() -> None:
     the judged tree when it is not the one the agent worked in. A gate that cannot run is
     exit 2 with a one-line reason, and so is a firing that waits out its bound for
     another firing gating the same tree (``.convoy/judge.lock``): up to 600 s, less when
-    its own gate's worst case needs the time. A ``[convoy-phase: <tag>]`` marker in the
+    its own gate's worst case needs the time. Before that it waits for a slot of the
+    machine, as ``convoy gate`` does but no longer than its timeout leaves, and runs its gate
+    without one when none came free. A ``[convoy-phase: <tag>]`` marker in the
     subagent's brief scopes the gate. Every firing appends one JSON line to
     ``.convoy/hook.log`` (a worktree's, to its anchor's). Exit codes are the hook
     protocol's (0 silent, 2 feedback), not convoy's.

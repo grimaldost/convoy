@@ -38,7 +38,7 @@ class Problem:
     """One reason a series is not runnable, located for a human to fix.
 
     ``kind`` is a coarse category (``governance`` | ``dag`` | ``prompt`` | ``paths`` |
-    ``isolation`` | ``phases``); ``where`` names the offending section; ``message``
+    ``isolation`` | ``pins`` | ``phases``); ``where`` names the offending section; ``message``
     explains it.
     """
 

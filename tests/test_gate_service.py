@@ -21,6 +21,7 @@ import pytest
 
 from convoy import __version__
 from convoy.core.advisory import Advisory
+from convoy.core.coverage import definition
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
@@ -31,7 +32,7 @@ from convoy.core.gate import (
     repair_brief,
 )
 from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
-from convoy.interface import gate_service
+from convoy.interface import gate_service, tree_probe
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_runner import SubprocessGateRunner
@@ -193,10 +194,17 @@ def _pin_host(
     lang: str | None = 'C.UTF-8',
     lc_all: str | None = None,
     lc_ctype: str | None = 'C.UTF-8',
+    platform: str = 'linux',
 ) -> HostFacts:
     """Replace the one helper the envelope reads the host through, so a test names its host."""
     facts = HostFacts(
-        windows=windows, shell=shell, bash=bash, lang=lang, lc_all=lc_all, lc_ctype=lc_ctype
+        windows=windows,
+        shell=shell,
+        bash=bash,
+        lang=lang,
+        lc_all=lc_all,
+        lc_ctype=lc_ctype,
+        platform=platform,
     )
     monkeypatch.setattr(gate_service, 'host_facts', lambda: facts)
     return facts
@@ -247,8 +255,11 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'phases': [],
                 'exit_code': 0,
                 'timed_out': False,
+                'timeout_seconds': 60,
+                'pin_failed': False,
                 'detail': '',
                 'command': _OK,
+                'definition': definition(_check('any', _OK)),
                 'env_names': [],
                 'output_tail': '',
                 'output_truncated': False,
@@ -262,8 +273,11 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'phases': ['core'],
                 'exit_code': 1,
                 'timed_out': False,
+                'timeout_seconds': 60,
+                'pin_failed': False,
                 'detail': envelope['checks'][1]['detail'],
                 'command': _RED,
+                'definition': definition(_check('any', _RED)),
                 'env_names': [],
                 'output_tail': 'stderr:\nboom-marker',
                 'output_truncated': False,
@@ -279,10 +293,16 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             'lang': 'C.UTF-8',
             'lc_all': None,
             'lc_ctype': 'C.UTF-8',
+            'platform': 'linux',
         },
         'advisories': [],
         'truncated': {'any': False, 'checks': 0},
+        'waited_s': None,
         'head': 'f' * 40,
+        'tree': None,
+        'path_in_tree': None,
+        'clean': None,
+        'left_out': [{'name': 'later-only', 'blocking': True, 'phases': ['later']}],
         'log_dir': None,
         'exit_code': EXIT_BLOCKED,
         'convoy_version': __version__,
@@ -304,6 +324,7 @@ def test_envelope_environment_is_the_hosts_shell_facts(
         lang=None,
         lc_all='pt_BR.UTF-8',
         lc_ctype=None,
+        platform='win32',
     )
     spec = _spec(_check('a', _OK))
     envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
@@ -313,6 +334,7 @@ def test_envelope_environment_is_the_hosts_shell_facts(
         'lang': None,
         'lc_all': 'pt_BR.UTF-8',
         'lc_ctype': None,
+        'platform': 'win32',
     }
 
 
@@ -416,10 +438,9 @@ def test_head_commit_is_null_when_git_is_absent(
 def test_head_commit_is_null_when_git_hangs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def hang(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(cmd='git', timeout=1)
-
-    monkeypatch.setattr(gate_service.subprocess, 'run', hang)
+    _commit_one_file(tmp_path)
+    monkeypatch.setattr(tree_probe, 'GIT', (_PY, '-c', 'import time; time.sleep(30)'))
+    monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 0.5)
     assert head_commit(tmp_path) is None
 
 
@@ -431,6 +452,7 @@ def test_host_facts_read_the_real_host() -> None:
     assert facts.lang == os.environ.get('LANG')
     assert facts.lc_all == os.environ.get('LC_ALL')
     assert facts.lc_ctype == os.environ.get('LC_CTYPE')
+    assert facts.platform == sys.platform
 
 
 def test_brief_envelope_does_not_carry_the_environment(tmp_path: Path) -> None:
@@ -1419,6 +1441,65 @@ def test_a_phase_no_check_covers_is_named_with_what_would_cover_it(tmp_path: Pat
     message = str(refused.value)
     assert "no check covers phase 'a'" in message
     assert 'a blocking check with no phases, or one that lists it' in message
+
+
+def _advising(name: str, extra: str = '') -> str:
+    return _table(name, extra).replace('blocking = true', 'blocking = false')
+
+
+def test_a_phase_no_check_covers_is_refused_beside_one_that_is_covered(tmp_path: Path) -> None:
+    spec = _phased_file(_table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(EmptySelectionError) as refused:
+        run_gate(spec, tmp_path, phases=('a', 'b'))
+
+    message = str(refused.value)
+    assert "no check covers phase 'a'" in message
+    assert "'b'" not in message
+
+
+@pytest.mark.parametrize('phases', [('a',), ('a', 'b')], ids=['alone', 'beside a covered one'])
+def test_a_phase_only_advising_checks_cover_is_named(
+    tmp_path: Path, phases: tuple[str, ...]
+) -> None:
+    spec = _phased_file(_advising('lint'), _table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(AdvisoryOnlySelectionError) as refused:
+        run_gate(spec, tmp_path, phases=phases)
+
+    message = str(refused.value)
+    assert "no blocking check covers phase 'a', only advising ones" in message
+    assert 'a blocking check with no phases, or one that lists it' in message
+
+
+def test_every_uncovered_phase_asked_for_is_named_at_once(tmp_path: Path) -> None:
+    spec = _phased_file(
+        _table('later', 'phases_from = "b"\n'),
+        _advising('lint', 'phases = ["c"]\n'),
+        prs=('a', 'c', 'b'),
+    )
+
+    with pytest.raises(AdvisoryOnlySelectionError) as refused:
+        run_gate(spec, tmp_path, phases=('a', 'c', 'b', 'a'))
+
+    message = str(refused.value)
+    assert "no check covers phase 'a'," in message
+    assert "no blocking check covers phase 'c', only advising ones," in message
+    assert "'b'" not in message
+
+
+@pytest.mark.parametrize('prs', [('api', 'Api', 'z'), ('api', 'api ', 'z')], ids=['case', 'spaces'])
+def test_phases_that_differ_only_in_case_or_end_spaces_are_told_in_the_envelope(
+    tmp_path: Path, prs: tuple[str, ...]
+) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases_from = "z"\n'), prs=prs)
+
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+
+    [told] = [a for a in envelope['advisories'] if a['kind'] == 'spec']
+    for phase in prs[:2]:
+        assert f'{phase!r} (PR {"pr-" + phase!r})' in told['message']
+    assert envelope['exit_code'] == EXIT_OK
 
 
 def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path) -> None:

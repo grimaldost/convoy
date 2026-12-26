@@ -10,13 +10,14 @@ stderr, or both) — so a fix loop has something to re-brief with.
 
 Checks run under a sanitized environment (:func:`gate_env`): the host env minus the
 variables that make a Python launcher print an environment-mismatch warning, which would
-otherwise add a launcher warning to the stderr tail in ``detail``, and then the variables the
-series file sets for the check (``Check.env``).
+otherwise add a launcher warning to the stderr tail in ``detail``, then the variables the
+series file sets for the check (``Check.env``), and last what a gate tells its checks itself.
 """
 
 import os
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
@@ -24,6 +25,7 @@ from typing import Protocol
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
 from convoy.interface.fs_probe import isolation_result
+from convoy.interface.pin_probe import pin_result
 from convoy.interface.proc import ProcResult, run_with_timeout
 
 # How much of a failing command's captured output to keep in the detail. Enough
@@ -52,6 +54,7 @@ def gate_env(
     environ: Mapping[str, str] | None = None,
     set_by_file: Mapping[str, str] = MappingProxyType({}),
     *,
+    last: Mapping[str, str | None] = MappingProxyType({}),
     windows: bool = os.name == 'nt',
 ) -> dict[str, str]:
     """The host environment minus the launcher variables, then what the file sets for a check.
@@ -61,8 +64,9 @@ def gate_env(
     the platform variables, and whatever the repo's own tooling reads. Windows reads names
     without case, so there a file's name replaces the host's in any case instead of standing
     beside it, and of two spellings the file writes with one value the first is given; on POSIX
-    they are two variables. Defaults to ``os.environ`` and this platform, and takes both so the
-    behaviour is testable without changing either.
+    they are two variables. Then *last*, what convoy itself tells the check, which the file
+    cannot replace; ``None`` takes a variable away. Defaults to ``os.environ`` and this
+    platform, and takes both so the behaviour is testable without changing either.
     """
     source = os.environ if environ is None else environ
     if windows:
@@ -70,13 +74,18 @@ def gate_env(
         for name, value in set_by_file.items():
             spelled.setdefault(name.upper(), (name, value))
         set_by_file = dict(spelled.values())
-    taken = {name.upper() for name in set_by_file} if windows else frozenset()
-    kept = {
-        key: value
-        for key, value in source.items()
-        if key not in _ENV_STRIP and key.upper() not in taken
+    stripped = {key: value for key, value in source.items() if key not in _ENV_STRIP}
+    env = {**_without(stripped, set_by_file, windows=windows), **set_by_file}
+    told = {name: value for name, value in last.items() if value is not None}
+    return {**_without(env, last, windows=windows), **told}
+
+
+def _without(env: Mapping[str, str], names: Iterable[str], *, windows: bool) -> dict[str, str]:
+    """*env* less *names*, compared as this platform compares the names of variables."""
+    taken = {name.upper() for name in names} if windows else frozenset(names)
+    return {
+        key: value for key, value in env.items() if (key.upper() if windows else key) not in taken
     }
-    return {**kept, **set_by_file}
 
 
 class GateRunner(Protocol):
@@ -100,18 +109,25 @@ class CheckRecorder(Protocol):
 
 class SubprocessGateRunner:
     def __init__(
-        self, timeout_seconds: float = 300.0, recorder: CheckRecorder | None = None
+        self,
+        timeout_seconds: float = 300.0,
+        recorder: CheckRecorder | None = None,
+        last_env: Mapping[str, str | None] = MappingProxyType({}),
     ) -> None:
         self._timeout_seconds = timeout_seconds
         self._recorder = recorder
+        self._last_env = last_env
 
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]:
         """Run each check's ``run`` command in ``workspace``, in order.
 
+        A check runs under its own ``timeout_seconds``, else under the runner's.
         A blocking independent check is first guarded by
         ``isolation_result(workspace, check)``: if that returns a
         ``CheckResult``, isolation failed, so the command is **not** run and that
-        failing result is recorded (fail-closed). Otherwise the command runs via
+        failing result is recorded (fail-closed). Then the files the check pins are
+        hashed, and ``pin_result(workspace, check)`` does the same for one that is not
+        as pinned. Otherwise the command runs via
         ``run_with_timeout`` under :func:`gate_env` — the host environment minus
         the variables that would make a launcher print a mismatch warning ahead
         of the check's own output, with the check's ``env`` over it.
@@ -119,24 +135,34 @@ class SubprocessGateRunner:
         nonzero. On a red the ``detail`` is a short, useful note (the timeout, or
         the tail of stderr/stdout); on a pass it is empty. Every command that ran also
         records its wall time in ``duration_s`` and the labelled tails of its output in
-        ``output_tail``, on a pass as on a red; an isolation-refused result keeps
-        ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
+        ``output_tail``, on a pass as on a red; the result of a command that was not run
+        keeps ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
         output goes to it and every finished check is reported to it before the next one
         starts. Returns one ``CheckResult`` per check, in the given order.
         """
         results: list[CheckResult] = []
         for position, check in enumerate(checks, start=1):
-            # Fail-closed: never run a check whose independence isn't backed.
-            result = isolation_result(workspace, check) or self._run_one(workspace, check, position)
+            # Fail-closed: never run a check whose independence isn't backed, or whose own
+            # files are not the ones its author pinned.
+            result = (
+                isolation_result(workspace, check)
+                or pin_result(workspace, check)
+                or self._run_one(workspace, check, position)
+            )
+            result = replace(result, timeout_seconds=self._limit_of(check))
             if self._recorder is not None:
                 self._recorder.check_finished(result)
             results.append(result)
         return tuple(results)
 
+    def _limit_of(self, check: Check) -> float:
+        return self._timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
+
     def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
-        env = gate_env(set_by_file=dict(check.env))
+        env = gate_env(set_by_file=dict(check.env), last=self._last_env)
+        limit = self._limit_of(check)
         started = time.monotonic()
-        result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=env)
+        result = run_with_timeout(check.run, workspace, limit, env=env)
         duration_s = time.monotonic() - started
         output_path = None
         if self._recorder is not None:
@@ -148,7 +174,7 @@ class SubprocessGateRunner:
         return CheckResult(
             check=check,
             passed=passed,
-            detail='' if passed else _red_detail(result, self._timeout_seconds),
+            detail='' if passed else _red_detail(result, limit),
             # The structured half of the prose: a timed-out command has no exit
             # of its own, so the code is None exactly when ``timed_out`` says why.
             exit_code=None if result.timed_out else result.exit_code,

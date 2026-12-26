@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import tomllib
 import traceback
 from collections.abc import Callable
@@ -439,6 +440,10 @@ _ENV = st.lists(
         **{name.swapcase(): value for name, value, twice in rows if twice},
     }
 )
+# A check's pins: any path but a blank one, to a digest in the lower case the loader keeps.
+_PINS = st.dictionaries(
+    _ENV_VALUE.filter(str.strip), st.binary(min_size=32, max_size=32).map(bytes.hex), max_size=3
+)
 _TOOL_LIST = st.lists(_TEXT, max_size=4).map(tuple)
 # Budgets must be strictly positive (load_series rejects <= 0), so keep the strategy above 0.
 _MONEY = st.floats(min_value=0.001, max_value=1000, allow_nan=False, allow_infinity=False)
@@ -475,6 +480,8 @@ def _series(draw: st.DrawFn) -> Series:
             repair_hint=draw(st.just('') | _TEXT),
             phases=draw(st.just(()) | st.lists(_TEXT, max_size=3).map(tuple)),
             env=draw(_ENV),
+            timeout_seconds=draw(st.none() | st.integers(min_value=1, max_value=86_400)),
+            pins=draw(_PINS),
         )
         for _ in draw(st.lists(st.booleans(), max_size=4))
     )
@@ -739,6 +746,42 @@ def test_load_series_rejects_a_non_positive_timeout() -> None:
         load_series(VALID_TOML.replace('timeout_seconds = 1800', 'timeout_seconds = 0'))
 
 
+# --- a limit of its own on a check ---------------------------------------------------------
+
+
+def _series_and_gate_checks(extra: str) -> tuple[Check, Check]:
+    """The first check of the valid series with *extra* on it, as each loader reads it."""
+    text = VALID_TOML.replace('[[checks]]\n', f'[[checks]]\n{extra}\n', 1)
+    return load_series(text).checks[0], load_gate_spec(text).checks[0]
+
+
+def test_both_loaders_read_the_limit_of_a_check() -> None:
+    from_series, from_gate = _series_and_gate_checks('timeout_seconds = 7')
+    assert from_series.timeout_seconds == from_gate.timeout_seconds == 7
+    assert from_series == from_gate
+
+
+def test_a_check_without_a_limit_of_its_own_has_none() -> None:
+    assert [check.timeout_seconds for check in load_gate_spec(GATE_ONLY_TOML).checks] == [None] * 2
+
+
+@pytest.mark.parametrize('value', ['0', '-5', '1.5', 'true', '"60"'])
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_check_limit_that_is_no_positive_whole_number_is_refused(
+    load: Callable[[str], object], value: str
+) -> None:
+    text = VALID_TOML.replace('[[checks]]\n', f'[[checks]]\ntimeout_seconds = {value}\n', 1)
+    with pytest.raises(SpecError, match=r"\[\[checks\]\]\[0\]: 'timeout_seconds' must be"):
+        load(text)
+
+
+def test_the_worst_case_adds_up_the_limit_of_each_check() -> None:
+    plain = GATE_ONLY_TOML + '\n[governance]\ntimeout_seconds = 100\n'
+    assert load_gate_spec(plain).worst_case_seconds == 200
+    own = plain.replace('blocking = true', 'blocking = true\ntimeout_seconds = 7', 1)
+    assert load_gate_spec(own).worst_case_seconds == 107
+
+
 # --- ``${NAME}`` expansion in ``[[checks]]`` ``run`` and ``asset`` (both loaders) ---
 
 
@@ -891,15 +934,6 @@ def test_a_check_key_convoy_does_not_read_is_told_with_the_nearest_name() -> Non
     [line] = _told(_gate_file(check='blockng = true'), 'blockng')
     assert line.startswith("[[checks]] 'suite': ")
     assert "did you mean 'blocking'?" in line
-
-
-def test_timeout_seconds_on_a_check_is_told_with_the_key_that_sets_the_limit() -> None:
-    text = _gate_file(check='timeout_seconds = 5')
-    [line] = _told(text, 'timeout_seconds')
-    assert line.startswith("[[checks]] 'suite': ")
-    assert 'no limit of its own' in line
-    assert '[governance] timeout_seconds' in line
-    assert load_gate_spec(text).timeout_seconds == DEFAULT_GATE_TIMEOUT_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -1101,6 +1135,105 @@ def test_phases_from_is_a_key_convoy_reads() -> None:
     text = _from_file('phases_from = "b"')
     assert load_gate_spec(text).advisories == ()
     assert spec_module.unread_key_advisories(text) == ()
+
+
+# --- pinned files: [[checks]].pins --------------------------------------------------------
+
+_DIGEST = 'a1' * 32
+_OTHER_DIGEST = '0f' * 32
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_check_reads_its_pins_and_expands_their_paths(load: Callable) -> None:
+    text = _with_env(
+        check=(
+            f'pins = {{ "${{CONVOY_ORACLES}}/probe.py" = "{_DIGEST}", '
+            f'"tests/data.json" = "{_OTHER_DIGEST.upper()}" }}'
+        )
+    )
+    pinned, plain = load(text, env={'CONVOY_ORACLES': '/oracles/proj'}).checks
+    assert dict(pinned.pins) == {
+        '/oracles/proj/probe.py': _DIGEST,
+        'tests/data.json': _OTHER_DIGEST,
+    }
+    assert dict(plain.pins) == {}
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+@pytest.mark.parametrize(
+    'value',
+    [
+        f'"{_DIGEST[:-1]}"',
+        f'"{_DIGEST}0"',
+        f'"{_DIGEST[:-1]}g"',
+        f'"{_DIGEST[:-1]}\\n"',
+        f'"sha256:{_DIGEST}"',
+        '""',
+        '7',
+        f'["{_DIGEST}"]',
+    ],
+)
+def test_a_pin_that_is_no_sha256_is_refused(load: Callable, value: str) -> None:
+    with pytest.raises(SpecError) as refused:
+        load(_with_env(check=f'pins = {{ "tests/probe.py" = {value} }}'))
+    message = str(refused.value)
+    assert '[[checks]][0]' in message
+    assert "'tests/probe.py'" in message
+    assert '64 hexadecimal characters' in message
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_pin_whose_path_was_not_quoted_is_refused_with_the_reason(load: Callable) -> None:
+    """A bare ``probe.py = ...`` is the key ``py`` in a table ``probe``."""
+    with pytest.raises(SpecError) as refused:
+        load(_with_env(check=f'pins.probe.py = "{_DIGEST}"'))
+    message = str(refused.value)
+    assert "'probe'" in message
+    assert 'a path with a dot has to be quoted' in message
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+@pytest.mark.parametrize(
+    ('table', 'said'),
+    [
+        (f'"{_DIGEST}"', 'must be a table'),
+        ('[]', 'must be a table'),
+        (f'{{ " " = "{_DIGEST}" }}', 'blank path'),
+        (f'{{ "${{HOME}}/a.py" = "{_DIGEST}" }}', 'only CONVOY_* variables expand'),
+        (f'{{ "${{CONVOY_ABSENT}}/a.py" = "{_DIGEST}" }}', 'CONVOY_ABSENT'),
+        (f'{{ "${{CONVOY_BAD}}/a.py" = "{_DIGEST}" }}', 'shell syntax'),
+        # Kept as a table, one of the two would go unchecked.
+        (f'{{ "${{CONVOY_X}}/a" = "{_DIGEST}", "/x/a" = "{_OTHER_DIGEST}" }}', 'twice'),
+    ],
+)
+def test_pins_that_cannot_be_read_are_refused(load: Callable, table: str, said: str) -> None:
+    env = {'HOME': '/h', 'CONVOY_X': '/x', 'CONVOY_BAD': '/x;rm'}
+    with pytest.raises(SpecError, match=re.escape(said)) as refused:
+        load(_with_env(check=f'pins = {table}'), env=env)
+    assert '[[checks]][0]' in str(refused.value)
+
+
+def test_a_check_with_pins_is_hashable_and_compares_by_them() -> None:
+    def check(pins: dict[str, str]) -> Check:
+        return Check(name='a', run='x', blocking=True, pins=pins)
+
+    one = check({'a.py': _DIGEST, 'b.py': _OTHER_DIGEST})
+    same = check({'b.py': _OTHER_DIGEST, 'a.py': _DIGEST})
+    other = check({'a.py': _DIGEST, 'b.py': _DIGEST})
+    assert one == same
+    assert hash(one) == hash(same)
+    assert one != other
+
+
+def test_pins_is_a_key_convoy_reads_and_the_dump_writes() -> None:
+    text = _with_env(check=f'pins = {{ "a.py" = "{_DIGEST}" }}')
+    assert load_gate_spec(text).advisories == ()
+    assert spec_module.unread_key_advisories(text) == ()
+    pinned, plain = tomllib.loads(dump_series(load_series(text)))['checks']
+    assert pinned['pins'] == {'a.py': _DIGEST}
+    assert 'pins' not in plain
+    spec = load_gate_spec(text)
+    assert load_gate_spec(dump_gate_spec(spec)) == spec
 
 
 # --- the environment of the checks: [env] and [[checks]].env ------------------------------
@@ -1606,6 +1739,7 @@ def test_a_pr_that_follows_a_reached_one_without_being_gated_is_refused(
     assert "Move the [[prs]] table of 'pr-c' after that of 'pr-b'" in message
     assert "list 'c' in the check's phases" in message
     assert "drop phases_from and list the wanted tags in 'phases'" in message
+    assert "the gate then forgets that PR's phase unless a check lists it" in message
 
 
 @pytest.mark.parametrize('load', [load_series, load_gate_spec])
@@ -1664,8 +1798,12 @@ def test_an_unknown_depends_on_id_is_still_the_series_loader_s_to_refuse() -> No
 
 
 @st.composite
-def _pr_graphs(draw: st.DrawFn) -> tuple[str, str]:
-    """A file with an acyclic ``[[prs]]`` graph in any file order, and the phase named."""
+def _pr_graphs(draw: st.DrawFn) -> tuple[str, str, str]:
+    """A file with an acyclic ``[[prs]]`` graph in any file order, and the phase named.
+
+    The third part is what its refusal must say when it has to be refused; a drawn file may
+    load or not, so it is empty.
+    """
     count = draw(st.integers(min_value=1, max_value=6))
     phases = draw(st.lists(st.sampled_from('abcd'), min_size=count, max_size=count))
     # An edge goes from a lower rank to a higher one, whatever the order of the file.
@@ -1678,7 +1816,7 @@ def _pr_graphs(draw: st.DrawFn) -> tuple[str, str]:
     start = draw(st.sampled_from(phases))
     listed = draw(st.lists(st.sampled_from(phases), unique=True, max_size=2))
     written = ', '.join(f'"{phase}"' for phase in listed)
-    return _graph_file(f'phases = [{written}]\nphases_from = "{start}"', *prs), start
+    return _graph_file(f'phases = [{written}]\nphases_from = "{start}"', *prs), start, ''
 
 
 @settings(max_examples=300)
@@ -1688,10 +1826,15 @@ def _pr_graphs(draw: st.DrawFn) -> tuple[str, str]:
     (
         _graph_file('phases_from = "b"', ('pr-0', 'c', ('pr-2',)), ('pr-1', 'a'), ('pr-2', 'b')),
         'b',
+        "follows 'pr-2'",
     )
 )
-def test_no_pr_that_runs_after_the_named_phase_is_ungated(drawn: tuple[str, str]) -> None:
-    text, start = drawn
+def test_no_pr_that_runs_after_the_named_phase_is_ungated(drawn: tuple[str, str, str]) -> None:
+    text, start, refusal = drawn
+    if refusal:
+        with pytest.raises(SpecError, match=refusal):
+            load_series(text)
+        return
     try:
         series = load_series(text)
     except SpecError:
@@ -1749,18 +1892,70 @@ def test_the_gate_loader_refuses_a_tag_no_pr_declares_in_pre_flight_s_words() ->
         load_gate_spec(_with_a_misspelt_tag())
 
     assert str(refused.value) == f"[[checks]] 'api-contract': {problem.message}"
-    assert "phases ['apii'] match no [[prs]].phase" in problem.message
-    assert 'declared phases: api, z' in problem.message
+    assert "phases ['apii'] match no [[prs]].phase of this file" in problem.message
+    assert 'correct the spelling, or declare a [[prs]] with that phase' in problem.message
+    assert "declared phases: 'api', 'z'" in problem.message
 
 
-def test_a_misspelt_tag_of_the_check_with_phases_from_is_told_as_such() -> None:
+@pytest.mark.parametrize(
+    ('listed', 'gates_nothing'),
+    [('["apii"]', True), ('["apii", "z"]', False)],
+    ids=['no phase of the check exists', 'one of them does'],
+)
+def test_a_check_is_said_to_gate_nothing_only_when_none_of_its_phases_exists(
+    listed: str, gates_nothing: bool
+) -> None:
+    text = _with_a_misspelt_tag(later='phases_from = "z"').replace('["apii"]', listed)
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert ('would gate nothing' in str(refused.value)) is gates_nothing
+
+
+def test_the_phases_in_the_refusal_are_told_apart_by_their_spaces() -> None:
+    text = _from_file(
+        'phases_from = "z"\n[[checks]]\nname = "api"\nrun = "true"\nblocking = true\n'
+        'phases = ["api"]',
+        (('pr-api', 'api '), ('pr-z', 'z')),
+    )
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert "phases ['api'] match no [[prs]].phase" in str(refused.value)
+    assert "declared phases: 'api ', 'z'" in str(refused.value)
+
+
+def test_a_file_without_prs_is_told_so_before_any_tag_is_judged() -> None:
+    text = _from_file(
+        'phases_from = "api"\n[[checks]]\nname = "contract"\nrun = "true"\nblocking = true\n'
+        'phases = ["api"]',
+        prs=(),
+    )
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert "[[checks]] 'later'" in str(refused.value)
+    assert 'the file has no [[prs]]' in str(refused.value)
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_misspelt_tag_of_the_check_with_phases_from_is_told_as_such(
+    load: Callable[[str], object],
+) -> None:
     """Told before the followers: the tag is the fault, not the PR it would leave out."""
     text = _graph_file(
         'phases = ["apii"]\nphases_from = "z"', ('pr-api', 'api', ('pr-z',)), ('pr-z', 'z')
     )
 
-    with pytest.raises(SpecError, match=r"phases \['apii'\] match no \[\[prs\]\]\.phase"):
-        load_gate_spec(text)
+    with pytest.raises(SpecError) as refused:
+        load(text)
+
+    message = str(refused.value)
+    assert "[[checks]] 'later': phases ['apii'] match no [[prs]].phase" in message
+    assert 'would gate nothing' not in message
 
 
 def test_without_phases_from_the_gate_loader_judges_no_tag_against_the_prs() -> None:

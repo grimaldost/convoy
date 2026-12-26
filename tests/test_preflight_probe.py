@@ -19,6 +19,7 @@ from convoy.core.spec import (
 from convoy.interface.preflight_probe import (
     check_isolation,
     check_outputs,
+    check_pins,
     check_prompts,
     check_spec_pin,
     gate_scope,
@@ -238,6 +239,50 @@ def test_the_ungated_pr_advisory_stays_first(tmp_path: Path) -> None:
 # running the full suite by hand after the run reported `completed` -- so the series' own
 # quality claim was stronger than the tree warranted. convoy already holds the gate commands
 # and the workspace, so this is answerable for free at dry_run.
+
+
+def test_the_pre_flight_of_a_run_says_nothing_of_a_drifted_pin(tmp_path: Path) -> None:
+    """``convoy run`` and its dry run read this report: a drifted file is their gate's to find."""
+    workspace, prompts, outputs = _dirs(tmp_path)
+    helper = tmp_path / 'helper.py'
+    helper.write_bytes(b'drifted')
+    pins = ((str(helper), 'ab' * 32),)
+    checks = (
+        Check(name='bare', run='true', blocking=True, independent=True),
+        Check(name='oracle', run='true', blocking=True, pins=pins),
+        Check(name='advice', run='true', blocking=False, pins=pins),
+    )
+    report = preflight(_series(prompts=prompts, outputs=outputs, checks=checks), workspace)
+    assert [(problem.kind, problem.where) for problem in report.problems] == [
+        ('isolation', "[[checks]] 'bare'")
+    ]
+    assert [advisory for advisory in report.advisories if advisory.kind == 'pins'] == []
+
+
+def test_a_drifted_pin_is_a_problem_for_a_check_that_blocks_and_else_an_advisory(
+    tmp_path: Path,
+) -> None:
+    workspace, _, _ = _dirs(tmp_path)
+    helper = tmp_path / 'helper.py'
+    helper.write_bytes(b'drifted')
+    drifted = ((str(helper), 'ab' * 32),)
+    matching = ((str(helper), hashlib.sha256(b'drifted').hexdigest()),)
+    checks = (
+        Check(name='oracle', run='true', blocking=True, pins=drifted),
+        Check(name='advice', run='true', blocking=False, pins=drifted),
+        Check(name='in-tree', run='true', blocking=True, pins=(('gone.py', 'ab' * 32),)),
+        Check(name='matching', run='true', blocking=True, pins=matching),
+    )
+    problems, advisories = check_pins(checks, workspace)
+    assert [(problem.kind, problem.where) for problem in problems] == [
+        ('pins', "[[checks]] 'oracle'")
+    ]
+    assert [(advisory.kind, advisory.where) for advisory in advisories] == [
+        ('pins', "[[checks]] 'advice'")
+    ]
+    for said in (*problems, *advisories):
+        assert said.message.startswith('pin failed')
+        assert 'helper.py' in said.message
 
 
 def _tree(workspace: Path, *relative: str) -> None:

@@ -1079,10 +1079,16 @@ def test_convoy_gate_matches_the_cli_envelope(tmp_path: Path) -> None:
 
     series_file = tmp_path / 'gate.toml'
     series_file.write_text(_gate_only_toml(red=True), encoding='utf-8')
+    # A committed tree, so that ``tree`` and ``clean`` have something to say.
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false')
+    for args in (('init', '-q'), ('commit', '-q', '--allow-empty', '-m', 'init')):
+        subprocess.run(['git', *identity, *args], cwd=workspace, check=True, capture_output=True)
     cli_result = CliRunner().invoke(
-        cli.app, ['gate', str(series_file), '--workspace', str(tmp_path), '--json']
+        cli.app, ['gate', str(series_file), '--workspace', str(workspace), '--json']
     )
-    mcp_result = asyncio.run(srv.convoy_gate(str(tmp_path), str(series_file)))
+    mcp_result = asyncio.run(srv.convoy_gate(str(workspace), str(series_file)))
     cli_envelope = json.loads(cli_result.stdout)
     # The two surfaces run the gate separately, so the per-run fields differ by design: when the run
     # started and finished, how long each check took and the folder each run left. Those are
@@ -1097,6 +1103,8 @@ def test_convoy_gate_matches_the_cli_envelope(tmp_path: Path) -> None:
             log = folder / 'checks' / f'{position:02d}-{check["name"]}.log'
             assert Path(check.pop('output_path')) == log
     assert cli_envelope == mcp_result
+    assert (mcp_result['clean'], len(mcp_result['tree'])) == (True, 40)
+    assert mcp_result['path_in_tree'] == ''
     assert cli_result.exit_code == mcp_result['exit_code']
 
 
@@ -1585,3 +1593,40 @@ def test_convoy_gate_refuses_a_misspelt_tag_in_a_file_with_phases_from(tmp_path:
 
     assert (result['outcome'], result['error_kind']) == ('usage', 'spec')
     assert "phases ['apii'] match no [[prs]].phase" in result['error']
+    assert 'correct the spelling, or declare a [[prs]] with that phase' in result['error']
+
+
+_PRS_A_B = '[[prs]]\nid = "pr-a"\nphase = "a"\n[[prs]]\nid = "pr-b"\nphase = "b"\n'
+
+
+def test_convoy_gate_judges_each_phase_asked_for_by_itself(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        '[series]\nid = "mcp-gate"\n'
+        '[[checks]]\nname = "later"\nrun = "exit 0"\nblocking = true\nphases_from = "b"\n'
+        + _PRS_A_B,
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(
+        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a', 'b'])
+    )
+
+    assert (result['outcome'], result['error_kind']) == ('usage', 'spec')
+    assert "no check covers phase 'a'" in result['error']
+
+
+def test_convoy_gate_says_what_leaving_a_pr_out_on_purpose_costs(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        '[series]\nid = "mcp-gate"\n'
+        '[[checks]]\nname = "later"\nrun = "exit 0"\nblocking = true\nphases_from = "b"\n'
+        '[[prs]]\nid = "pr-c"\nphase = "c"\ndepends_on = ["pr-b"]\n'
+        '[[prs]]\nid = "pr-b"\nphase = "b"\n',
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file)))
+
+    assert result['outcome'] == 'usage'
+    assert "the gate then forgets that PR's phase" in result['error']

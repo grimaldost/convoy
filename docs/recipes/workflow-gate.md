@@ -41,6 +41,10 @@ named in that section pin it.
 
 ## Step 1: write the gate
 
+Before the first dispatch, read "Judge before defendant" in
+[authoring-series.md](../authoring-series.md): it says how to write an independent check and
+prove it.
+
 Create `.convoy/gate.toml` in the project root. This is a small but complete shape: a gate-only
 file with a `[series]` id, an optional `[governance]` timeout and three `[[checks]]`, one for every
 agent and one each for two phases:
@@ -86,9 +90,11 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
   the graph of `[[prs]]` is broken, when a check lists a tag no `[[prs]]` declares, or when a
   blocking check with the key would leave out a PR that `depends_on` a reached one.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
-- `timeout_seconds` is read from `[governance]` and bounds each check (default 300). The
-  checks together should fit the gate budget of 1500 s, because Claude Code kills a hook at
-  1800 s and says nothing; `convoy validate` warns past it.
+- `timeout_seconds` in `[governance]` bounds each check (default 300), and on a check it
+  replaces that value for the check. The limits together should fit the gate budget of 1500 s,
+  because Claude Code kills a hook at
+  1800 s and says nothing; `convoy validate` warns past it, and when the checks leave a firing less
+  than 60 s to wait.
 
 To start from the project's own toolchain instead of by hand, `convoy gate --init` scaffolds
 `.convoy/gate.toml` (and a `.gitignore` for the hook's log and locks) from what it finds, and
@@ -137,7 +143,8 @@ turn of the subagent's transcript, which is that prompt, and runs the checks a P
 tag would be gated on: the unscoped checks plus the checks scoped to the tag
 (`hook.parse_phase_markers`).
 
-- Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union.
+- Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union, and each tag
+  needs a blocking check of its own, or the gate is refused.
 - No marker: the whole gate runs.
 - Use one distinct tag per task. The tag is also what lets you attribute a log line to a task
   afterwards, because the Workflow script is not handed the subagent's `agent_id`.
@@ -228,7 +235,8 @@ const verdicts = tasks.map(task => {
     return { tag: task.tag, state: 'green' }
   }
   if (last.outcome === 'blocked' && last.blocked_stop === false) {
-    // The failing checks' text: `convoy gate --phase <tag> --brief` prints it as JSON.
+    // The failing checks' text: `convoy gate --phase <tag> --brief` prints it as JSON, for a fix
+    // agent or, when a pinned file changed, for the operator (see "A residual red").
     return { tag: task.tag, state: 'residual red', log_line: last.line, agent_id: last.agent_id }
   }
   return { tag: task.tag, state: last.outcome, reason: last.reason || last.error, log_line: last.line }
@@ -257,7 +265,9 @@ the gate in the tree the agent worked in (its worktree, for an isolated agent), 
 - blocking red: the hook exits 2 with the repair brief on stderr, which Claude Code hands to the
   **agent** as the reason it may not stop yet. The agent repairs its own work and tries to stop
   again, and the gate re-runs. This is the one repair round; the brief is the failing checks'
-  `detail` plus each check's `repair_hint`.
+  `detail` plus each check's `repair_hint`. A check that did not run because a file it pins changed
+  is listed apart, for the operator. The agent has nothing to repair in it, unless it changed that
+  file itself: then it puts the file back as it was.
 
 The script above never sees either exchange. Its only evidence is the log.
 
@@ -356,8 +366,10 @@ To use it:
   did not name. No message from convoy asks for it there; the advice names the project.
 - Give each parallel writer its own worktree. Writers that share one checkout are not safe: the
   judge lock makes their gates take turns, but each gate judges whatever the others have half
-  written. Worktrees judged by the project's spec each take a judge lock of their own, so they do
-  not wait for each other.
+  written. Worktrees judged by the project's spec each take a judge lock of their own, but all gates
+  of the machine share its slots, one by default. A gate that finds none waits for as long as the
+  hook timeout leaves it and then runs beside the others. When the machine can carry several suites,
+  set `[gate] slots` ([02-formats.md](../design/02-formats.md), "One gate at a time").
 
 The cases in which the agent's work is not judged:
 
@@ -401,7 +413,9 @@ orchestrator-side leg only if it is common. What to do with a residual red is th
 the result it returns names the log line and the `agent_id`, and the failing checks' text comes
 from running `convoy gate --phase <tag> --brief` in the project, which prints the repair brief as
 JSON on stdout. That text is what a fix agent should be given, with the same `[convoy-phase]` marker so the
-fix is judged too. The script does not read `repair_brief` from the log because a long one is
+fix is judged too. One that begins with `Nothing here is for the implementer to repair` goes to the
+operator instead, because a pinned file changed, and to a fix agent only when an agent changed that
+file, to put it back as it was. The script does not read `repair_brief` from the log because a long one is
 omitted by the Grep tool (Step 4).
 
 ## Known limits

@@ -28,7 +28,7 @@ from typer.testing import CliRunner, Result
 import convoy.interface.cli as cli
 from convoy import __version__
 from convoy.core.governance import GovernanceError
-from convoy.core.spec import load_series
+from convoy.core.spec import load_gate_spec, load_series
 from convoy.interface.drivers.headless import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
@@ -105,6 +105,31 @@ def _layout(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 # --- validate -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('blocking', 'code', 'said'),
+    [(True, EXIT_USAGE, '1 problem(s) found:'), (False, EXIT_OK, 'advisory(ies):')],
+)
+def test_validate_of_a_series_tells_a_drifted_pin(
+    tmp_path: Path, blocking: bool, code: int, said: str
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    helper = tmp_path / 'helper.py'
+    helper.write_bytes(b'drifted')
+    pinned = (
+        '[[checks]]\nname = "oracle"\nrun = "exit 0"\n'
+        f'blocking = {str(blocking).lower()}\n'
+        f"pins = {{ '{helper}' = '{'ab' * 32}' }}\n"
+    )
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(_series_toml(prompts, outputs) + pinned, encoding='utf-8')
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+    assert result.exit_code == code
+    assert result.stdout.strip() == ('ok' if code == EXIT_OK else '')
+    assert said in result.stderr
+    assert "[[checks]] 'oracle' [pins] pin failed" in result.stderr
 
 
 def test_validate_ok_on_clean_series(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -298,10 +323,60 @@ def test_validate_warns_when_a_gate_leaves_a_waiting_firing_no_room(
 def test_the_budget_warning_scopes_the_hook_consequence_to_the_hook_spec() -> None:
     """A file only ever given to ``convoy_gate`` never runs under the hook timeout."""
     for checks, timeout in ((6, 300), (7, 300)):  # between the budget and the timeout; past it
-        assert "if this file is the project's hook spec" in cli._gate_budget_warning(
-            checks, timeout
-        )
-    assert cli._gate_budget_warning(1, 300) == ''
+        spec = load_gate_spec(_wide_gate_toml(checks, timeout))
+        assert "if this file is the project's hook spec" in cli._gate_budget_warning(spec)
+    assert cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(1, 300))) == ''
+
+
+def test_the_budget_warning_adds_up_the_limits_of_the_checks() -> None:
+    """Three checks at 300 s are 900 s, and 1610 s when one of them has 1010 s of its own."""
+    text = _wide_gate_toml(3, 300)
+    assert cli._gate_budget_warning(load_gate_spec(text)) == ''
+    own = text.replace('blocking = true', 'blocking = true\ntimeout_seconds = 1010', 1)
+    assert '1610 s' in cli._gate_budget_warning(load_gate_spec(own))
+    # And a check with less of its own takes a file back under the budget.
+    short = _wide_gate_toml(6, 300).replace(
+        'blocking = true', 'blocking = true\ntimeout_seconds = 1', 1
+    )
+    assert '1501 s' in cli._gate_budget_warning(load_gate_spec(short))
+    shorter = short.replace('timeout_seconds = 300', 'timeout_seconds = 299')
+    assert cli._gate_budget_warning(load_gate_spec(shorter)) == ''
+
+
+@pytest.mark.parametrize(
+    ('checks', 'timeout', 'says'),
+    [
+        (1, 1600, ['15 s to end', '155 s in all', '77.5 s for a slot', 'at least 77.5 s']),
+        (5, 330, ['75 s to end', '45 s in all', '22.5 s for a slot', 'at least 22.5 s']),
+        (100, 16, ['1500 s to end', 'does not wait']),
+        (6, 300, ['90 s to end', 'does not wait']),
+    ],
+)
+def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_the_file(
+    checks: int, timeout: int, says: list[str]
+) -> None:
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert [text for text in says if text not in warning] == [], warning
+
+
+@pytest.mark.parametrize(
+    ('checks', 'timeout', 'says'),
+    [
+        (40, 30, ['1200 s', 'within the 1500 s', '600 s to end', 'does not wait']),
+        (47, 22, ['1034 s', 'within the 1500 s', '705 s to end', '31 s in all']),
+        (18, 81, ['1458 s', 'within the 1500 s', '270 s to end', '42 s in all']),
+        (10, 150, []),  # 120 s
+        (15, 99, []),  # 60 s
+    ],
+)
+def test_validate_warns_when_many_short_checks_leave_a_firing_no_time_to_wait(
+    checks: int, timeout: int, says: list[str]
+) -> None:
+    """The hook keeps 15 s to end each check, so their number counts and not their limits alone."""
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert [text for text in says if text not in warning] == [], warning
+    assert bool(warning) == bool(says)
+    assert ('merge short ones' in warning) == bool(says)
 
 
 def test_validate_stays_quiet_when_a_gate_fits_the_budget(
@@ -1874,11 +1949,11 @@ _GATE_WHOSE_TIMEOUTS_WAIT = """\
 import sys
 from pathlib import Path
 import pytest
-from clocks import start_check_timeouts_when
+from clocks import start_timeouts_when
 from survivors import wait_for_file
 from convoy.interface.cli import main
 ready = Path(sys.argv.pop(1))
-start_check_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
+start_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
 main()
 """
 
@@ -2244,13 +2319,13 @@ def test_root_help_keeps_the_bracketed_toml_section_names() -> None:
 def _unread_gate_file(tmp_path: Path, run: str = _GATE_OK, *, phases: str = '') -> Path:
     """A gate file with a key on its check and a table that nothing reads."""
     series_file = tmp_path / 'gate.toml'
-    check = _gate_check('suite', run, phases=phases) + '\ntimeout_seconds = 5'
+    check = _gate_check('suite', run, phases=phases) + '\nretries = 5'
     series_file.write_text(_gate_toml(check) + '\n[notes]\nowner = "me"\n', encoding='utf-8')
     return series_file
 
 
 def _says_the_unread_names(text: str) -> None:
-    assert "'timeout_seconds'" in text
+    assert "'retries'" in text
     assert "'notes'" in text
 
 
@@ -2267,7 +2342,7 @@ def test_gate_says_the_keys_it_does_not_read_and_keeps_its_verdict(
     told = [a for a in json.loads(result.stdout)['advisories'] if a['kind'] == 'spec']
     messages = [a['message'] for a in told]
     _says_the_unread_names('\n'.join(messages))
-    for name in ("'timeout_seconds'", "'notes'"):
+    for name in ("'retries'", "'notes'"):
         assert sum(name in message for message in messages) == 1
 
 
@@ -2278,7 +2353,7 @@ def test_gate_brief_says_the_unread_keys_on_stderr_alone(tmp_path: Path) -> None
     )
     assert result.exit_code == EXIT_OK
     _says_the_unread_names(result.stderr)
-    assert 'timeout_seconds' not in result.stdout
+    assert 'retries' not in result.stdout
     assert 'notes' not in result.stdout
 
 
@@ -2306,7 +2381,7 @@ def test_validate_says_the_unread_keys_of_a_series_and_still_accepts_it(
     """A series is not held to the gate loader's own refusals: what was ``ok`` stays ``ok``."""
     workspace, prompts, outputs = _layout(tmp_path)
     (prompts / 'pr1.md').write_text('do it')
-    extra = 'blocking = true\ntimeout_seconds = 5'
+    extra = 'blocking = true\nretries = 5'
     if second_check:
         extra += f'\n[[checks]]\nname = "{second_check}"\nrun = "x"\nblocking = true'
     series_file = tmp_path / 'series.toml'
@@ -2466,6 +2541,55 @@ def test_the_preflight_of_a_run_does_not_carry_the_unlisted_phase(tmp_path: Path
 
     assert report.clean
     assert [a for a in report.advisories if 'pr-2' in a.where] == []
+
+
+def _series_with_a_later_check(tmp_path: Path, tables: str, extra: str = '') -> tuple[Path, Path]:
+    """``_series_toml`` plus a check with ``phases_from = "core"`` and more ``[[prs]]``."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    (prompts / 'pr2.md').write_text('more')
+    later = (
+        '[[checks]]\nname = "later"\nrun = "python -c pass"\nblocking = true\n'
+        f'phases_from = "core"\n{extra}'
+    )
+    series_file = tmp_path / 'series.toml'
+    text = _series_toml(prompts, outputs).replace('[[prs]]', f'{later}[[prs]]', 1)
+    series_file.write_text(text + tables, encoding='utf-8')
+    return series_file, workspace
+
+
+def test_validate_names_two_phases_that_differ_only_in_case(tmp_path: Path) -> None:
+    series_file, workspace = _series_with_a_later_check(
+        tmp_path, '[[prs]]\nid = "pr-2"\nbranch = "pr-2"\nprompt = "pr2.md"\nphase = "Core"\n'
+    )
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert (result.exit_code, result.stdout.strip()) == (EXIT_OK, 'ok')
+    [line] = [line for line in result.stderr.splitlines() if "'Core' (PR 'pr-2')" in line]
+    assert '[spec]' in line
+    assert "'core' (PR 'pr-1')" in line
+
+
+def test_validate_names_a_misspelt_tag_before_the_follower_it_leaves_out(
+    tmp_path: Path,
+) -> None:
+    """The gate says the same of this file: the tag is the fault."""
+    series_file, workspace = _series_with_a_later_check(
+        tmp_path,
+        '[[prs]]\nid = "pr-2"\nbranch = "pr-2"\nprompt = "pr2.md"\nphase = "api"\n'
+        'depends_on = ["pr-1"]\n',
+        extra='phases = ["apii"]\n',
+    )
+    # pr-2 is written first, and runs after pr-1.
+    text = series_file.read_text(encoding='utf-8')
+    before, first, second = text.split('[[prs]]')
+    series_file.write_text(f'{before}[[prs]]{second}\n[[prs]]{first}', encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert "phases ['apii'] match no [[prs]].phase" in result.stderr
 
 
 # --- gate: checks chosen by name, and phases_from ------------------------------------------

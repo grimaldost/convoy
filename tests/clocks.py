@@ -16,7 +16,7 @@ HANG_GUARD_SECONDS = 120.0
 
 @dataclass
 class LockClock:
-    """Stands in for the ``time`` module inside ``workspace_lock``, and nowhere else.
+    """Stands in for the ``time`` module inside one module that waits, and nowhere else.
 
     It moves only when the lock code sleeps. ``on_first_sleep`` is what happens in the world
     while the first waiter waits. ``wall`` is compared with file modification times: real
@@ -34,10 +34,15 @@ class LockClock:
     def time(self) -> float:
         return self.wall()
 
+    def time_ns(self) -> int:
+        return int(self.wall() * 1e9)
+
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
-        assert self.now < 86_400, 'the wait never ended'
+        # Twice the hook timeout, the longest any scripted wait may plan for. It bounds the time
+        # and not the number of looks: a short poll looks thousands of times in a sound wait.
+        assert self.now < 3_600, 'the wait never ended'
         event, self.on_first_sleep = self.on_first_sleep, None
         if event is not None:
             event()
@@ -49,12 +54,13 @@ def script_the_lock_clock(monkeypatch: pytest.MonkeyPatch) -> LockClock:
     return clock
 
 
-def start_check_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
-    """Run *ready* before the timeout of each command ``run_with_timeout`` runs starts counting.
+def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
+    """Run *ready* before the timeout of each check or agent spawn starts counting.
 
     The timeout is still a real one that really expires. It just cannot expire before the
-    child has reached the state the test is about, however slowly the child starts. The wait
-    after a kill goes through the same function and is left alone.
+    child has reached the state the test is about, however slowly the child starts. Checks and
+    spawns are waited for by the same function. So is the end of the output after a kill, which
+    is left alone.
     """
     real_ends_within = proc_module._ends_within
     started: list[object] = []
@@ -70,21 +76,6 @@ def start_check_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[
         return real_ends_within(child, readers, seconds)
 
     monkeypatch.setattr(proc_module, '_ends_within', ends_within)
-
-
-def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
-    """The same for every timeout: those of ``run_with_timeout`` and of any ``communicate``."""
-    start_check_timeouts_when(monkeypatch, ready)
-    real_communicate = subprocess.Popen.communicate
-
-    def communicate(
-        self: subprocess.Popen[str], input: str | None = None, timeout: float | None = None
-    ) -> tuple[str, str]:
-        if timeout is not None:
-            ready()
-        return real_communicate(self, input, timeout)
-
-    monkeypatch.setattr(subprocess.Popen, 'communicate', communicate)
 
 
 def let_the_kill_finish(monkeypatch: pytest.MonkeyPatch, *, drain_seconds: float) -> None:
