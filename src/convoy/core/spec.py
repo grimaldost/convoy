@@ -200,6 +200,14 @@ class CheckEnv:
 
 
 @dataclass(frozen=True)
+class CheckText:
+    """What a file says a check is, before ``${CONVOY_*}`` expands: the same on every machine."""
+
+    run: str
+    asset: str = ''
+
+
+@dataclass(frozen=True)
 class Check:
     name: str
     run: str
@@ -225,6 +233,10 @@ class Check:
     # merged at load. Always a :class:`CheckEnv`, whose text shows no value: a plain
     # mapping given here is copied into one.
     env: CheckEnv = field(default_factory=CheckEnv)
+    # The text of the file this check was loaded from; ``None`` for one built without a file.
+    # Two checks that run alike are equal, so it takes no part in that. It is what
+    # ``core.coverage.definition`` reads, so a field added there is added here.
+    written: CheckText | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'env', CheckEnv(dict(self.env)))
@@ -697,9 +709,9 @@ def _parse_check(
     independent = _require_bool(data, 'independent', where) if 'independent' in data else False
     # A blocking independent check is allowed: its independence is enforced
     # fail-closed at gate time by asset isolation, not forbidden here.
-    asset = _optional_str(data, 'asset', where)
-    if asset is not None:
-        asset = expand_env(asset, env, where, 'asset')
+    written = CheckText(
+        run=_require_str(data, 'run', where), asset=_optional_str(data, 'asset', where) or ''
+    )
     # ``repair_hint`` is prose shown to a model; a ``${...}`` in it stays literal.
     repair_hint = _optional_str(data, 'repair_hint', where)
     phases = _optional_str_tuple(data, 'phases', where)
@@ -710,13 +722,14 @@ def _parse_check(
             raise SpecError(f'{where}: {"phases"!r} entries must be non-empty')
     return Check(
         name=_require_str(data, 'name', where),
-        run=expand_env(_require_str(data, 'run', where), env, where, 'run'),
+        run=expand_env(written.run, env, where, 'run'),
         blocking=blocking,
         independent=independent,
-        asset='' if asset is None else asset,
+        asset=expand_env(written.asset, env, where, 'asset'),
         repair_hint='' if repair_hint is None else repair_hint,
         phases=phases,
         env=CheckEnv(_merged_env(shared, _parse_env(data, env, where, f'{where}.env'))),
+        written=written,
     )
 
 

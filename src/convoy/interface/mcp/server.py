@@ -399,7 +399,14 @@ def _gate_impl(
         return gate_usage_envelope(exc, error_kind=error_kind(exc))
     recorder = GateRecorder(None if log_dir is None else Path(log_dir))
     try:
-        outcome = run_gate(spec, tree, tuple(phases), names=tuple(checks), recorder=recorder)
+        outcome = run_gate(
+            spec,
+            tree,
+            tuple(phases),
+            names=tuple(checks),
+            recorder=recorder,
+            tree_facts=True,
+        )
     except (GateUsageError, OSError) as exc:
         return gate_usage_envelope(
             exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir

@@ -21,6 +21,7 @@ import pytest
 
 from convoy import __version__
 from convoy.core.advisory import Advisory
+from convoy.core.coverage import definition
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
@@ -31,7 +32,7 @@ from convoy.core.gate import (
     repair_brief,
 )
 from convoy.core.spec import Check, GateSpec, SpecError
-from convoy.interface import gate_service
+from convoy.interface import gate_service, tree_probe
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_runner import SubprocessGateRunner
@@ -192,10 +193,17 @@ def _pin_host(
     lang: str | None = 'C.UTF-8',
     lc_all: str | None = None,
     lc_ctype: str | None = 'C.UTF-8',
+    platform: str = 'linux',
 ) -> HostFacts:
     """Replace the one helper the envelope reads the host through, so a test names its host."""
     facts = HostFacts(
-        windows=windows, shell=shell, bash=bash, lang=lang, lc_all=lc_all, lc_ctype=lc_ctype
+        windows=windows,
+        shell=shell,
+        bash=bash,
+        lang=lang,
+        lc_all=lc_all,
+        lc_ctype=lc_ctype,
+        platform=platform,
     )
     monkeypatch.setattr(gate_service, 'host_facts', lambda: facts)
     return facts
@@ -248,6 +256,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timed_out': False,
                 'detail': '',
                 'command': _OK,
+                'definition': definition(_check('any', _OK)),
                 'env_names': [],
                 'output_tail': '',
                 'output_truncated': False,
@@ -263,6 +272,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timed_out': False,
                 'detail': envelope['checks'][1]['detail'],
                 'command': _RED,
+                'definition': definition(_check('any', _RED)),
                 'env_names': [],
                 'output_tail': 'stderr:\nboom-marker',
                 'output_truncated': False,
@@ -278,10 +288,14 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             'lang': 'C.UTF-8',
             'lc_all': None,
             'lc_ctype': 'C.UTF-8',
+            'platform': 'linux',
         },
         'advisories': [],
         'truncated': {'any': False, 'checks': 0},
         'head': 'f' * 40,
+        'tree': None,
+        'clean': None,
+        'left_out': [{'name': 'later-only', 'blocking': True, 'phases': ['later']}],
         'log_dir': None,
         'exit_code': EXIT_BLOCKED,
         'convoy_version': __version__,
@@ -303,6 +317,7 @@ def test_envelope_environment_is_the_hosts_shell_facts(
         lang=None,
         lc_all='pt_BR.UTF-8',
         lc_ctype=None,
+        platform='win32',
     )
     spec = _spec(_check('a', _OK))
     envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
@@ -312,6 +327,7 @@ def test_envelope_environment_is_the_hosts_shell_facts(
         'lang': None,
         'lc_all': 'pt_BR.UTF-8',
         'lc_ctype': None,
+        'platform': 'win32',
     }
 
 
@@ -415,10 +431,9 @@ def test_head_commit_is_null_when_git_is_absent(
 def test_head_commit_is_null_when_git_hangs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def hang(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
-        raise subprocess.TimeoutExpired(cmd='git', timeout=1)
-
-    monkeypatch.setattr(gate_service.subprocess, 'run', hang)
+    _commit_one_file(tmp_path)
+    monkeypatch.setattr(tree_probe, 'GIT', (_PY, '-c', 'import time; time.sleep(30)'))
+    monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 0.5)
     assert head_commit(tmp_path) is None
 
 
@@ -430,6 +445,7 @@ def test_host_facts_read_the_real_host() -> None:
     assert facts.lang == os.environ.get('LANG')
     assert facts.lc_all == os.environ.get('LC_ALL')
     assert facts.lc_ctype == os.environ.get('LC_CTYPE')
+    assert facts.platform == sys.platform
 
 
 def test_brief_envelope_does_not_carry_the_environment(tmp_path: Path) -> None:

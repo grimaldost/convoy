@@ -628,7 +628,14 @@ def gate(
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir)
     try:
-        outcome = run_gate(spec, target, phases, names=tuple(check or ()), recorder=recorder)
+        outcome = run_gate(
+            spec,
+            target,
+            phases,
+            names=tuple(check or ()),
+            recorder=recorder,
+            tree_facts=True,
+        )
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
     except OSError as exc:

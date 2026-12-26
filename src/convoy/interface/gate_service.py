@@ -33,7 +33,7 @@ import hashlib
 import os
 import re
 import shutil
-import subprocess
+import sys
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -64,7 +64,7 @@ from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
-from convoy.interface.proc import GIT_HERMETIC_FLAGS, TEXT_ENCODING, TEXT_ERRORS
+from convoy.interface.tree_probe import TreeWatch, resolve_object
 
 # Cap the per-check list projected inline, the same bound and report shape as the run
 # envelope's per-PR list (`run_summary._PR_CAP`). What is dropped is counted, never
@@ -782,6 +782,10 @@ class GateOutcome:
     record_advisories: tuple[Advisory, ...] = ()
     # The check names the caller selected by; empty when it did not select by name.
     names: tuple[str, ...] = ()
+    # The tree of ``head``, and whether it was clean before and after the checks
+    # (``tree_probe.TreeWatch``); ``None`` for a gate that was not asked to look.
+    tree: str | None = None
+    clean: bool | None = None
 
     @property
     def partial(self) -> bool:
@@ -793,10 +797,6 @@ class GateOutcome:
         return bool(self.names)
 
 
-# How long the head probe waits for git. A probe that hangs must not hang the envelope.
-_HEAD_PROBE_TIMEOUT_SECONDS = 30
-
-
 def head_commit(workspace: Path) -> str | None:
     """The workspace's ``HEAD`` commit sha, or ``None`` when git cannot say.
 
@@ -804,24 +804,9 @@ def head_commit(workspace: Path) -> str | None:
     on ``PATH``, and when git fails to answer in time. The probe never raises: both
     surfaces build the envelope outside any handler, and a record field must not turn a
     finished gate into an exception. It names the commit the work stands on, not whether
-    the tree is clean; a gate usually judges uncommitted work.
+    the tree is clean, which :class:`~convoy.interface.tree_probe.TreeWatch` answers.
     """
-    try:
-        result = subprocess.run(
-            ['git', *GIT_HERMETIC_FLAGS, 'rev-parse', 'HEAD'],
-            cwd=workspace,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding=TEXT_ENCODING,
-            errors=TEXT_ERRORS,
-            timeout=_HEAD_PROBE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except OSError, subprocess.SubprocessError:
-        return None
-    sha = result.stdout.strip()
-    return sha if result.returncode == 0 and sha else None
+    return resolve_object(workspace, 'HEAD')
 
 
 def _utc_now() -> str:
@@ -837,6 +822,7 @@ def run_gate(
     names: tuple[str, ...] = (),
     runner: GateRunner | None = None,
     recorder: GateRecorder | None = None,
+    tree_facts: bool = False,
 ) -> GateOutcome:
     """Select ``spec``'s checks for ``phases`` or ``names``, run them in ``workspace``, judge once.
 
@@ -871,6 +857,9 @@ def run_gate(
     workspace that is no directory (``NotADirectoryError``) and a named folder that cannot be
     used (:class:`~convoy.core.gate.LogDirError`). It is told of each check by the runner made
     here; a *runner* the caller brings records only what the caller made it record.
+
+    With *tree_facts* the outcome says which tree was judged and whether it was clean, for a
+    surface that reports them. The hook does not, and is spared the look.
     """
     if names and phases:
         raise MixedSelectionError(
@@ -916,9 +905,11 @@ def run_gate(
     )
     record_advisories = () if recorder is None else recorder.open(workspace)
     head = head_commit(workspace)
+    watch = TreeWatch(workspace, head) if tree_facts else None
     started_at = _utc_now()
     verdict = decide(gate_runner.run(workspace, selected))
     finished_at = _utc_now()
+    clean = None if watch is None else watch.clean()
     if recorder is not None:
         record_advisories += recorder.close()
     exit_code = EXIT_BLOCKED if verdict.blocking_red else EXIT_OK
@@ -933,6 +924,8 @@ def run_gate(
         log_dir=None if recorder is None else recorder.log_dir,
         record_advisories=record_advisories,
         names=names,
+        tree=None if watch is None else watch.tree,
+        clean=clean,
     )
 
 
@@ -944,7 +937,7 @@ class HostFacts:
     checks run through (``COMSPEC`` on Windows, ``/bin/sh`` elsewhere; ``None`` when Windows
     sets no ``COMSPEC``); ``bash`` is ``bash`` as the host PATH resolves it (``None`` when
     absent); ``lang``, ``lc_all`` and ``lc_ctype`` are ``LANG``, ``LC_ALL`` and ``LC_CTYPE``
-    (``None`` when unset).
+    (``None`` when unset); ``platform`` is Python's name for the system (``sys.platform``).
     """
 
     windows: bool
@@ -953,6 +946,7 @@ class HostFacts:
     lang: str | None
     lc_all: str | None
     lc_ctype: str | None
+    platform: str
 
 
 def host_facts() -> HostFacts:
@@ -969,6 +963,7 @@ def host_facts() -> HostFacts:
         lang=os.environ.get('LANG'),
         lc_all=os.environ.get('LC_ALL'),
         lc_ctype=os.environ.get('LC_CTYPE'),
+        platform=sys.platform,
     )
 
 
@@ -991,11 +986,16 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     envelope itself records ``started_at`` and ``finished_at`` (ISO 8601, UTC, around the checks'
     execution) and ``head``, the workspace's ``HEAD`` commit sha at gate time (``null`` outside a
     git work tree or when git is absent): the commit the work stands on, not a claim that the
-    working tree was clean, since a gate usually judges uncommitted work. ``workspace`` is resolved
-    so the envelope means the same thing outside the invoking shell. ``environment`` is
-    ``{shell, bash, lang, lc_all, lc_ctype}``, the shell the checks ran under and the ``bash``,
-    ``LANG``, ``LC_ALL`` and ``LC_CTYPE`` of the host (:func:`host_facts`), so a red that is a
-    shell or a locale trap is recognisable from the envelope alone. These are the host's values:
+    working tree was clean, since a gate usually judges uncommitted work. ``clean`` says whether
+    it was, before the first check and after the last, and ``tree`` is the tree hash of ``head``;
+    both are ``null`` when git could not say. ``left_out`` lists the checks of the file this run
+    did not select, uncapped, and each check entry has its
+    :func:`~convoy.core.coverage.definition`: what ``convoy verify`` reads. ``workspace`` is
+    resolved so the envelope means the same thing outside the invoking shell. ``environment`` is
+    ``{shell, bash, lang, lc_all, lc_ctype, platform}``, the shell the checks ran under and the
+    ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system of the host (:func:`host_facts`), so a
+    red that is a shell or a locale trap is recognisable from the envelope alone. These are the
+    host's values:
     what the file sets for a check is in that check's ``env_names``.
     ``advisories`` is always present, empty when there is nothing to say — the same
     read-unconditionally guarantee every other convoy envelope gives — as located
@@ -1046,6 +1046,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
             'lang': host.lang,
             'lc_all': host.lc_all,
             'lc_ctype': host.lc_ctype,
+            'platform': host.platform,
         },
         'advisories': [
             asdict(advisory)
@@ -1058,6 +1059,13 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'started_at': outcome.started_at,
         'finished_at': outcome.finished_at,
         'head': outcome.head,
+        'tree': outcome.tree,
+        'clean': outcome.clean,
+        'left_out': [
+            {'name': check.name, 'blocking': check.blocking, 'phases': list(check.phases)}
+            for check in spec.checks
+            if check not in outcome.selected
+        ],
         'log_dir': outcome.log_dir,
         'truncated': {
             'any': len(results) > _CHECK_CAP,
