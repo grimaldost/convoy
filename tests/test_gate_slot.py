@@ -1007,12 +1007,14 @@ async def _until(happened: Callable[[], object]) -> None:
 
 
 def test_a_call_cancelled_while_it_waits_leaves_the_queue_and_runs_no_check(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Its folder was made before the wait, and stays with nothing recorded in it."""
     file, marker = _touching_gate(tmp_path)
+    logs = tmp_path_factory.mktemp('logs')
 
     async def drive() -> None:
-        call = asyncio.create_task(srv.convoy_gate(str(tmp_path), str(file)))
+        call = asyncio.create_task(srv.convoy_gate(str(tmp_path), str(file), log_dir=str(logs)))
         await _until(_waiting_in_line)
         call.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -1023,6 +1025,8 @@ def test_a_call_cancelled_while_it_waits_leaves_the_queue_and_runs_no_check(
     with machine_slots(os.environ).turn('another', tmp_path):
         asyncio.run(drive())
     assert not marker.exists()
+    assert sorted(path.name for path in logs.rglob('*')) == ['checks', 'results.jsonl']
+    assert (logs / 'results.jsonl').read_bytes() == b''
     assert 'gate slot' not in capsys.readouterr().err
 
 

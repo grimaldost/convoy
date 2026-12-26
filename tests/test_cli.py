@@ -356,6 +356,8 @@ def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_t
 ) -> None:
     warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
     assert [text for text in says if text not in warning] == [], warning
+    # What the hook needs may be more than the limits leave, so it is not said to fit there.
+    assert 'the hook needs 30 s for itself' in warning
 
 
 @pytest.mark.parametrize(
@@ -376,6 +378,22 @@ def test_validate_warns_when_many_short_checks_leave_a_firing_no_time_to_wait(
     assert [text for text in says if text not in warning] == [], warning
     assert bool(warning) == bool(says)
     assert ('merge short ones' in warning) == bool(says)
+
+
+def test_validate_says_nothing_of_the_budget_for_a_full_series(tmp_path: Path) -> None:
+    """The documents promise the warning for a gate-only file alone."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    more = ''.join(
+        f'[[checks]]\nname = "c{i}"\nrun = "python -c pass"\nblocking = true\n' for i in range(30)
+    )
+    text = _series_toml(prompts, outputs) + more
+    assert cli._gate_budget_warning(load_gate_spec(text)), 'the file is inside the budget'
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(text, encoding='utf-8')
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+    assert (result.exit_code, result.stdout.strip()) == (EXIT_OK, 'ok')
+    assert 'hook timeout' not in result.stderr
 
 
 def test_validate_stays_quiet_when_a_gate_fits_the_budget(

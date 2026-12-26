@@ -9,10 +9,10 @@ exit code. It reuses the run's own machinery end to end: selection is
 :func:`convoy.core.gate.decide`. Nothing here spawns an agent, moves a branch, writes
 telemetry, or takes the workspace lock. A gate waits for a slot of the machine when its caller
 asks for one, as the two surfaces and the hook do (:func:`machine_slots`); a slot orders gates
-and protects no workspace. Convoy itself writes nothing to the workspace —
-but the CHECK COMMANDS run in it and routinely do (``__pycache__``, coverage files,
-build output), so gating a tree a ``convoy run`` is actively driving risks more than a
-stale read: the run's commit step stages the whole tree, and a concurrent gate's
+and protects no workspace. Convoy itself writes nothing to the workspace, unless its per-user
+directory lies there — but the CHECK COMMANDS run in it and routinely do (``__pycache__``,
+coverage files, build output), so gating a tree a ``convoy run`` is actively driving risks more
+than a stale read: the run's commit step stages the whole tree, and a concurrent gate's
 artifacts can be committed into a scored branch. Don't gate a driven workspace.
 
 What a run leaves is a folder outside the workspace, and only for a caller that hands
@@ -119,8 +119,8 @@ HOOK_MARGIN_SECONDS = 30
 # project. The rest holds the margin, the time to end each check that passes its limit, and
 # what that leaves for the two waits of a firing: for a slot of the machine and for another
 # firing's gate in the same tree. Many short checks inside the budget may leave them nothing.
-# The scaffold fits its checks inside it, and ``convoy validate`` warns past it and when the
-# waits get too little.
+# The scaffold fits its checks inside it, and ``convoy validate`` warns past it, and when the
+# waits get too little, for a gate-only file.
 GATE_BUDGET_SECONDS = 1500
 # What the hook keeps of its spare time for the second wait before it spends any on the first,
 # when there is twice as much (``hook.slot_wait_seconds``).
@@ -973,11 +973,12 @@ def run_gate(
     A pinned file that is not as pinned is no refusal: it is a red of the check that pins it
     (:func:`~convoy.interface.pin_probe.pin_result`), and the others keep their verdict.
 
-    With a *recorder* the run leaves a folder, made after those refusals, so that a refused
-    gate leaves none. Two refusals more are the recorder's, still before any check: a
-    workspace that is no directory (``NotADirectoryError``) and a named folder that cannot be
-    used (:class:`~convoy.core.gate.LogDirError`). It is told of each check by the runner made
-    here; a *runner* the caller brings records only what the caller made it record.
+    With a *recorder* the run leaves a folder, made after those refusals, so that a refused gate
+    leaves none. One whose caller leaves during the wait in *turn* leaves an empty record. Two
+    refusals more are the recorder's, still before any check: a workspace that is no directory
+    (``NotADirectoryError``) and a named folder that cannot be used
+    (:class:`~convoy.core.gate.LogDirError`). It is told of each check by the runner made here; a
+    *runner* the caller brings records only what the caller made it record.
 
     With *tree_facts* the outcome says which tree was judged and whether it was clean, for a
     surface that reports them. The hook does not, and is spared the look.

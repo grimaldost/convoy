@@ -24,7 +24,9 @@ NEVER_RUN = 'never_run'
 LINE_VERSION = 1
 # Why an envelope is no evidence, by a ``clean`` that is not true.
 WHY_NOT_CLEAN = {
-    False: 'the tree had changed before or while the checks ran (clean is false)',
+    False: (
+        'git reported a change before the checks or after them, or HEAD had moved (clean is false)'
+    ),
     None: (
         'git could not say whether the tree was clean, or was told not to look at some file '
         '(clean is null)'
@@ -35,12 +37,14 @@ _TOLD_ASIDE = 3
 
 
 def definition(check: Check) -> str:
-    """A SHA-256, in hexadecimal, over what *check* is; an envelope records it for each check.
+    """A SHA-256, in hexadecimal, that tells *check* from a changed one; an envelope records it.
 
-    Over the text of the file before ``${CONVOY_*}`` expands, so that two machines with their
-    own paths give one check one definition. Of the environment only the names: a digest of a
-    short secret can be guessed, so a changed value is not noticed. Nor is a changed
-    ``timeout_seconds``: a limit says how long to wait for a check and not what it asks.
+    Over five things the file says of it: ``run``, ``independent``, ``asset``, ``pins`` and the
+    names in its environment. They are taken before ``${CONVOY_*}`` expands, so that two machines
+    with their own paths give one check one definition. The values of the environment stay out,
+    since a digest of a short secret can be guessed, and so do the time limits of the gate and of
+    the check, which say how long to wait and not what is asked: a change to any of these is not
+    noticed.
     """
     written = check.written or CheckText(run=check.run, asset=check.asset, pins=check.pins)
     what = {
@@ -132,8 +136,8 @@ class Acceptance:
 class PlatformResult:
     """How a check stands on one platform that gave evidence, by its latest result there.
 
-    *state* is ``green``, ``red``, ``accepted``, or ``never_run`` when a later envelope lost the
-    check's result on that platform.
+    *state* is ``green``, ``red``, ``accepted``, or ``never_run`` when an envelope that did not
+    end before it lost the check's result on that platform.
     """
 
     platform: str
@@ -221,11 +225,11 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     if not isinstance(outcome, str):
         raise NotCountedError('not a gate envelope')
     if outcome == 'usage':
-        raise NotCountedError('the gate was refused and ran no check to its end')
+        raise NotCountedError('a usage envelope: refused, or ended by an error')
     if outcome not in ('completed', 'blocked'):
         raise NotCountedError(f'not a gate that ended: its outcome is {_said(outcome)}')
     if 'series_id' not in data:
-        raise NotCountedError('a brief envelope, which names no series and no tree')
+        raise NotCountedError('names no series, like a brief envelope')
     if data['series_id'] != question.series_id:
         raise NotCountedError(
             f'of the series {_said(data["series_id"])}, not {_said(question.series_id)}'
@@ -233,7 +237,8 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     if 'tree' not in data:
         version = data.get('convoy_version')
         raise NotCountedError(
-            f'names no tree: written by convoy {_said(version)}, which records none'
+            'names no tree, as the envelope of a run, or of a gate of an earlier version '
+            f'(convoy {_said(version)})'
         )
     if data['tree'] is None:
         raise NotCountedError('names no tree: git could not say which one was judged')
@@ -356,8 +361,10 @@ def cover(
 ) -> Coverage:
     """How each of *checks*, all blocking, stands on *tree*, given what gates recorded of it.
 
-    On each platform the latest result decides, the red one of two that ended together, and a
-    red on any platform stands until that platform passes or somebody accepts it there.
+    Of the results that count, the latest on each platform decides, the red one of two that ended
+    together, and such a red stands until that platform passes or somebody accepts it there. Red
+    or green, a result does not count when it is of another definition or of a tree not known to
+    be clean, when the command did not run, or when the check did not block then.
     """
     signed = {
         (each.check, each.definition, each.platform): each
@@ -452,7 +459,10 @@ def _cover_one(
     if state == NEVER_RUN and left_aside:
         notes.append(_told_aside(left_aside))
     if check.asset and check.asset not in dict(check.pins):
-        notes.append(f'a later change of the asset {_said(check.asset)} is not noticed')
+        notes.append(
+            f'a later change of the asset {_said(check.asset)} is not noticed, unless the tree '
+            'holds it'
+        )
     return CheckCoverage(
         name=check.name,
         state=state,
@@ -519,10 +529,10 @@ def _why_unused(acceptance: Acceptance, tree: str, check: CheckCoverage | None) 
     if acceptance.definition != check.definition:
         return 'it is for another definition of the check'
     if not check.platforms:
-        return 'the check never ran'
+        return 'no result of the check counts'
     here = next((each for each in check.platforms if each.platform == acceptance.platform), None)
     if here is None:
-        return f'the check has no result on {acceptance.platform}'
+        return f'no result of the check on {acceptance.platform} counts'
     if here.state == NEVER_RUN:
         return f'the result on {acceptance.platform} is lost'
     return f'the check passed on {acceptance.platform}'
