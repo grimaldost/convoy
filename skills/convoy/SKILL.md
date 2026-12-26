@@ -465,7 +465,7 @@ run` is driving (its lock exists) is refused loudly too.
 Every firing appends one JSON line to `.convoy/hook.log` — the leg (`judge` /
 `messenger`), the event, the verdict and the hook's own exit code, the subagent's id,
 type and dated model (read from its transcript on the judge leg), the phases, the retry
-flag, per-check facts (`exit_code`, `timed_out`, `detail`, `pin_failed` when a check that ran has
+flag, per-check facts (`exit_code`, `timed_out`, `detail`, `pin_failed` when a selected check has
 pins, and `env_names` when one has variables), the gate's wall-clock, its `waited_s` and `slot` `advisories`, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
@@ -667,9 +667,8 @@ at least one entry.
 - **`[governance.tools]`** entries are host Claude Code tool names (e.g. `Read`, `Edit`,
   `Write`, `Bash`, `Grep`, `Glob`); convoy passes the per-role allow-list through to the
   spawn unchanged.
-- **`timeout_seconds`** bounds each agent spawn and each gate check without one of its own; a spawn
-  that times
-  out is classified as an `infrastructure` halt.
+- **`timeout_seconds`** (at most 2592000, on a check too) bounds each agent spawn and each gate check
+  without one of its own; a spawn that times out is classified as an `infrastructure` halt.
 - **Checks** run as shell commands with the **workspace as their working directory**; a
   non-zero exit code is a red. The shell is the platform's: `cmd.exe` (through `COMSPEC`) on
   Windows, `/bin/sh` elsewhere, so a POSIX script is called through an explicit interpreter

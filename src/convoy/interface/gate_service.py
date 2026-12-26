@@ -598,8 +598,8 @@ def anchor_of(root: Path, env: Mapping[str, str]) -> Path:
 def oracles_root_for(root: Path, env: Mapping[str, str]) -> Path:
     """The tree whose name keys *root*'s default oracles dir: :func:`anchor_of`.
 
-    A trust list that cannot be read is no list here: the loader is not where that is
-    reported, and the tree keys on itself.
+    A malformed trust list is no list here: the loader is not where that is reported, and the
+    tree keys on itself. One that cannot be opened or decoded raises its own error.
     """
     try:
         return anchor_of(root, env)

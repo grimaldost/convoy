@@ -347,9 +347,11 @@ def test_a_timeout_ends_beside_a_kill_command_that_never_does(
 def test_a_kill_that_cannot_start_leaves_a_timeout_and_the_command_is_ended(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """One process, whatever it has come to at the limit: no launcher to leave another behind."""
     refuse_the_kill(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
-    child = _start([_PY, '-c', f'import time; time.sleep({HANG_GUARD_SECONDS * 2})'])
+    sleep = f'import time; time.sleep({HANG_GUARD_SECONDS * 2})'
+    child = _start([sys._base_executable, '-c', sleep])
     try:
         result = wait_with_timeout(child, 0.5, raise_failed_kill=False)
         still_running = child.poll() is None
@@ -358,6 +360,27 @@ def test_a_kill_that_cannot_start_leaves_a_timeout_and_the_command_is_ended(
         child.wait()
     assert result == ProcResult(exit_code=-1, stdout='', stderr='', timed_out=True)
     assert not still_running
+
+
+def test_a_command_no_kill_can_end_leaves_a_timeout_and_is_a_survivor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refused() -> None:
+        raise PermissionError('the process cannot be ended')
+
+    sleep = f'import time; time.sleep({HANG_GUARD_SECONDS})'
+    child = _start([sys._base_executable, '-c', sleep])
+    try:
+        with monkeypatch.context() as patched:
+            refuse_the_kill(patched)
+            let_the_kill_finish(patched, drain_seconds=0.5)
+            patched.setattr(child, 'kill', refused)
+            result = wait_with_timeout(child, 0.5, raise_failed_kill=False)
+        assert child.poll() is None, 'the command was to outlive the wait'
+    finally:
+        child.kill()
+        child.wait()
+    assert result == ProcResult(exit_code=-1, stdout='', stderr='', timed_out=True, survivor=True)
 
 
 def test_output_that_comes_between_the_limit_and_the_end_is_kept(

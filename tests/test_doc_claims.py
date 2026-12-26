@@ -674,9 +674,22 @@ def test_the_texts_on_validate_say_which_pinned_files_it_looks_at() -> None:
     assert 'gives no content' not in record
 
 
-def test_the_formats_document_says_the_longest_limit() -> None:
+def test_the_formats_document_and_the_skill_say_the_longest_limit() -> None:
     flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
     assert f'above 0 and at most {MAX_TIMEOUT_SECONDS} (30 days' in flat
+    skill = ' '.join(_text('skills', 'convoy', 'SKILL.md').split())
+    assert f'**`timeout_seconds`** (at most {MAX_TIMEOUT_SECONDS}, on a check too)' in skill
+
+
+def test_the_texts_say_which_faults_a_gate_runs_through() -> None:
+    queue = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    assert 'fails on the name of a file of the queue' in queue
+    assert 'one passing error there ends its wait' in queue
+    # A project's own gate is refused without that folder; the slot is not what it needs it for.
+    assert 'is such a fault only for a gate that needs it for nothing else' in queue
+    kill = ' '.join(_text('docs', 'design', '01-gate.md').split())
+    assert "cannot start, the check's own process is ended directly and what it had started" in kill
+    assert 'when it starts and fails, that process may live on too' in kill
 
 
 def test_the_command_the_formats_document_gives_for_a_digest_prints_it(tmp_path: Path) -> None:

@@ -1217,6 +1217,29 @@ def test_convoy_gate_discovery_requires_the_machine_to_trust_the_project(
     assert result['ok'] is True
 
 
+def test_convoy_gate_without_a_home_folder_says_what_to_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The trust list is in that folder, so the gate of a project is refused and runs nothing."""
+
+    def unknown() -> Path:
+        raise RuntimeError('Could not determine home directory.')
+
+    (tmp_path / '.convoy').mkdir()
+    run = f'"{_GATE_PY}" -c "open(\'ran.txt\', \'w\')"'.replace('\\', '\\\\').replace('"', '\\"')
+    (tmp_path / '.convoy' / 'gate.toml').write_text(
+        f'[series]\nid = "mcp-gate"\n\n[[checks]]\nname = "clean"\nrun = "{run}"\n'
+        'blocking = true\nindependent = false\n',
+        encoding='utf-8',
+    )
+    monkeypatch.delenv('CONVOY_HOME')
+    monkeypatch.setattr(Path, 'home', unknown)
+    result = asyncio.run(srv.convoy_gate(workspace=str(tmp_path)))
+    assert (result['ok'], result['outcome'], result['error_kind']) == (False, 'usage', 'spec')
+    assert 'set CONVOY_HOME' in result['error']
+    assert not (tmp_path / 'ran.txt').exists()
+
+
 def test_convoy_gate_in_a_worktree_runs_the_projects_oracle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

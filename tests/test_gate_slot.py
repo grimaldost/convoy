@@ -485,13 +485,14 @@ def test_a_waiting_file_that_lost_its_name_once_open_holds_nobody_back(
     assert _all_closed(opened)
 
 
-@pytest.mark.parametrize('code', [errno.EIO, errno.EACCES])
-@pytest.mark.parametrize('kind', ['wait', 'slot', 'run'])
-def test_a_name_that_cannot_be_looked_up_is_a_fault(
-    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, kind: str, code: int
-) -> None:
-    """It does not say that the file is gone, so it lets nobody pass without a word."""
-    _leave_a_waiting_file(home, time.time() - (0 if kind == 'wait' else 60))
+def _cannot_look_up(
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    code: int,
+    *,
+    now: Callable[[], bool] = lambda: True,
+) -> list[int]:
+    """The names of these files are answered with an error while *now* holds; the descriptors."""
     opened: list[int] = []
     real_open, real_stat = gate_slot.open_file, os.stat
 
@@ -502,17 +503,41 @@ def test_a_name_that_cannot_be_looked_up_is_a_fault(
         return fd
 
     def stat(path: Any, *args: Any, **how: Any) -> os.stat_result:
-        if isinstance(path, Path) and path.name.startswith(kind):
+        if isinstance(path, Path) and path.name.startswith(kind) and now():
             raise OSError(code, os.strerror(code))
         return real_stat(path, *args, **how)
 
+    monkeypatch.setattr(gate_slot, 'open_file', open_file)
+    monkeypatch.setattr(os, 'stat', stat)
+    return opened
+
+
+@pytest.mark.parametrize('code', [errno.EIO, errno.EACCES])
+@pytest.mark.parametrize('kind', ['wait', 'slot', 'run'])
+def test_a_name_that_cannot_be_looked_up_is_a_fault(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, kind: str, code: int
+) -> None:
+    """It does not say that the file is gone, so it lets nobody pass without a word."""
+    _leave_a_waiting_file(home, time.time() - (0 if kind == 'wait' else 60))
     with monkeypatch.context() as patch:
-        patch.setattr(gate_slot, 'open_file', open_file)
-        patch.setattr(os, 'stat', stat)
+        opened = _cannot_look_up(patch, kind, code)
         with _Taker(home).turn() as got:
             told = [advisory.message for advisory in got.advisories]
     assert [os.strerror(code) in message for message in told] == [True], told
     assert got.waited_s == (0 if kind == 'run' else None)
+    assert _all_closed(opened)
+
+
+@pytest.mark.parametrize('code', [errno.EIO, errno.EACCES])
+def test_a_waiting_gate_that_can_no_longer_look_up_its_own_file_says_so(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """It has stood in line and paused once by then."""
+    with _Taker(home).turn(), monkeypatch.context() as patch:
+        opened = _cannot_look_up(patch, 'wait', code, now=lambda: bool(clock.sleeps))
+        with _Taker(home, wait=1).turn() as got:
+            _runs_without_a_slot(got, os.strerror(code))
+    assert clock.sleeps == [gate_slot.POLL_SECONDS]
     assert _all_closed(opened)
 
 
@@ -846,9 +871,11 @@ def test_a_new_file_that_answers_as_if_deleted_when_it_is_locked_is_made_again(
     assert made[1] == -1 and len(made) == 3
 
 
+@pytest.mark.parametrize('off', [0.0, -60.0, 60.0])
 def test_a_waiting_gate_whose_file_is_deleted_makes_it_again_and_keeps_its_place(
-    home: Path, tmp_path: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+    home: Path, tmp_path: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, off: float
 ) -> None:
+    """Also on a network share whose clock, which dates a new file, is *off* from this one."""
     mine: list[tuple[Path, int]] = []
     third: list[float | None] = []
     names: list[list[str]] = []
@@ -856,8 +883,11 @@ def test_a_waiting_gate_whose_file_is_deleted_makes_it_again_and_keeps_its_place
 
     def open_file(path: Path, **how: bool) -> int:
         fd = real(path, **how)
-        if path.name.startswith('wait') and not mine:
-            mine.append((path, fd))
+        if path.name.startswith('wait') and how.get('new'):
+            made = time.time_ns() + int(off * _NS)
+            os.utime(path, ns=(made, made))
+            if not mine:
+                mine.append((path, fd))
         return fd
 
     def delete() -> None:
@@ -887,10 +917,10 @@ def test_a_waiting_gate_whose_file_is_deleted_makes_it_again_and_keeps_its_place
     assert _all_closed([fd for _, fd in mine])
 
 
-def _lose_the_name_of_a_slot(
-    monkeypatch: pytest.MonkeyPatch, aside: Path, *, times: int, made_anew: bool = False
+def _lose_the_name(
+    monkeypatch: pytest.MonkeyPatch, kind: str, aside: Path, *, times: int, made_anew: bool = False
 ) -> list[int]:
-    """Somebody deletes the slot's file between its opening and its lock, *times* over.
+    """Somebody deletes a file of this *kind* between its opening and its lock, *times* over.
 
     What is opened instead is a file of another name. That is all an open file is once its own
     name is gone, on a system that lets it go. With *made_anew* another gate has made a new one.
@@ -901,7 +931,7 @@ def _lose_the_name_of_a_slot(
     real = gate_slot.open_file
 
     def open_file(path: Path, **how: bool) -> int:
-        if path.name != 'slot-1.lock' or len(lost) >= times:
+        if not path.name.startswith(kind) or len(lost) >= times:
             return real(path, **how)
         if made_anew:
             path.touch()
@@ -916,20 +946,24 @@ def _lose_the_name_of_a_slot(
 def test_a_slot_whose_file_was_deleted_before_it_was_locked_is_taken_again(
     home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, made_anew: bool
 ) -> None:
-    lost = _lose_the_name_of_a_slot(monkeypatch, tmp_path / 'aside', times=1, made_anew=made_anew)
+    lost = _lose_the_name(monkeypatch, 'slot', tmp_path / 'aside', times=1, made_anew=made_anew)
     with _Taker(home).turn() as got:
         assert (got.waited_s, got.advisories) == (0, ())
         assert _Taker(home, wait=0).waited() is None, 'two gates have the one slot'
     assert len(lost) == 1 and _all_closed(lost)
 
 
-def test_a_slot_whose_file_never_keeps_its_name_costs_the_gate_its_slot_alone(
-    home: Path, tmp_path: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize('kind', ['slot', 'wait'])
+def test_a_file_that_never_keeps_its_name_costs_the_gate_its_slot_alone(
+    home: Path, tmp_path: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """As on a file system that numbers its files anew each time: a fault, and not a wait."""
-    lost = _lose_the_name_of_a_slot(monkeypatch, tmp_path / 'aside', times=1000)
-    with _Taker(home).turn() as got:
-        _runs_without_a_slot(got, 'removed or replaced')
+    with ExitStack() as first:
+        if kind == 'wait':
+            first.enter_context(_Taker(home).turn())
+        lost = _lose_the_name(monkeypatch, kind, tmp_path / 'aside', times=1000)
+        with _Taker(home, wait=1).turn() as got:
+            _runs_without_a_slot(got, 'removed or replaced')
     assert clock.sleeps == []
     assert _all_closed(lost)
 

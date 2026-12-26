@@ -1020,10 +1020,15 @@ wait_seconds = 600
   that a check of a run starts waits for a slot like any other, inside the limit of that check, and
   the wait can make the check red. `CONVOY_GATE_SLOTS = "0"` in the `env` of that check lets the
   gate run at once, and `CONVOY_GATE_WAIT_SECONDS` there bounds the wait.
-- **A fault of it decides no verdict.** When the per-user directory cannot be determined, a folder
-  or a file cannot be made, the file system has no locks, or a file of the queue cannot be opened
-  because another program holds it, which is tried again for a few seconds, the gate runs without a
-  slot and an advisory of kind `slot` says why. No exit code changes.
+- **A fault of it decides no verdict.** When a folder or a file cannot be made, the file system has
+  no locks or fails on the name of a file of the queue, or such a file cannot be opened because
+  another program holds it, which is tried again for a few seconds, the gate runs without a slot and
+  an advisory of kind `slot` says why. No exit code changes. The look a waiting gate takes at its own
+  file is not tried again: one passing error there ends its wait. A per-user directory that cannot be
+  determined is such a fault only for a gate that needs it for nothing else. One that needs it for
+  the default of `CONVOY_ORACLES` or for the list of trusted projects, as a project's own gate does
+  as a rule, is refused and says to set `CONVOY_HOME`: usage, and under the hook exit 2 at the first
+  stop.
 - **A firing of the hook has two waits,** the slot first and the judge lock of its tree after it,
   and it keeps the slot while it waits for the lock, for at most 600 s. With two slots, two firings
   that gate one tree may hold both of them while one gate runs. `waited_s` counts the wait for the

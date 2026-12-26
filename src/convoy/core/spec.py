@@ -1126,15 +1126,22 @@ def _parse_spec_pin(data: Mapping[str, Any]) -> tuple[str, str]:
 # --- public API --------------------------------------------------------------
 
 
+def _read_toml(text: str) -> dict[str, Any]:
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        raise SpecError(f'invalid TOML: {exc}') from exc
+    except ValueError as exc:
+        # From ``int``, whose own words are advice on a setting of Python.
+        raise SpecError('invalid TOML: a number has more digits than Python reads') from exc
+
+
 def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
     """Parse and validate TOML *text* into a ``Series``.
 
     Raises ``SpecError`` on any invalid input, including malformed TOML.
     """
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        raise SpecError(f'invalid TOML: {exc}') from exc
+    data = _read_toml(text)
 
     series_table = _require_table(data, 'series', 'series.toml')
     branches = _parse_branches(_require_table(data, 'branches', 'series.toml'))
@@ -1291,10 +1298,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     A top-level name or a check key that no loader reads, or ``env`` under ``[series]``, is not
     refused: it is told on the result's ``advisories`` (:func:`unread_key_advisories`).
     """
-    try:
-        data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError as exc:
-        raise SpecError(f'invalid TOML: {exc}') from exc
+    data = _read_toml(text)
 
     series_table = _require_table(data, 'series', 'series.toml')
     check_tables = _require_table_array(data, 'checks', 'series.toml')

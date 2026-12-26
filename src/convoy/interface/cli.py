@@ -39,7 +39,9 @@ from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
+    TRUST_FILE,
     advisory_only_detail,
+    convoy_home,
     find_gate_spec,
     gate_brief_envelope,
     gate_envelope,
@@ -184,7 +186,7 @@ def _is_gate_shaped(text: str) -> bool:
     """
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except ValueError:
         return False
     return not (_SERIES_ONLY_TABLES & data.keys())
 
@@ -197,7 +199,7 @@ def _declares_a_gate(text: str) -> bool:
     """
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except ValueError:
         return False
     return 'checks' in data and not ({'branches', 'prs'} & data.keys())
 
@@ -240,6 +242,11 @@ def _validate_gate_only_or_exit(
         # linked worktree that is the held-out folder of the worktree's anchor.
         project = project_root_of(series_file.absolute())
         root = None if project is None else oracles_root_for(project, os.environ)
+    except (OSError, UnicodeDecodeError) as exc:
+        # Of the trust list, the one file read here whose errors are not taken as an answer.
+        say(f'the trust list {convoy_home(os.environ) / TRUST_FILE} cannot be read: {exc}')
+        raise typer.Exit(EXIT_USAGE) from exc
+    try:
         spec = load_gate_spec(text, env=gate_spec_env(series_file, os.environ, root=root))
     except SpecError as exc:
         say(str(exc if declares_a_gate else series_error))

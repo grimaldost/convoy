@@ -364,11 +364,12 @@ def _queue(folder: Path) -> list[_Waiting]:
 
 
 @contextmanager
-def _in_line(folder: Path, slots: int) -> Generator[tuple[_Waiting, Callable[[], None]]]:
+def _in_line(folder: Path, slots: int) -> Generator[tuple[_Waiting, Callable[[], bool]]]:
     """Stand at the end of the queue for the ``with`` block: the place, and what keeps it.
 
     The second is for each look. When somebody deleted the gate's file it makes it again, under the
-    same name and so at the same place.
+    same name and so at the same place, and says that it did. Until that look the gate is not in
+    the queue, and one that comes then may pass it.
     """
     now = time.time_ns()
     # Behind everybody, also behind a gate that came before the clock was set back.
@@ -376,11 +377,13 @@ def _in_line(folder: Path, slots: int) -> Generator[tuple[_Waiting, Callable[[],
     path = folder / f'wait-{order}-{now}-{slots}-{secrets.token_hex(6)}.lock'
     fd = _make_locked(path)
 
-    def keep() -> None:
+    def keep() -> bool:
         nonlocal fd
-        if not _has_its_name(fd, path):
-            nameless, fd = fd, _make_locked(path)
-            release(nameless)
+        if _has_its_name(fd, path):
+            return False
+        nameless, fd = fd, _make_locked(path)
+        release(nameless)
+        return True
 
     try:
         yield _Waiting(order, now, slots, path), keep
@@ -626,7 +629,8 @@ class GateSlots:
                 shown = 0
                 while True:
                     self._stop_if_the_caller_left()
-                    keep()
+                    if keep():
+                        shown = 0  # the new file has the date the file system gave it
                     shown = _show_life(mine.path, shown)
                     slot = _try_slots(folder, mine, patience)
                     waited = time.monotonic() - began

@@ -11,6 +11,7 @@ demonstrate. It drives git only — never a spawn.
 """
 
 import ast
+import errno
 import json
 import os
 import re
@@ -19,6 +20,7 @@ import sys
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 import typer
@@ -2365,6 +2367,32 @@ def test_validate_of_a_worktrees_own_spec_looks_in_its_own_held_out_folder(
         assert 'agent/probe.py' in result.stderr
 
 
+@pytest.mark.parametrize('broken', ['no text', 'refused'])
+def test_validate_says_that_the_trust_list_cannot_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """The list says which project a worktree belongs to; the gate stops at the same error."""
+    trust = tmp_path / 'home' / 'hook-trust.toml'
+    trust.parent.mkdir()
+    trust.write_bytes(b'\xff\xfe' if broken == 'no text' else b'')
+    monkeypatch.setenv('CONVOY_HOME', str(trust.parent))
+    if broken == 'refused':
+        read_text = Path.read_text
+
+        def refuse(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path == trust:
+                raise PermissionError(errno.EACCES, 'Permission denied')
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'read_text', refuse)
+    spec = _project_spec(tmp_path / 'proj', _gate_check('ok', _GATE_OK))
+    told = runner.invoke(cli.app, ['validate', str(spec)])
+    assert (told.exit_code, told.stdout) == (EXIT_USAGE, '')
+    assert f'the trust list {trust} cannot be read: ' in told.stderr
+    assert ("'utf-8' codec" if broken == 'no text' else 'Permission denied') in told.stderr
+    assert runner.invoke(cli.app, ['gate', '-w', str(tmp_path / 'proj')]).exit_code == EXIT_USAGE
+
+
 # --- no home folder -----------------------------------------------------------------------
 
 
@@ -2443,6 +2471,23 @@ def test_both_loaders_take_a_limit_of_thirty_days_and_none_above(
         with pytest.raises(SpecError, match='must be at most 2592000') as refused:
             load(limited(seconds))
         assert len(str(refused.value)) < 200
+
+
+@pytest.mark.parametrize('command', ['gate', 'validate'])
+def test_a_number_with_more_digits_than_python_reads_is_usage(tmp_path: Path, command: str) -> None:
+    """``tomllib`` lets the ``ValueError`` of ``int`` through, which is no error of its own."""
+    text = _series_toml(Path('prompts'), Path('outputs'))
+    text = text.replace('timeout_seconds = 60\n', f'timeout_seconds = {"9" * 5000}\n')
+    for load in (load_series, load_gate_spec):
+        with pytest.raises(SpecError, match='more digits than Python reads') as refused:
+            load(text)
+        assert '99' not in str(refused.value)
+    file = tmp_path / 'gate.toml'
+    limit = f'\n[governance]\ntimeout_seconds = {"9" * 5000}\n'
+    file.write_text(_gate_toml(_gate_check('ok', _GATE_OK)) + limit, encoding='utf-8')
+    result = runner.invoke(cli.app, [command, str(file)])
+    assert (result.exit_code, result.stdout) == (EXIT_USAGE, '')
+    assert 'more digits than Python reads' in result.stderr
 
 
 def test_the_longest_limit_is_one_a_wait_takes(tmp_path: Path) -> None:

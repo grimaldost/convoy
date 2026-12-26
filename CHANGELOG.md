@@ -185,7 +185,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   It holds for `[governance]` and for a check. A larger number loaded; one too large for a wait then
   ended the gate in a traceback when the command had started already, and left the command running.
   `convoy run` reads the same table, so a series with such a value does not start, one that a longer
-  wait would have taken included. Write 2592000 or less in its place.
+  wait would have taken included, and `convoy status`, `clean` and `unlock` and `convoy_status` refuse
+  the file of an earlier run too. Write 2592000 or less in its place. A whole number with more digits
+  than Python reads, 4300 by default, is refused at load as well, in any key, where `convoy gate`,
+  `validate` and `run` ended in a traceback.
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
   because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,
@@ -198,22 +201,24 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   validate` of a project's gate file, `gate --trust` and `gate --init --independent` ended in a
   traceback with exit 1, which reads as a blocking red. They exit 3 with a message, and
   `convoy_gate` answers `usage`. The hook exits 2 at the first stop, as for any gate that could not
-  run, and lets the agent stop on the retry. With `CONVOY_ORACLES` set `convoy gate` runs, without a
-  slot of the machine.
-- **`convoy validate .convoy/gate.toml` in a linked worktree looks in the folder of held-out files
-  that the gate uses.** It looked in one named after the worktree, and reported as missing an oracle
-  or a pinned file that a gate which finds that file by itself has. A worktree with a spec of its own
-  still has a folder of its own.
-- **A kill command that cannot start no longer ends the gate.** On Windows convoy ends a check that
-  timed out through a command of the system, which one short of memory may refuse to start. The gate
-  then ended as a usage refusal, with no envelope. The check is now red and timed out as always, its
-  first process is ended directly, and the next check runs. What that process had started may live
-  on, and the `detail` says so when it holds the check's output. The checks of `convoy run` go
-  through the same runner and get the same. Its agent spawn, whose driver is frozen, is as it was:
-  the run ends with a usage error and the agent lives on.
+  run, also in a project this machine does not trust, and lets the agent stop on the retry. With
+  `CONVOY_ORACLES` set `convoy gate` runs, without a slot of the machine.
+- **`convoy validate` of a gate-only `.convoy/gate.toml` in a linked worktree looks in the folder of
+  held-out files that the gate uses.** It looked in one named after the worktree, and reported as
+  missing an oracle or a pinned file that a gate which finds that file by itself has. A worktree with
+  a spec of its own still has a folder of its own. The list of trusted projects decides that, so
+  `validate` of such a file exits 3, as the gate does, when the list cannot be opened or is not UTF-8.
+- **(consumer-affecting) A kill command that cannot start no longer ends the gate.** On Windows
+  convoy ends a check that timed out through a command of the system, which one short of memory may
+  refuse to start. The gate then ended as a usage refusal, with no result of any check. The check is
+  now red and timed out as always, its first process is ended directly, and the next check runs. What
+  that process had started may live on, and the `detail` says so when it holds the check's output. A
+  check of `convoy run` is red in the same way, and the run goes on as after any red, to the repair
+  when the check blocks and attempts are left, where it stopped with a usage error. Its agent spawn,
+  whose driver is frozen, is as it was: the run ends with a usage error and the agent lives on.
 - **Phases that look alike are told apart in a refusal.** A letter of another alphabet can look like
-  a Latin one, and the refusal showed the same word as asked for and as declared. A phase that is not
-  plain ASCII is now followed by its escaped form.
+  a Latin one, and the refusal of a phase nobody declares showed the same word as asked for and as
+  declared. In that refusal a phase that is not plain ASCII is now followed by its escaped form.
 - **`--phase` and `--check` say what they do in `convoy gate --help`, and `--phase` in `convoy verify
   --help` (CONV-B95).** The text was written and never shown, for `--phase` since it exists; the
   options themselves worked.

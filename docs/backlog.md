@@ -1754,7 +1754,8 @@ timeout_seconds` always could do it, and since CONV-B91 a check's own can. [revi
 of CONV-B91]
 
 **Change.** Both loaders refuse a value above 2592000, 30 days, in the one function that reads the key
-for `[governance]` and for a check. `convoy run` loads the same table, so it refuses it too.
+for `[governance]` and for a check. `convoy run` loads the same table, so it refuses it too. A number
+with more digits than Python reads, in any key, is refused by the loaders and no traceback.
 
 **Done when.** `convoy gate` on such a file exits 3 and starts no command, and 30 days still load and
 run.
