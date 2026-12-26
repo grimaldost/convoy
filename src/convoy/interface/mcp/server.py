@@ -534,12 +534,12 @@ async def convoy_gate(
     ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype, platform}``: the shell the
     checks ran under and the host's ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system),
     ``advisories``
-    (located ``{kind, where, message}`` items; a
-    ``spec`` one for each top-level name or check key convoy does not read, in a file with
-    ``phases_from`` for ``[[prs]]`` phases that differ only in case or end spaces, and for a key of
-    the machine's settings it does not read; on Windows ``shell``
-    advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
-    ``PATH``) and for a check opening with ``sh ``,
+    (located ``{kind, where, message}`` items;
+    ``spec`` ones about a name convoy does not read, in the file (``env`` under ``[series]``
+    among them) or in the machine's settings, and, in a file with ``phases_from``, about
+    ``[[prs]]`` phases that differ only in case or end spaces; on Windows ``shell``
+    advisories for a ``bash`` that is the WSL launcher (judged by the host's ``PATH``, or the one
+    the file sets for the check) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
     file; and a ``slot`` one when the gate asked for a slot of the machine and got none, when a gate
     started by its checks cannot recognise it, or when a value in the machine's settings is wrong),

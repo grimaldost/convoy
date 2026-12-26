@@ -40,19 +40,21 @@ def definition(check: Check) -> str:
     """A SHA-256, in hexadecimal, that tells *check* from a changed one; an envelope records it.
 
     Over five things the file says of it: ``run``, ``independent``, ``asset``, ``pins`` and the
-    names in its environment. They are taken before ``${CONVOY_*}`` expands, so that two machines
-    with their own paths give one check one definition. The values of the environment stay out,
-    since a digest of a short secret can be guessed, and so do the time limits of the gate and of
-    the check, which say how long to wait and not what is asked: a change to any of these is not
-    noticed.
+    names in its environment, every one the file writes for the check. They are taken before
+    ``${CONVOY_*}`` expands, so that two machines with their own paths give one check one
+    definition. The values of the environment stay out, since a digest of a short secret can be
+    guessed, and so do the time limits of the gate and of the check, which say how long to wait
+    and not what is asked: a change to any of these is not noticed.
     """
-    written = check.written or CheckText(run=check.run, asset=check.asset, pins=check.pins)
+    written = check.written or CheckText(
+        run=check.run, asset=check.asset, pins=check.pins, env_names=tuple(check.env)
+    )
     what = {
         'run': written.run,
         'independent': check.independent,
         'asset': written.asset,
         'pins': dict(written.pins),
-        'env_names': sorted(check.env),
+        'env_names': sorted(written.env_names),
     }
     return hashlib.sha256(json.dumps(what, sort_keys=True).encode('utf-8')).hexdigest()
 

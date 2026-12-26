@@ -20,7 +20,7 @@ from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, start_timeouts_when
 from survivors import PRINTED, surviving_process, wait_for_file
 
 from convoy.core.gate import CheckResult
-from convoy.core.spec import Check, load_gate_spec, load_series
+from convoy.core.spec import Check, SpecError, load_gate_spec, load_series
 from convoy.interface.gate_runner import SubprocessGateRunner, gate_env
 
 _PY = sys.executable
@@ -506,6 +506,42 @@ def test_gate_env_compares_names_by_this_platform_s_rule_by_default() -> None:
     assert env == gate_env({'PATH': 'host'}, {'Path': 'file'}, windows=sys.platform == 'win32')
 
 
+@pytest.mark.parametrize(
+    ('windows', 'expected'),
+    [(True, {'HTTP_PROXY': 'file'}), (False, {'HTTP_PROXY': 'file', 'http_proxy': 'file'})],
+)
+def test_gate_env_gives_windows_one_spelling_of_a_name(
+    windows: bool, expected: dict[str, str]
+) -> None:
+    set_by_file = {'HTTP_PROXY': 'file', 'http_proxy': 'file'}
+    assert gate_env({'http_proxy': 'host'}, set_by_file, windows=windows) == expected
+
+
+def test_gate_env_gives_windows_the_first_spelling_by_code_point_of_a_check_s_env() -> None:
+    written = {'http_proxy': 'file', 'HTTP_PROXY': 'file'}
+    check = Check(name='c', run='x', blocking=True, env=written)
+    assert gate_env({}, dict(check.env), windows=True) == {'HTTP_PROXY': 'file'}
+
+
+@pytest.mark.parametrize(
+    ('windows', 'seen'),
+    [
+        (False, {'HTTP_PROXY': 'host', 'http_proxy': 'check'}),
+        (True, {'http_proxy': 'check'}),
+    ],
+)
+def test_where_a_check_s_name_drops_the_file_s_entry_posix_sees_the_host_s_again(
+    windows: bool, seen: dict[str, str]
+) -> None:
+    text = (
+        '[series]\nid = "s"\n[env]\nHTTP_PROXY = "file"\n'
+        '[[checks]]\nname = "c"\nrun = "x"\nblocking = true\n'
+        'env = { http_proxy = "check" }\n'
+    )
+    (check,) = load_gate_spec(text, env={}).checks
+    assert gate_env({'HTTP_PROXY': 'host'}, dict(check.env), windows=windows) == seen
+
+
 def _dump_env(tmp_path: Path, env: dict[str, str]) -> dict[str, str]:
     """What a check whose file sets *env* finds in its environment."""
     (tmp_path / 'dump.py').write_text(
@@ -590,6 +626,93 @@ def test_a_variable_of_one_check_reaches_neither_the_next_one_nor_convoy(
 
     assert [result.passed for result in results] == [True, True]
     assert 'CONVOY_ENV_OF_ONE' not in os.environ
+
+
+def test_two_spellings_of_one_value_reach_the_check_as_the_platform_holds_them(
+    tmp_path: Path,
+) -> None:
+    """One variable on Windows and two on POSIX, from a file that writes both."""
+    spec = load_gate_spec(
+        '[series]\nid = "s"\n[env]\nconvoy_env_proxy = "p"\nCONVOY_ENV_PROXY = "p"\n'
+        '[[checks]]\nname = "a"\nrun = "exit 0"\nblocking = true\n'
+    )
+
+    seen = _dump_env(tmp_path, dict(spec.checks[0].env))
+
+    found = {name: value for name, value in seen.items() if name.upper() == 'CONVOY_ENV_PROXY'}
+    if sys.platform == 'win32':
+        assert found == {'CONVOY_ENV_PROXY': 'p'}
+    else:
+        assert found == {'CONVOY_ENV_PROXY': 'p', 'convoy_env_proxy': 'p'}
+
+
+def _tool_in(folder: Path) -> str:
+    """A program in *folder* that exits 0; the name a command calls it by."""
+    folder.mkdir()
+    if sys.platform == 'win32':
+        (folder / 'convoy-probe-tool.cmd').write_text('@exit /b 0\n', encoding='utf-8')
+    else:
+        tool = folder / 'convoy-probe-tool'
+        tool.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8', newline='\n')
+        tool.chmod(0o755)
+    return 'convoy-probe-tool'
+
+
+def test_the_path_the_file_sets_decides_which_program_runs(tmp_path: Path) -> None:
+    """Guards that the program a command names is looked for on the check's own ``PATH``."""
+    tool = _tool_in(tmp_path / 'bin')
+    with_it = Check(name='with', run=tool, blocking=True, env={'PATH': str(tmp_path / 'bin')})
+
+    results = SubprocessGateRunner().run(tmp_path, [with_it, _check('without', tool)])
+
+    assert [result.passed for result in results] == [True, False]
+
+
+def test_the_commands_the_formats_document_shows_extend_path_and_remove_a_variable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guards the forms the document gives for ``run`` on each system, which convoy only passes
+    to the shell. The removal is run with the name set and without it."""
+    folder = tmp_path / 'bin'
+    tool = _tool_in(folder)
+    monkeypatch.setenv('CONVOY_ENV_REMOVE', 'host')
+    (tmp_path / 'probe.py').write_text(
+        'import os, sys\nsys.exit("CONVOY_ENV_REMOVE" in os.environ)\n', encoding='utf-8'
+    )
+    if sys.platform == 'win32':
+        extend = f'set "PATH={folder};%PATH%" && {tool}'
+        remove = f'set "CONVOY_ENV_REMOVE=" && "{_PY}" probe.py'
+    else:
+        extend = f'export PATH="{folder}:$PATH" && {tool}'
+        remove = f'env -u CONVOY_ENV_REMOVE "{_PY}" probe.py'
+    checks = [
+        _check('extend', extend),
+        _check('remove', remove),
+        _check('control', f'"{_PY}" probe.py'),
+    ]
+
+    results = SubprocessGateRunner().run(tmp_path, checks)
+
+    assert [result.passed for result in results] == [True, True, False], results[0].detail
+    monkeypatch.delenv('CONVOY_ENV_REMOVE')
+    (absent,) = SubprocessGateRunner().run(tmp_path, [_check('remove', remove)])
+    assert absent.passed, absent.detail
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='only Linux limits the size of one variable')
+def test_the_longest_variable_the_loader_takes_on_linux_is_one_the_system_passes(
+    tmp_path: Path,
+) -> None:
+    text = '[series]\nid = "s"\n[env]\nT = "{}"\n[[checks]]\nname = "a"\nrun = "exit 0"\n'
+    text += 'blocking = true\n'
+
+    (result,) = SubprocessGateRunner().run(
+        tmp_path, load_gate_spec(text.format('q' * 131_069)).checks
+    )
+
+    assert result.passed, result.detail
+    with pytest.raises(SpecError, match='too long'):
+        load_gate_spec(text.format('q' * 131_070))
 
 
 @pytest.mark.skipif(
