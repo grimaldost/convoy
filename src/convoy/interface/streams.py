@@ -7,11 +7,12 @@ character kills a run that survived everything else. Entry points call
 :func:`harden_std_streams` once, before any output.
 
 A stream can also refuse what is written to it: its reader left, or its disk is full. What
-:func:`say` narrates must not change an answer that is already there.
+:func:`say` narrates must not change the answer or the exit code of the command.
 """
 
-import contextlib
 import sys
+
+import typer
 
 
 def harden_std_streams() -> None:
@@ -29,25 +30,15 @@ def harden_std_streams() -> None:
 
 
 def say(message: str) -> None:
-    """One line on stderr, or nothing: a host may have closed it or given convoy none.
+    """One line on stderr, or nothing when there is none or it takes nothing any more.
 
-    ``print`` without a stream would fall back to stdout, which the stdio server owns.
+    Such a stream is let go. What it still holds would be written again as Python ends, and a
+    failure there makes the exit code 120, whatever the process meant to say with its own.
+
+    For a command line, not for a server: a write to a pipe that nobody empties does not fail,
+    it waits.
     """
-    if sys.stderr is None:
-        return
-    with contextlib.suppress(OSError, ValueError):
-        print(message, file=sys.stderr, flush=True)
-
-
-def let_go_of_a_broken_stderr() -> None:
-    """Before a process exits with an answer: drop a stderr that takes nothing any more.
-
-    What it still holds is written again as Python ends, and when that fails too the exit code
-    becomes 120, whatever the process meant to say with its own.
-    """
-    if sys.stderr is None:
-        return
     try:
-        sys.stderr.flush()
+        typer.echo(message, err=True)
     except OSError, ValueError:
         sys.stderr = None
