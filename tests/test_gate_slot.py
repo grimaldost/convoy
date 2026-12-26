@@ -1485,7 +1485,9 @@ def test_gates_killed_at_any_moment_cost_the_others_no_slot_and_let_no_two_share
         guard.cancel()
         end_all()
         for gate in started:
-            gate.communicate()
+            gate.wait()
+            if gate.stdout is not None:
+                gate.stdout.close()
     assert len(turns) == 18
     assert [turn for turn in turns if turn[0]] == [], f'seed {seed}: more gates than slots'
     assert [turn for turn in turns if turn[1] is None] == [], f'seed {seed}: a gate got no slot'
