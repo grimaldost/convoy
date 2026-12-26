@@ -1481,6 +1481,57 @@ def test_convoy_gate_refuses_a_selection_by_name_it_cannot_answer(
     assert (result['outcome'], result['error_kind'], result['exit_code']) == ('usage', 'spec', 3)
 
 
+# --- the environment of the checks --------------------------------------------------------
+
+_PLANTED = 'zz-planted-value-91c4'
+
+
+def _env_project(root: Path, env: str) -> Path:
+    """A project whose one check leaves ``marker`` in the workspace when it runs."""
+    (root / '.convoy').mkdir(parents=True)
+    run = f'"{_GATE_PY}" -c "open(\'marker\', \'w\').close()"'
+    (root / '.convoy' / 'gate.toml').write_text(
+        f'[series]\nid = "env"\n\n[env]\n{env}\n\n[[checks]]\nname = "mark"\n'
+        f"run = '''{run}'''\nblocking = true\n",
+        encoding='utf-8',
+    )
+    return root
+
+
+def test_convoy_gate_runs_no_command_of_an_untrusted_file_with_env(tmp_path: Path) -> None:
+    project = _env_project(tmp_path / 'proj', f'TOKEN = "{_PLANTED}"')
+
+    result = asyncio.run(srv.convoy_gate(workspace=str(project)))
+
+    assert result['outcome'] == 'usage'
+    assert 'untrusted' in result['error']
+    assert not (project / 'marker').exists()
+    assert _PLANTED not in json.dumps(result)
+
+
+def test_convoy_gate_carries_env_names_and_no_value(tmp_path: Path) -> None:
+    project = _env_project(tmp_path / 'proj', f'TOKEN = "{_PLANTED}"')
+    spec = str(project / '.convoy' / 'gate.toml')
+
+    result = asyncio.run(srv.convoy_gate(str(project), spec, log_dir=str(tmp_path / 'log')))
+
+    assert result['checks'][0]['env_names'] == ['TOKEN']
+    assert _PLANTED not in json.dumps(result)
+    for record in (tmp_path / 'log').rglob('*'):
+        assert record.is_dir() or _PLANTED.encode() not in record.read_bytes()
+
+
+def test_convoy_gate_refuses_a_bad_env_value_without_quoting_it(tmp_path: Path) -> None:
+    project = _env_project(tmp_path / 'proj', f'TOKEN = ["{_PLANTED}"]')
+    spec = str(project / '.convoy' / 'gate.toml')
+
+    result = asyncio.run(srv.convoy_gate(str(project), spec))
+
+    assert result['outcome'] == 'usage'
+    assert 'TOKEN' in result['error']
+    assert _PLANTED not in json.dumps(result)
+
+
 @pytest.mark.parametrize(
     'names', [[''], [' first '], ['first', ''], ['first', 'second ']], ids=repr
 )

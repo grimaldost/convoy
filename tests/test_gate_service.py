@@ -7,10 +7,12 @@ selection. Commands run for real against ``tmp_path`` under ``sys.executable``,
 the same way the gate runner's own tests do.
 """
 
+import json
 import os
 import shutil
 import subprocess
 import sys
+import traceback
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +33,7 @@ from convoy.core.gate import (
 from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface import gate_service
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
+from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_runner import SubprocessGateRunner
 from convoy.interface.gate_service import (
     GateSpecNotFoundError,
@@ -63,6 +66,7 @@ from convoy.interface.gate_service import (
     trusted_projects,
     working_tree_of,
 )
+from convoy.interface.streams import say
 
 _PY = sys.executable
 
@@ -187,9 +191,13 @@ def _pin_host(
     shell: str | None = '/bin/sh',
     bash: str | None = '/usr/bin/bash',
     lang: str | None = 'C.UTF-8',
+    lc_all: str | None = None,
+    lc_ctype: str | None = 'C.UTF-8',
 ) -> HostFacts:
     """Replace the one helper the envelope reads the host through, so a test names its host."""
-    facts = HostFacts(windows=windows, shell=shell, bash=bash, lang=lang)
+    facts = HostFacts(
+        windows=windows, shell=shell, bash=bash, lang=lang, lc_all=lc_all, lc_ctype=lc_ctype
+    )
     monkeypatch.setattr(gate_service, 'host_facts', lambda: facts)
     return facts
 
@@ -241,6 +249,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timed_out': False,
                 'detail': '',
                 'command': _OK,
+                'env_names': [],
                 'output_tail': '',
                 'output_truncated': False,
                 'output_path': None,
@@ -255,6 +264,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timed_out': False,
                 'detail': envelope['checks'][1]['detail'],
                 'command': _RED,
+                'env_names': [],
                 'output_tail': 'stderr:\nboom-marker',
                 'output_truncated': False,
                 'output_path': None,
@@ -263,7 +273,13 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'blocking_red': True,
         'independent_red': False,
         'counts': {'total': 3, 'selected': 2, 'passed': 1, 'failed': 1},
-        'environment': {'shell': '/bin/sh', 'bash': '/usr/bin/bash', 'lang': 'C.UTF-8'},
+        'environment': {
+            'shell': '/bin/sh',
+            'bash': '/usr/bin/bash',
+            'lang': 'C.UTF-8',
+            'lc_all': None,
+            'lc_ctype': 'C.UTF-8',
+        },
         'advisories': [],
         'truncated': {'any': False, 'checks': 0},
         'head': 'f' * 40,
@@ -280,13 +296,23 @@ def test_envelope_environment_is_the_hosts_shell_facts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``environment`` says which shell ran the checks; an unset ``LANG`` or no bash is null."""
-    _pin_host(monkeypatch, windows=True, shell=r'C:\Windows\System32\cmd.exe', bash=None, lang=None)
+    _pin_host(
+        monkeypatch,
+        windows=True,
+        shell=r'C:\Windows\System32\cmd.exe',
+        bash=None,
+        lang=None,
+        lc_all='pt_BR.UTF-8',
+        lc_ctype=None,
+    )
     spec = _spec(_check('a', _OK))
     envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
     assert envelope['environment'] == {
         'shell': r'C:\Windows\System32\cmd.exe',
         'bash': None,
         'lang': None,
+        'lc_all': 'pt_BR.UTF-8',
+        'lc_ctype': None,
     }
 
 
@@ -403,6 +429,8 @@ def test_host_facts_read_the_real_host() -> None:
     assert facts.shell == (os.environ.get('COMSPEC') if os.name == 'nt' else '/bin/sh')
     assert facts.bash == shutil.which('bash')
     assert facts.lang == os.environ.get('LANG')
+    assert facts.lc_all == os.environ.get('LC_ALL')
+    assert facts.lc_ctype == os.environ.get('LC_CTYPE')
 
 
 def test_brief_envelope_does_not_carry_the_environment(tmp_path: Path) -> None:
@@ -1195,6 +1223,98 @@ def test_the_isolation_guard_is_asked_about_the_named_checks_alone(tmp_path: Pat
     assert _ran(run_gate(spec, tmp_path, names=('x',))) == ['x']
     with pytest.raises(IsolationRefusedError, match="'indep'"):
         run_gate(spec, tmp_path, names=('indep',))
+
+
+@pytest.mark.parametrize('values', [(None, None, None), ('pt_BR.UTF-8', 'C', 'en_GB.UTF-8')])
+def test_host_facts_read_each_locale_variable_from_its_own(
+    monkeypatch: pytest.MonkeyPatch, values: tuple[str | None, ...]
+) -> None:
+    for name, value in zip(('LANG', 'LC_ALL', 'LC_CTYPE'), values, strict=True):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    facts = host_facts()
+    assert (facts.lang, facts.lc_all, facts.lc_ctype) == values
+
+
+def test_a_path_the_file_sets_leaves_no_wsl_bash_advisory_and_the_host_s_bash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``[env]`` counts as the check's own; ``environment.bash`` stays what the host has."""
+    bash = 'C:/Windows/System32/bash.exe'
+    _pin_host(monkeypatch, windows=True, bash=bash)
+    spec = load_gate_spec(
+        '[series]\nid = "s"\n[env]\nPath = "x"\n'
+        '[[checks]]\nname = "a"\nrun = "exit 0"\nblocking = true\n'
+    )
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    assert envelope['advisories'] == []
+    assert envelope['environment']['bash'] == bash
+
+
+# --- names, never values ------------------------------------------------------------------
+
+_PLANTED = 'zz-planted-value-91c4'
+
+
+def test_each_entry_names_what_the_file_set_sorted_by_code_point(tmp_path: Path) -> None:
+    spec = _spec(
+        replace(_check('set', _OK), env={'b': '1', '_c': '2', 'Z': '3', 'a': '4'}),
+        _check('unset', _OK),
+    )
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    assert [entry['env_names'] for entry in envelope['checks']] == [['Z', '_c', 'a', 'b'], []]
+
+
+def test_no_env_value_reaches_the_envelope_the_record_or_stderr(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace, log_dir = tmp_path / 'ws', tmp_path / 'log'
+    workspace.mkdir()
+    env = {'TOKEN': _PLANTED}
+    hang = f'"{_PY}" -c "import time; time.sleep(30)"'
+    spec = _spec(
+        replace(_check('green', _OK), env=env),
+        replace(_check('red', _RED), env=env, repair_hint='see the log'),
+        replace(_check('slow', hang), env=env),
+        replace(_check('guarded', _OK, blocking=False, independent=True), env=env),
+        timeout=2,
+    )
+    recorder = GateRecorder(log_dir, tell=say)
+    outcome = run_gate(spec, workspace, recorder=recorder)
+    envelope = gate_envelope(spec, workspace, outcome)
+    recorder.write_envelope(envelope)
+
+    said = capsys.readouterr()
+    assert 'gate record:' in said.err  # the recorder spoke, so its lines are looked at
+    written = {path.name: path.read_bytes() for path in log_dir.rglob('*') if path.is_file()}
+    assert {'results.jsonl', 'envelope.json', '01-green.log', '02-red.log'} <= set(written)
+    shown = [
+        json.dumps(envelope),
+        json.dumps(gate_brief_envelope(outcome)),
+        envelope['repair_brief'],
+        repr(outcome),
+        repr(outcome.verdict),
+        repr(spec),
+        said.out,
+        said.err,
+        *(data.decode('utf-8') for data in written.values()),
+    ]
+    assert not [text for text in shown if _PLANTED in text]
+    lines = written['results.jsonl'].decode('utf-8').splitlines()
+    assert [json.loads(line)['env_names'] for line in lines] == [['TOKEN']] * 4
+
+
+@pytest.mark.parametrize('refusal', ['isolation', 'unknown name'])
+def test_no_env_value_reaches_a_refusal(tmp_path: Path, refusal: str) -> None:
+    spec = _spec(replace(_check('a', _OK, independent=refusal == 'isolation'), env={'T': _PLANTED}))
+    names = () if refusal == 'isolation' else ('zz',)
+    with pytest.raises((IsolationRefusedError, UnknownCheckError)) as refused:
+        run_gate(spec, tmp_path, names=names)
+    usage = gate_usage_envelope(refused.value, error_kind='spec')
+    assert _PLANTED not in json.dumps(usage)
+    assert _PLANTED not in ''.join(traceback.format_exception(refused.value))
 
 
 # --- the phases [[prs]] declares, for a file that carries phases_from -----------------------

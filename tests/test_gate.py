@@ -372,6 +372,23 @@ def test_each_trap_gets_its_own_advisory_in_order() -> None:
     assert [a.where for a in found] == ['bash', "[[checks]] 'a'", "[[checks]] 'c'"]
 
 
+def _sets(name: str) -> Check:
+    return Check(name='own', run='uv run pytest', blocking=True, env={name: 'x'})
+
+
+@pytest.mark.parametrize('name', ['PATH', 'Path', 'path'])
+def test_no_wsl_bash_advisory_for_a_check_that_sets_its_own_path(name: str) -> None:
+    """The advisory speaks from the host's PATH, which such a check does not use."""
+    assert shell_advisories([_sets(name)], windows=True, bash=_SYSTEM32_BASH) == ()
+
+
+def test_the_wsl_bash_advisory_stays_for_a_check_on_the_host_s_path() -> None:
+    checks = [_sets('PATH'), _run_check('plain', 'uv run pytest'), _sets('PATHEXT')]
+    for selected in (checks, checks[1:], checks[2:]):
+        (found,) = shell_advisories(selected, windows=True, bash=_SYSTEM32_BASH)
+        assert found.where == 'bash'
+
+
 def test_nothing_is_advised_off_windows() -> None:
     checks = [_run_check('a', 'sh a.sh'), _run_check('c', 'env X=1 y')]
     assert shell_advisories(checks, windows=False, bash=_SYSTEM32_BASH) == ()

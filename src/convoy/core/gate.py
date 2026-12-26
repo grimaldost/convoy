@@ -250,7 +250,8 @@ def shell_advisories(
       when absent) is the WSL launcher: a ``bash.exe`` in the ``Windows`` ``System32`` folder
       on any drive, or one under a ``Microsoft`` ``WindowsApps`` folder (the WSL app alias),
       compared in any case and with either slash. A check that calls ``bash`` then runs a
-      Linux shell with a different filesystem, not Git's bash;
+      Linux shell with a different filesystem, not Git's bash. It speaks from the host's PATH,
+      so it is not given when every check sets its own ``PATH``, in any spelling;
     - one advisory per check whose ``run``, with leading whitespace stripped, opens with
       ``sh ``, ``bash `` or ``env ``: ``cmd.exe`` finds ``sh`` and ``env`` only when Git's
       ``usr/bin`` is on PATH, and a ``bash`` resolved this way may be the launcher above.
@@ -259,7 +260,8 @@ def shell_advisories(
         return ()
     found: list[Advisory] = []
     folder = None if bash is None else _wsl_bash_folder(bash)
-    if folder is not None:
+    own_path = [any(name.upper() == 'PATH' for name in check.env) for check in checks]
+    if folder is not None and not (own_path and all(own_path)):
         found.append(
             Advisory(
                 kind='shell',

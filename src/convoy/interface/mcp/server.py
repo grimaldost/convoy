@@ -506,14 +506,17 @@ async def convoy_gate(
     ``checks`` named what ran; ``outcome`` and ``exit_code`` then speak for those checks
     alone), per-check verdicts with a
     failure ``detail`` a repair can be briefed with and a record of what ran (``command``,
+    ``env_names``, the sorted names the file set in its environment and never a value,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
     ``output_truncated``, true when that tail leaves output out, and ``output_path``, the file with
     all of it), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
     failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when green),
-    ``counts``, ``environment`` (``{shell, bash, lang}``: the shell the checks ran under and the
-    host's ``bash`` and ``LANG``), ``advisories`` (located ``{kind, where, message}`` items; a
+    ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype}``: the shell the checks
+    ran under and the host's ``bash``, ``LANG``, ``LC_ALL`` and ``LC_CTYPE``), ``advisories``
+    (located ``{kind, where, message}`` items; a
     ``spec`` one for each top-level name or check key convoy does not read; on Windows ``shell``
-    advisories for a ``bash`` that is the WSL launcher and for a check opening with ``sh ``,
+    advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
+    ``PATH``) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; and a ``record`` advisory when the run's folder is absent or lacks a
     file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
     UTC) and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a

@@ -649,6 +649,48 @@ def test_no_skill_text_puts_a_dollar_sign_before_a_digit() -> None:
     assert offenders == [], 'write amounts as `0.04 USD`:\n' + '\n'.join(offenders)
 
 
+def _shipped_text() -> list[Path]:
+    """The text a reader is served today: source, skill, README and the current documents."""
+    return [
+        *Path(_ROOT, 'src').rglob('*.py'),
+        *Path(_ROOT, 'skills').rglob('*.md'),
+        Path(_ROOT, 'README.md'),
+        *Path(_ROOT, 'docs', 'design').glob('*.md'),
+        *Path(_ROOT, 'docs', 'recipes').glob('*.md'),
+    ]
+
+
+def test_no_shipped_text_spells_the_environment_without_the_locale_keys() -> None:
+    short = [
+        str(path)
+        for path in _shipped_text()
+        if '{shell, bash, lang}' in ' '.join(path.read_text(encoding='utf-8').split())
+    ]
+    assert short == []
+
+
+@pytest.mark.parametrize(
+    'parts',
+    [
+        ('skills', 'convoy', 'SKILL.md'),
+        ('docs', 'design', '03-serving.md'),
+        ('src', 'convoy', 'interface', 'mcp', 'server.py'),
+    ],
+)
+def test_the_gate_envelope_docs_name_the_locale_and_the_env_names(parts: tuple[str, ...]) -> None:
+    flat = ' '.join(_text(*parts).split())
+    assert 'env_names' in flat
+    assert '{shell, bash, lang, lc_all, lc_ctype}' in flat
+
+
+def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    assert '## The environment of the checks' in flat
+    section = flat.split('## The environment of the checks', 1)[1].split(' ## ', 1)[0]
+    for said in ('`[env]`', '`env_names`', 'secret', 'Windows', '${CONVOY_*}', 'by code point'):
+        assert said in section, said
+
+
 def test_the_manual_marks_as_required_what_the_tools_require() -> None:
     """A model that reads ``series_file (required)`` under ``convoy_gate`` always passes it,
     and so never meets the question of whether the project's own spec is trusted."""

@@ -56,6 +56,7 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'timed_out': result.timed_out,
         'detail': result.detail,
         'command': result.check.run,
+        'env_names': sorted(result.check.env),
         'duration_s': result.duration_s,
         'output_tail': result.output_tail,
         'output_truncated': result.output_truncated,

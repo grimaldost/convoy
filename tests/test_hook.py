@@ -1826,6 +1826,46 @@ def test_the_hook_prints_nothing_about_a_key_it_does_not_read(
     assert 'timeout_seconds' not in capsys.readouterr().err
 
 
+# --- the environment of the checks --------------------------------------------------------
+
+_PLANTED = 'zz-planted-value-91c4'
+# Red either way, saying whether the file's variable arrived and not what it holds.
+_SAYS_IF_SEEN = (
+    f'{_PY_QUOTED} -c "import os, sys; '
+    "print('seen' if os.environ.get('TOKEN') else 'missing'); sys.exit(1)\""
+)
+
+
+def _env_table(value: str) -> str:
+    return f'[env]\nTOKEN = {value}\n'
+
+
+def test_the_hook_sets_a_trusted_file_s_env_and_says_no_value(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('says', _SAYS_IF_SEEN), _env_table(f'"{_PLANTED}"'))
+    env = _env_trusting(tmp_path, root)
+    transcript = _transcript(tmp_path / 't.jsonl', 'Implement the thing', 'Write')
+
+    for payload in (_payload(root), _stop_payload(root, transcript)):
+        result = decide(payload, env)
+        assert result.exit_code == HOOK_EXIT_FEEDBACK
+        assert 'seen' in result.stderr
+        assert _PLANTED not in result.stderr
+        assert _PLANTED not in json.dumps(result.record)
+
+
+def test_the_hook_refuses_a_bad_env_value_without_quoting_it(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK), _env_table(f'["{_PLANTED}"]'))
+
+    result = decide(_payload(root), _env_trusting(tmp_path, root))
+
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'TOKEN' in result.stderr
+    assert _PLANTED not in result.stderr
+    assert _PLANTED not in json.dumps(result.record)
+
+
 @pytest.mark.parametrize('retry', [False, True])
 def test_a_phase_only_prs_declares_still_runs_the_unscoped_suite(
     tmp_path: Path, retry: bool
