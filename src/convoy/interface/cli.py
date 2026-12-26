@@ -1,5 +1,6 @@
 """convoy command-line interface."""
 
+import errno
 import json
 import os
 import sys
@@ -72,6 +73,8 @@ from convoy.interface.run_summary import (
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
 from convoy.interface.streams import harden_std_streams, let_go_of_a_broken_stderr, say
+from convoy.interface.verify_service import read_series, verify_lines, verify_report
+from convoy.interface.verify_service import verify as verify_tree
 from convoy.interface.workspace_lock import (
     WorkspaceBusyError,
     lock_ownership,
@@ -381,6 +384,42 @@ def _gate_usage_exit(
     return typer.Exit(EXIT_USAGE)
 
 
+def _note_the_hooks_decision(spec_path: Path, target: Path) -> None:
+    """Say on stderr when the hook would not run the discovered *spec_path* as it stands.
+
+    A discovered project spec is used here because the operator asked; the hook would not run
+    it until the project is trusted, and a silent difference between the two surfaces is
+    exactly what an operator cannot see. The note describes the hook's own decision
+    (``judged_target``), fallback included.
+    """
+    try:
+        hooked = judged_target(spec_path, target, os.environ)
+        decision = hooked.decision
+        hint = trust_hint(hooked.workspace, os.environ)
+    except (OSError, UnicodeDecodeError, SpecError) as exc:
+        hooked, decision, hint = None, None, ''
+        say(f'note: {exc}')
+    status = 'untrusted' if decision is None else decision.status
+    if status == 'trusted' and hooked is not None and hooked.fallback_from is not None:
+        judged = gated_tree(hooked, working_tree_of(target) or target.resolve())
+        say(
+            f'note: {spec_path} is not vouched for, so the hook judges {judged} with '
+            f'{hooked.spec} instead',
+        )
+    elif status == 'differs' and decision is not None:
+        say(
+            f"note: this worktree's gate spec differs from the one trusted for "
+            f'{decision.anchor}; the hook refuses it until the two match (commit the '
+            f'trusted spec where the worktree is made from)',
+        )
+    elif status == 'changed':
+        say(
+            f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}',
+        )
+    elif status != 'trusted' and decision is not None:
+        say(f'note: the hook is not armed for this project; to arm it, {hint}')
+
+
 @app.command()
 def gate(
     series_file: Annotated[
@@ -592,39 +631,7 @@ def gate(
     for advisory in spec.advisories:
         say(f'gate spec: {advisory.where}: {advisory.message}')
     if series_file is None:
-        # A discovered project spec runs here because the operator asked; the hook would
-        # not run it until the project is trusted, and a silent difference between the
-        # two surfaces is exactly what an operator cannot see. Say so.
-        # The note describes the hook's own decision (`judged_target`), fallback included.
-        try:
-            hooked = judged_target(spec_path, target, os.environ)
-            decision = hooked.decision
-            hint = trust_hint(hooked.workspace, os.environ)
-        except SpecError as exc:
-            hooked, decision, hint = None, None, ''
-            typer.echo(f'note: {exc}', err=True)
-        status = 'untrusted' if decision is None else decision.status
-        if status == 'trusted' and hooked is not None and hooked.fallback_from is not None:
-            judged = gated_tree(hooked, working_tree_of(target) or target.resolve())
-            typer.echo(
-                f'note: {spec_path} is not vouched for, so the hook judges {judged} with '
-                f'{hooked.spec} instead',
-                err=True,
-            )
-        elif status == 'differs' and decision is not None:
-            typer.echo(
-                f"note: this worktree's gate spec differs from the one trusted for "
-                f'{decision.anchor}; the hook refuses it until the two match (commit the '
-                f'trusted spec where the worktree is made from)',
-                err=True,
-            )
-        elif status == 'changed':
-            typer.echo(
-                f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}',
-                err=True,
-            )
-        elif status != 'trusted' and decision is not None:
-            typer.echo(f'note: the hook is not armed for this project; to arm it, {hint}', err=True)
+        _note_the_hooks_decision(spec_path, target)
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir)
     try:
@@ -666,6 +673,160 @@ def gate(
     else:
         typer.echo('blocked' if outcome.verdict.blocking_red else 'completed')
     raise typer.Exit(outcome.exit_code)
+
+
+def _verify_usage_exit(exc: Exception, json_summary: bool, series_id: str | None) -> typer.Exit:
+    """Report a question ``convoy verify`` cannot answer; stdout says ``usage`` or the envelope."""
+    say(str(exc))
+    let_go_of_a_broken_stderr()
+    envelope = gate_usage_envelope(exc, error_kind=error_kind(exc), series_id=series_id)
+    typer.echo(json.dumps(envelope) if json_summary else 'usage')
+    return typer.Exit(EXIT_USAGE)
+
+
+@app.command()
+def verify(
+    series_file: Annotated[
+        Path | None,
+        typer.Argument(
+            help=(
+                'The file whose blocking checks have to pass, read from disk and not from the '
+                'commit. Omitted, the project gate spec is found as `convoy gate` finds it.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    _series_flag: _RejectedSeriesFlag = None,
+    results: Annotated[
+        str | None,
+        typer.Option(
+            '--results',
+            metavar='DIR',
+            help=(
+                'The folder with the recorded gates. Every .json file under it is read, at any '
+                'depth: the folders of --log-dir and $CONVOY_GATE_LOG_ROOT as they are, or '
+                'saved --json output. Required.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    commit: Annotated[
+        str,
+        typer.Option(
+            '--commit',
+            metavar='REV',
+            help='The commit whose tree is asked about. Commits with one tree have one answer.',
+        ),
+    ] = 'HEAD',
+    accepted: Annotated[
+        Path | None,
+        typer.Option(
+            '--accepted',
+            metavar='FILE',
+            help=(
+                'A TOML file of [[accepted]] tables, each a red somebody signed for: check, '
+                'tree, definition, platform, by and reason. The report of a red prints the '
+                'values it needs.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    pass_accepted: Annotated[
+        bool,
+        typer.Option(
+            '--pass-accepted',
+            help=(
+                'Exit 0 where the code would be 5, for a caller that reads only success or '
+                'failure. The word stays accepted. Whoever can write the acceptance file can '
+                'then pass a red.'
+            ),
+        ),
+    ] = False,
+    platform: Annotated[
+        str | None,
+        typer.Option(
+            '--platform',
+            metavar='NAME',
+            help=(
+                "Count only results from this platform, by Python's name for it (linux, win32). "
+                'Without it all count, and a red on any of them stands.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    phase: Annotated[
+        list[str],
+        typer.Option(
+            '--phase',
+            help=(
+                'Ask only about the checks a PR carrying this phase tag is gated on. '
+                'Repeatable (tags union). Without it, every blocking check of the file.'
+            ),
+        ),
+    ]
+    | None = None,
+    workspace: Annotated[
+        Path | None, typer.Option('--workspace', '-w', help=_WORKSPACE_HELP)
+    ] = None,
+    json_summary: Annotated[
+        bool,
+        typer.Option(
+            '--json',
+            help='Print the report to stdout as one JSON object, instead of the outcome word.',
+        ),
+    ] = False,
+) -> None:
+    """Say which blocking checks the tree of a commit has passed, from recorded gates.
+
+    A result counts for a check when a gate recorded it on that tree, clean from before the
+    first check to after the last, and the check is still defined as it was. The latest result
+    on each platform decides, and a red on one platform is not hidden by a green on another.
+    What does not count is reported with its reason.
+
+    Stdout carries one word, or one JSON object under --json, and the exit code says the same:
+    0 covered, every blocking check green; 1 uncovered, at least one red or never run; 5
+    accepted, no red but those somebody signed for in --accepted; 3 usage.
+
+    The answer is coverage and not authorship: any program of the same user can write such a
+    file. Whoever merges runs the gate on the merged tree, or takes only envelopes a judge
+    wrote where the implementer cannot. The same holds for the acceptance file.
+
+    No command of the series is run and nothing is written.
+    """
+    series_id = None
+    try:
+        if not results:
+            raise GateUsageError('--results DIR is required: the folder with the recorded gates')
+        target = (Path.cwd() if workspace is None else workspace).absolute()
+        if not target.is_dir():
+            raise NotADirectoryError(
+                errno.ENOTDIR, 'the workspace is not an existing directory', str(target)
+            )
+        series = read_series(series_file, target, os.environ)
+        series_id = series.spec.id
+        say(f'series file {series.path} (sha256 {series.sha256})')
+        for advisory in series.spec.advisories:
+            say(f'gate spec: {advisory.where}: {advisory.message}')
+        if series_file is None:
+            _note_the_hooks_decision(series.path, target)
+        answer = verify_tree(
+            series,
+            target,
+            Path(results),
+            commit=commit,
+            accepted=accepted,
+            phases=tuple(phase or ()),
+            platform=platform,
+        )
+    except (OSError, UnicodeDecodeError, SpecError, GateUsageError, GitError) as exc:
+        raise _verify_usage_exit(exc, json_summary, series_id) from exc
+    report = verify_report(answer, pass_accepted=pass_accepted)
+    if not json_summary:
+        for line in verify_lines(answer):
+            say(line)
+    let_go_of_a_broken_stderr()
+    typer.echo(json.dumps(report) if json_summary else report['outcome'])
+    raise typer.Exit(report['exit_code'])
 
 
 def _emit_failure_json(

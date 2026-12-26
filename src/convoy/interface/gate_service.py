@@ -814,6 +814,49 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec='milliseconds')
 
 
+def select_checks(
+    spec: GateSpec, phases: tuple[str, ...], names: tuple[str, ...] = ()
+) -> tuple[Check, ...]:
+    """The checks of *spec* a gate asked for by tags or by names has, blocking and advisory.
+
+    Raises the refusals of :func:`run_gate` that the file and the question decide alone.
+    ``convoy verify`` asks through it too, so a phase means the same to both.
+    """
+    if names and phases:
+        raise MixedSelectionError(
+            'a check name together with a phase tag is refused: the two selections would not '
+            'say which one decided what ran; select by check names or by phase tags'
+        )
+    had = [check.name for check in spec.checks]
+    missing = [name for name in dict.fromkeys(names) if name not in had]
+    if missing:
+        raise UnknownCheckError(
+            f'check name(s) {", ".join(map(repr, missing))} match no check (declared: '
+            f'{", ".join(map(repr, had)) or "none"}) — the gate you named cannot run, and a '
+            f'green from the remaining checks would not be the one you asked for'
+        )
+    declared = {phase for check in spec.checks for phase in check.phases}
+    unknown = [phase for phase in phases if phase not in declared]
+    if unknown:
+        named = ', '.join(repr(phase) for phase in unknown)
+        raise UnknownPhaseError(
+            f'phase tag(s) {named} appear on no check (declared: '
+            f'{", ".join(sorted(declared)) or "none"}) — the gate you named cannot run, '
+            f'and a green from the remaining checks would look gated while it never was'
+        )
+    selected = (
+        checks_for_names(spec.checks, names) if names else checks_for_phases(spec.checks, phases)
+    )
+    if not selected:
+        raise EmptySelectionError(
+            f'the selection is empty ({len(spec.checks)} check(s) in the spec) — a green '
+            f'verdict from zero checks would be vacuous, so it is refused'
+        )
+    if not any(check.blocking for check in selected):
+        raise AdvisoryOnlySelectionError(advisory_only_detail(selected))
+    return selected
+
+
 def run_gate(
     spec: GateSpec,
     workspace: Path,
@@ -861,38 +904,7 @@ def run_gate(
     With *tree_facts* the outcome says which tree was judged and whether it was clean, for a
     surface that reports them. The hook does not, and is spared the look.
     """
-    if names and phases:
-        raise MixedSelectionError(
-            'a check name together with a phase tag is refused: the two selections would not '
-            'say which one decided what ran; select by check names or by phase tags'
-        )
-    had = [check.name for check in spec.checks]
-    missing = [name for name in dict.fromkeys(names) if name not in had]
-    if missing:
-        raise UnknownCheckError(
-            f'check name(s) {", ".join(map(repr, missing))} match no check (declared: '
-            f'{", ".join(map(repr, had)) or "none"}) — the gate you named cannot run, and a '
-            f'green from the remaining checks would not be the one you asked for'
-        )
-    declared = {phase for check in spec.checks for phase in check.phases}
-    unknown = [phase for phase in phases if phase not in declared]
-    if unknown:
-        named = ', '.join(repr(phase) for phase in unknown)
-        raise UnknownPhaseError(
-            f'phase tag(s) {named} appear on no check (declared: '
-            f'{", ".join(sorted(declared)) or "none"}) — the gate you named cannot run, '
-            f'and a green from the remaining checks would look gated while it never was'
-        )
-    selected = (
-        checks_for_names(spec.checks, names) if names else checks_for_phases(spec.checks, phases)
-    )
-    if not selected:
-        raise EmptySelectionError(
-            f'the selection is empty ({len(spec.checks)} check(s) in the spec) — a green '
-            f'verdict from zero checks would be vacuous, so it is refused'
-        )
-    if not any(check.blocking for check in selected):
-        raise AdvisoryOnlySelectionError(advisory_only_detail(selected))
+    selected = select_checks(spec, phases, names)
     for check in selected:
         refused = isolation_result(workspace, check)
         if refused is not None:
