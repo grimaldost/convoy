@@ -260,7 +260,8 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     finds another gate running little time to wait, or none. How much is the hook's own plan
     (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file. It keeps time to
     end each check, so many short ones may use it up inside the budget: the other threshold is
-    ``_LEAST_WAIT_SECONDS`` of it.
+    ``_LEAST_WAIT_SECONDS`` of it. ``validate`` asks for a gate-only file alone: a full series gets
+    no such warning, also when it is a project's spec.
 
     The hook consequence is stated conditionally: only the project's own spec ever runs
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
@@ -283,8 +284,8 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     else:
         ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
         consequence = (
-            f'the rest holds {HOOK_MARGIN_SECONDS} s for the hook itself and {ending:g} s to end '
-            'checks that pass their limit, so '
+            f'the hook needs {HOOK_MARGIN_SECONDS} s for itself and {ending:g} s to end checks '
+            'that pass their limit, so '
         )
         if spare:
             consequence += (
@@ -628,11 +629,11 @@ def gate(
     (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
     and how long it waited, and reports the wait in ``waited_s``.
 
-    Convoy writes nothing to the workspace and does not lock it — but the
-    check commands run in the tree and may write (caches, build output), so do not gate
-    a workspace a ``convoy run`` is actively driving: beyond gating whatever that
-    driver has checked out, the run's commit step stages the whole tree and can commit
-    a concurrent gate's artifacts into a scored branch.
+    Convoy writes nothing to the workspace, unless ``CONVOY_HOME`` lies in it, and does not
+    lock it — but the check commands run in the tree and may write (caches, build output), so
+    do not gate a workspace a ``convoy run`` is actively driving: beyond gating whatever that
+    driver has checked out, the run's commit step stages the whole tree and can commit a
+    concurrent gate's artifacts into a scored branch.
     """
     machine = json_summary or brief
     # The workspace first: discovery starts from it, so a gate invoked from anywhere
@@ -1310,8 +1311,8 @@ def hook() -> None:
     the judged tree when it is not the one the agent worked in. A gate that cannot run is
     exit 2 with a one-line reason, and so is a firing that waits out its bound for
     another firing gating the same tree (``.convoy/judge.lock``): up to 600 s, less when
-    its own gate's worst case needs the time. Before that it waits for a slot of the
-    machine, as ``convoy gate`` does but no longer than its timeout leaves, and runs its gate
+    the limits of the file's checks need the time. Before that it waits for a slot of the
+    machine, as ``convoy gate`` does but for part of what its timeout leaves, and runs its gate
     without one when none came free. A ``[convoy-phase: <tag>]`` marker in the
     subagent's brief scopes the gate. Every firing appends one JSON line to
     ``.convoy/hook.log`` (a worktree's, to its anchor's). Exit codes are the hook

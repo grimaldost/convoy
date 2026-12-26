@@ -158,8 +158,9 @@ Per-PR governance follows four rules:
   `[governance] timeout_seconds` is, and replaces that value for the check, in a run as in a gate.
   Anything else is refused at load. Each check entry of the envelope has `timeout_seconds`, the
   limit that applied, and the `detail` of a check that ran past it begins `timed out after
-  <limit>s`. The hook and `convoy validate` add up the limits of the checks to know how long a gate
-  can take. A convoy older than the key does not read it: the check has the limit of the file.
+  <limit>s`. The hook, and `convoy validate` for a gate-only file, add up the limits of all the
+  checks of the file to know how long a gate can take. A convoy older than the key does not read it:
+  the check has the limit of the file.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -655,9 +656,11 @@ removed after that gives an entry with the values above, except that `pin_failed
 
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
-any other reason leaves no folder. The default folder refuses nothing: when it would lie inside the
-workspace or cannot be made, the gate runs without a record. Outside the workspace is not outside
-the repository: a folder named inside the repository that holds the workspace shows up in its status.
+any other reason leaves no folder. The one exception is a gate whose caller left while it waited for
+its slot: its folder stays, with an empty `results.jsonl` and no envelope. The default folder
+refuses nothing: when it would lie inside the workspace or cannot be made, the gate runs without a
+record. Outside the workspace is not outside the repository: a folder named inside the repository
+that holds the workspace shows up in its status.
 
 A named folder and `CONVOY_GATE_LOG_ROOT` may begin with `~`, the home folder of the user convoy runs
 as, alone or before a separator. When that is not known the folder is one that cannot be made.
@@ -876,7 +879,8 @@ wait_seconds = 600
 
 - **Who sets it.** The machine's owner in the file, or whoever starts convoy in a variable. No key
   of a series file does, since two series of one machine could disagree, and a file's `[env]` has no
-  effect on either.
+  effect on the gate that reads the file. A gate that one of its checks starts does read the
+  variables from there.
 - **A wrong value.** In a variable it is a usage refusal before any check (exit `3`). The file
   refuses no gate: a wrong value counts as absent, and so does the whole file when it cannot be read
   or is no TOML, each with an advisory of kind `slot` that names the file and the key. A key convoy
@@ -884,8 +888,9 @@ wait_seconds = 600
   also when variables set both values. In the envelope they are the last of `advisories`; `convoy
   gate` prints them on stderr too, and the hook writes them to its log alone.
 - **When the wait ends without a slot,** the gate runs its checks beside the others: `waited_s` is
-  `null` and an advisory of kind `slot` says how long it waited. The hook waits for the shorter of
-  the setting and what its own timeout leaves ([03-serving.md](03-serving.md)).
+  `null` and an advisory of kind `slot` says how long it waited. The hook always has a limit: the
+  shorter of the setting and its part of what its own timeout leaves
+  ([03-serving.md](03-serving.md)).
 - **For whom it holds.** The queue is a folder of the per-user directory,
   `gate-slots/<machine>-<system>/`, so the limit is per user of a machine: gates of two users, or of
   two `CONVOY_HOME`, do not wait for each other. On a home that several machines mount, each has its
@@ -895,24 +900,27 @@ wait_seconds = 600
 ### The queue
 
 - **Order.** Gates take a slot in the order they began to wait. One that ended, was killed or gave
-  up holds nobody back. Nor does one that was suspended: a waiting gate dates its file every few
-  seconds, and one whose date is more than half a minute off is passed over until it goes on, when
-  it has its place again. A clock that was set, or a machine that slept, may upset the order for a
-  moment. A suspended gate that has a slot keeps it, and `wait_seconds` bounds the wait for it.
+  up holds nobody back for more than a few seconds. Nor does one that was suspended: a waiting gate
+  dates its file every few seconds, and one whose date is more than half a minute off is passed over
+  until it goes on, when it has its place again. A clock that was set, or a machine that slept, may
+  upset the order for a moment. A suspended gate that has a slot keeps it, and `wait_seconds` bounds
+  the wait for it.
 - **A slot ends with its gate.** It is a lock the operating system frees when the process ends,
   however that happens, and a process a check left behind does not keep it. Two gates of one
   process, as in the MCP server, are two. A waiting gate's file that nobody locks is taken for
   one its gate left behind when its time is more than a few seconds from now, before or after.
 - **A gate inside a gate does not wait.** A gate that a check starts, at any depth, runs at once
   while the gates around it still run, with `waited_s` `null` and no advisory; once the nearest has
-  ended, it waits like any other. It knows by
-  `CONVOY_GATE_RUN`, which every gate sets for its checks, also with `slots = 0`, after a wait that
-  ended without a slot, and when no slot could be managed. The value is the path of a file the outer
-  gate keeps locked until it ends. One that is left over, copied or made up is ignored, and that
-  gate waits like any other. A check that starts its command with a cleared environment loses the
-  variable: a gate inside it then waits for its own outer gate, until the limit of the check. A gate
-  that cannot make that file tries for a few seconds, and then sets no variable and says so in an
-  advisory of kind `slot`.
+  ended, it waits like any other. It knows by `CONVOY_GATE_RUN`, which a gate sets for its checks,
+  also with `slots = 0` and after a wait that ended without a slot. The value is the path of a file
+  the outer gate keeps locked until it ends. One whose file nobody keeps locked, left over or made
+  up, is ignored, and that gate waits like any other; one copied from a gate that still runs is
+  believed, and that gate runs at once. A check that starts its command with a cleared environment
+  loses the variable: a gate inside it then waits for its own outer gate, until `wait_seconds` or
+  the limit of the check. A gate that cannot make that file tries for a few seconds, and then sets
+  no variable and says so in an advisory of kind `slot`. When a fault has already cost it the slot it
+  tries once, and if the fault is the same the one advisory speaks for both. A gate inside another
+  passes that one's value on instead.
 - **It never decides a verdict.** When the per-user directory cannot be determined, a folder or a
   file cannot be made, the file system has no locks, or a file of the queue cannot be opened because
   another program holds it, which is tried again for a few seconds, the gate runs without a slot

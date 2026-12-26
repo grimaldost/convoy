@@ -24,22 +24,22 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `convoy validate` add up the limits of the checks. A file that already carried the key, ignored
   until now, has it applied, or refused when it is no such number. An earlier convoy ignores it.
   `convoy gate`, `convoy_gate` and `convoy hook` now run their checks inside a slot of the machine,
-  one gate at a time for each user, in the order they came, and wait for it without a limit. **A
-  gate that starts while another runs now waits**, which counts towards what an MCP client allows a
-  call. `[gate] slots` and `[gate] wait_seconds` in `machine.toml`, in convoy's per-user directory,
-  or `CONVOY_GATE_SLOTS` and `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` gives back
-  the old behaviour. A wrong value in a variable is a usage refusal, and one in the file an
-  advisory. The envelope gains `waited_s`, the seconds before `started_at`, 0 when a slot was free
-  and `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate`
-  says on stderr when a wait begins and ends. The system frees a slot when its gate ends, however it
-  ends; a waiting gate that was suspended is passed over until it goes on; a gate that a check starts
-  does not wait, by a variable every gate sets for its checks, `CONVOY_GATE_RUN`; and when no slot
-  can be managed the gate runs without one. No verdict and no exit code changes. The hook waits for
-  as long as its own timeout leaves, takes the judge lock of the tree after the slot, and writes
-  `waited_s` and `advisories` to its log line; its plan now
-  counts the time to end each check that passes its limit, so it leaves less time to wait than
-  before, and `convoy validate` warns when that is under 60 s
-  ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
+  by default one gate at a time for each user, in the order they came. **A gate that starts while
+  another runs now waits**, the hook for part of what its timeout leaves and the other two without a
+  limit. The wait of an MCP call counts towards what its client allows it. `[gate] slots` and
+  `[gate] wait_seconds` in `machine.toml`, in convoy's per-user directory, or `CONVOY_GATE_SLOTS` and
+  `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` lets gates run side by side as
+  before. A wrong value in a variable is a usage refusal, and one in the file an advisory. The
+  envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and `null` when the
+  gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on stderr when a
+  wait begins and ends. The system frees a slot when its gate ends, however it ends; a waiting gate
+  that was suspended is passed over until it goes on; a gate that a check starts does not wait for
+  the one around it, which it knows by the variable `CONVOY_GATE_RUN`; and when no slot can be
+  managed the gate runs without one. A fault of the queue changes no verdict and no exit code. The
+  hook takes the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to
+  its log line. Its plan now counts the time to end each check that passes its limit, so a firing
+  may have less time to wait than before, and `convoy validate` warns when a gate-only file leaves
+  it under 60 s ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
 - **(consumer-affecting) `convoy verify` says which blocking checks a tree has passed, and an
   envelope names the tree it judged (CONV-B90).** Whether a commit had passed every check was worked
   out by hand from several envelopes, and none of them said whether the work was committed or the

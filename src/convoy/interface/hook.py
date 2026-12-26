@@ -76,16 +76,16 @@ recorded as ``busy``). On the retry a lock still held lets the subagent stop, re
 ``busy`` with its own reason: the one stop the judge lets through without a verdict.
 
 Both waits come out of one time plan. A firing may wait only for what the hook timeout leaves
-after the margin, the worst case of its own gate (the sum of its checks' limits), the time it
-takes to end each check that passes its limit, and the time already spent
-(:func:`time_to_spare`). Of that the judge lock is left ``gate_service.JUDGE_MIN_WAIT_SECONDS``,
-or half when there is not twice as much, and the slot gets the rest. So a gate at the full
-budget (``gate_service.GATE_BUDGET_SECONDS``, which the scaffold fits and ``convoy validate``
-warns past) with five checks waits about a minute and a half for a slot, and one whose worst case
-fills the timeout does not wait at all. The judge lock orders judges. It does not make concurrent
-writers safe:
-subagents that edit one tree at the same time need a tree each (a worktree per agent),
-because each gate judges whatever the others have half-written.
+after the margin, the sum of the limits of every check of the file, also when a marker scopes
+the gate, the time it takes to end each of them when it passes its limit, and the time already
+spent (:func:`time_to_spare`). Of that the judge lock is left
+``gate_service.JUDGE_MIN_WAIT_SECONDS``, or half when there is not twice as much, and the slot
+gets the rest. So a gate at the full budget (``gate_service.GATE_BUDGET_SECONDS``, which the
+scaffold fits and ``convoy validate`` warns past for a gate-only file) with five checks waits
+about a minute and a half for a slot, and one whose worst case fills the timeout does not wait
+at all. The judge lock orders judges. It does not make concurrent writers safe: subagents that
+edit one tree at the same time need a tree each (a worktree per agent), because each gate
+judges whatever the others have half-written.
 
 Attestation: one JSON line per firing is appended to ``.convoy/hook.log`` under the
 project root, or a worktree's anchor (the scaffold gitignores it): the leg, the event, the
@@ -429,7 +429,7 @@ def visiting_lock_path(log: Path, workspace: Path) -> Path:
 
 
 def time_to_spare(worst_case: float, checks: int, spent: float = 0.0) -> float:
-    """How long a firing may wait in all, given its own gate's worst case and its *checks*.
+    """How long a firing may wait in all, given its file's worst case and number of *checks*.
 
     The waits and the gate run one after the other under one hook timeout, and Claude Code
     kills a hook that outlasts it without a word. So this is what the timeout leaves after
@@ -569,7 +569,7 @@ def _gate(
     started = time.monotonic()
     granted = Turn()
     try:
-        # Loaded before the waits: how long a firing may wait depends on its gate.
+        # Loaded before the waits: how long a firing may wait depends on the checks of the file.
         spec = load_gate_spec_file(spec_path, env, root=tree.oracles_root)
 
         @contextmanager
