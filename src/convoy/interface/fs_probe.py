@@ -10,12 +10,34 @@ fails closed rather than trusting an independence it cannot back.
 
 The filesystem work (resolving paths, containment, existence) lives here; the
 pure verdict in ``convoy.core.gate`` only ever sees pass/fail as data.
+
+:func:`lies_inside` is the containment question the run's record and the pinned files ask.
 """
 
 from pathlib import Path
 
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
+
+
+def lies_inside(place: Path, workspace: Path) -> bool:
+    """By the text of the paths, and by asking whether *place* or a parent is the workspace.
+
+    *place* is resolved already. The text alone is not enough: one folder can have names that
+    stay apart when resolved, such as a ``\\\\?\\`` or a network form on Windows, or another case
+    on a mount that ignores it. A place that does not exist yet lies where its nearest existing
+    parent does.
+    """
+    return place.is_relative_to(workspace.resolve()) or any(
+        _is_same(folder, workspace) for folder in (place, *place.parents)
+    )
+
+
+def _is_same(place: Path, workspace: Path) -> bool:
+    try:
+        return place.samefile(workspace)
+    except OSError:
+        return False  # most often a place that does not exist yet
 
 
 def _fail(check: Check, reason: str) -> CheckResult:

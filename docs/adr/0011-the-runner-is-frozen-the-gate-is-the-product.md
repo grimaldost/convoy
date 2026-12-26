@@ -10,6 +10,11 @@ the Workflow recipe, the retirement precondition and the home of the private-nam
 It narrows [ADR-0009](0009-thin-governed-layer-position-deferred.md) and does not
 supersede it; see the fourth item under Context.
 
+**Note (2026-12-25).** After the kill at its timeout, the spawn in
+`src/convoy/interface/headless_spawn.py` waited without a limit. The owner decided on
+2026-12-25 that this wait is excepted from the freeze, this defect only, and that the result
+naming a failure before the start is not.
+
 ## Context
 
 **1. The gate's measured benefit is the per-PR gate, on one defect class.** CONV-B53 in

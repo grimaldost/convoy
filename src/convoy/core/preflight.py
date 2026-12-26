@@ -6,8 +6,8 @@ the PR graph can be ordered (acyclic, no unknown or duplicate ids), and that eve
 :class:`Problem` — located, human-readable, collected rather than raised — so ``convoy
 validate`` and the ``convoy run`` pre-flight can report every issue at once and abort
 before mutating anything. The filesystem checks (prompt files, paths, independent-check
-asset isolation) live in the shell counterpart ``interface/preflight_probe.py`` and append
-more Problems of the same shape.
+asset isolation, pinned files) live in the shell counterpart
+``interface/preflight_probe.py`` and append more Problems of the same shape.
 
 Alongside the blocking problems, pre-flight also collects :class:`Advisory` items (defined in
 :mod:`convoy.core.advisory` and re-exported here) — things
@@ -22,7 +22,7 @@ from convoy.core.advisory import (
     Advisory as Advisory,
 )  # re-exported: the type lives in a leaf module
 from convoy.core.dag import DagError, order
-from convoy.core.gate import checks_for
+from convoy.core.gate import checks_for, known_phases
 from convoy.core.governance import (
     LINEUP_RECONCILED,
     GovernanceError,
@@ -38,7 +38,7 @@ class Problem:
     """One reason a series is not runnable, located for a human to fix.
 
     ``kind`` is a coarse category (``governance`` | ``dag`` | ``prompt`` | ``paths`` |
-    ``isolation`` | ``phases``); ``where`` names the offending section; ``message``
+    ``isolation`` | ``pins`` | ``phases``); ``where`` names the offending section; ``message``
     explains it.
     """
 
@@ -158,18 +158,19 @@ def ungated_prs(series: Series) -> list[Advisory]:
 
 
 def unlisted_phases(series: Series) -> list[Advisory]:
-    """An Advisory per PR whose phase is in no check's ``phases``, in a series that scopes one.
+    """An Advisory per PR whose tag ``--phase`` would refuse, in a series that scopes a check.
 
-    Gating such a PR by its tag (``--phase``) is refused, since no check carries the tag, even
-    though the unscoped checks gate the PR in a run. A PR with no blocking check at all is
-    :func:`ungated_prs`'s to name, and is not named again here.
+    That is a phase in no check's ``phases``, unless a check carries ``phases_from`` and the
+    tags of ``[[prs]]`` are known with it (:func:`~convoy.core.gate.known_phases`, the rule
+    the gate itself asks). The unscoped checks gate such a PR in a run all the same. A PR with
+    no blocking check at all is :func:`ungated_prs`'s to name, and is not named again here.
 
     ``convoy validate`` alone asks for it: :func:`~convoy.interface.preflight_probe.preflight`
     leaves it out, so a run, its dry run and its report do not carry it.
     """
-    listed = {phase for check in series.checks for phase in check.phases}
-    if not listed:
+    if not any(check.phases for check in series.checks):
         return []
+    known = known_phases(series.checks, series.pr_phases)
     return [
         Advisory(
             kind='gate',
@@ -180,7 +181,7 @@ def unlisted_phases(series: Series) -> list[Advisory]:
             ),
         )
         for pr in series.prs
-        if pr.phase not in listed and any(check.blocking for check in checks_for(series.checks, pr))
+        if pr.phase not in known and any(check.blocking for check in checks_for(series.checks, pr))
     ]
 
 

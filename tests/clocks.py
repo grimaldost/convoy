@@ -49,12 +49,13 @@ def script_the_lock_clock(monkeypatch: pytest.MonkeyPatch) -> LockClock:
     return clock
 
 
-def start_check_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
-    """Run *ready* before the timeout of each command ``run_with_timeout`` runs starts counting.
+def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
+    """Run *ready* before the timeout of each check or agent spawn starts counting.
 
     The timeout is still a real one that really expires. It just cannot expire before the
-    child has reached the state the test is about, however slowly the child starts. The wait
-    after a kill goes through the same function and is left alone.
+    child has reached the state the test is about, however slowly the child starts. Checks and
+    spawns are waited for by the same function. So is the end of the output after a kill, which
+    is left alone.
     """
     real_ends_within = proc_module._ends_within
     started: list[object] = []
@@ -72,19 +73,8 @@ def start_check_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[
     monkeypatch.setattr(proc_module, '_ends_within', ends_within)
 
 
-def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:
-    """The same for every timeout: those of ``run_with_timeout`` and of any ``communicate``."""
-    start_check_timeouts_when(monkeypatch, ready)
-    real_communicate = subprocess.Popen.communicate
-
-    def communicate(
-        self: subprocess.Popen[str], input: str | None = None, timeout: float | None = None
-    ) -> tuple[str, str]:
-        if timeout is not None:
-            ready()
-        return real_communicate(self, input, timeout)
-
-    monkeypatch.setattr(subprocess.Popen, 'communicate', communicate)
+# The same function under the name the tests of checks alone use.
+start_check_timeouts_when = start_timeouts_when
 
 
 def let_the_kill_finish(monkeypatch: pytest.MonkeyPatch, *, drain_seconds: float) -> None:

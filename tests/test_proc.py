@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import IO
 
@@ -254,6 +255,92 @@ def test_no_kill_command_starts_for_a_command_that_has_exited(
 
     assert result.survivor is True
     assert not [process.args for process in started if process.args[0] == 'taskkill']
+
+
+def test_a_dead_command_is_reaped_while_a_survivor_holds_its_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait after the kill ends at the open output, before it asks for the command."""
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: str | list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        started.append(real_popen(argv, **kwargs))
+        return started[-1]
+
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    with surviving_process(tmp_path) as survivor:
+        start_check_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
+        _wait_for_the_death_after_the_drain(monkeypatch)
+        result = run_with_timeout(survivor.hangs, cwd=tmp_path, timeout_seconds=0.5)
+
+    assert result.survivor is True
+    # Read, not asked with ``poll``, which would reap it here.
+    assert started[0].returncode is not None
+
+
+def _wait_for_the_death_after_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold the second wait, the drain, until the killed command has ended.
+
+    A slow machine may take longer to end it than the drain lasts, and the command can only be
+    reaped once it is dead. Nothing here reaps it.
+    """
+    wrapped = proc_module._ends_within
+    waits: list[object] = []
+
+    def ends_within(
+        child: subprocess.Popen[bytes],
+        readers: Sequence[proc_module._OutputReader],
+        seconds: float,
+    ) -> bool:
+        ended = wrapped(child, readers, seconds)
+        waits.append(child)
+        if len(waits) == 2:
+            _wait_until_dead_unreaped(child)
+        return ended
+
+    monkeypatch.setattr(proc_module, '_ends_within', ends_within)
+
+
+def _wait_until_dead_unreaped(child: subprocess.Popen[bytes]) -> None:
+    """Return once *child* has ended, leaving it to whoever reaps it."""
+    guard = time.monotonic() + HANG_GUARD_SECONDS
+    while True:
+        if sys.platform == 'win32':
+            if not process_is_alive(child.pid):
+                return
+        elif os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is not None:
+            return
+        assert time.monotonic() < guard, 'the killed command never ended'
+        time.sleep(0.02)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')
+def test_a_timeout_ends_beside_a_kill_command_that_never_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_popen = subprocess.Popen
+    stuck = [_PY, '-c', f'import time; time.sleep({HANG_GUARD_SECONDS})']
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: str | list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        started.append(real_popen(stuck if argv[0] == 'taskkill' else argv, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(proc_module, 'KILL_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(proc_module, 'DRAIN_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    try:
+        result = run_with_timeout(subprocess.list2cmdline(stuck), tmp_path, timeout_seconds=0.5)
+        still_running = [process.poll() is None for process in started]
+    finally:
+        monkeypatch.undo()
+        for process in started:
+            kill_process_tree(process.pid)
+            process.wait()
+    assert (result.exit_code, result.timed_out, result.survivor) == (-1, True, True)
+    assert still_running == [True, True], 'the timeout returned only once one of them had ended'
 
 
 def test_a_timeout_ends_within_the_margin_the_hook_keeps() -> None:

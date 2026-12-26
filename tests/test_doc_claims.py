@@ -14,9 +14,10 @@ deletes. Both earlier fixes for the class were prose — a PR-template line and 
 rule. AGENTS.md already carries the right rule ("if docs and code diverge, code wins"); what
 was missing was something that fails.
 
-What it does NOT do: read prose for meaning, count words, or check that a claim is well
-phrased. It asks only whether each name the code publishes appears where the document
-promises to list them, and whether a stated count matches the real one.
+What it does NOT do: read prose for meaning or check that a claim is well phrased. It asks
+only whether each name the code publishes appears where the document promises to list them,
+and whether a stated count matches the real one. The one word count is the authoring guide's
+budget, which the guide states in its own header.
 """
 
 import asyncio
@@ -600,9 +601,74 @@ def test_the_convoy_gate_tool_docstring_names_the_run_record_fields() -> None:
     assert 'not a claim that the working tree was clean' in text
 
 
+@pytest.mark.parametrize(
+    'parts',
+    [
+        ('skills', 'convoy', 'SKILL.md'),
+        ('docs', 'design', '01-gate.md'),
+        ('docs', 'design', '02-formats.md'),
+        ('docs', 'design', '03-serving.md'),
+        ('src', 'convoy', 'interface', 'mcp', 'server.py'),
+    ],
+)
+def test_the_gate_docs_name_the_field_that_tells_a_failed_pin(parts: tuple[str, ...]) -> None:
+    assert 'pin_failed' in _text(*parts)
+
+
+def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    assert '## Pinned files' in flat
+    section = flat.split('## Pinned files', 1)[1].split(' ## ', 1)[0]
+    for said in (
+        '`pins`',
+        '${CONVOY_*}',
+        'as they are on disk',
+        'belongs outside the workspace',
+        'line-ending conversion',
+        'out of reach or trusted by hash',
+        '`independent_red`',
+        'stays a refusal of the whole gate',
+        'to put that file back as it was',
+        "The hook's log and a run's telemetry do not carry `pin_failed`",
+    ):
+        assert said in section, said
+
+
+@pytest.mark.parametrize(
+    'parts', [('docs', 'design', '02-formats.md'), ('skills', 'convoy', 'SKILL.md')]
+)
+def test_the_docs_say_that_a_failed_pin_leaves_the_repair_hint_out(parts: tuple[str, ...]) -> None:
+    assert 'runs and fails (a failed pin leaves it out)' in ' '.join(_text(*parts).split())
+
+
+def test_the_formats_document_says_what_each_result_field_means_for_a_check_not_run() -> None:
+    """The lines are read back later, where a null or a false must not pass for a result."""
+    flat = _text('docs', 'design', '02-formats.md')
+    record = flat.split('## The record of a gate', 1)[1].split('\n## ', 1)[0]
+    for row in (
+        '| `passed` | `false` |',
+        '| `pin_failed` | `true` |',
+        '| `exit_code` | `null` |',
+        '| `timed_out` | `false` |',
+        '| `duration_s` | `null` |',
+        '| `output_tail` | `""` |',
+        '| `output_truncated` | `false` |',
+        '| `output_path` | `null` |',
+    ):
+        assert row in record, row
+
+
 @pytest.mark.parametrize('where', ['skill', 'serving design', 'tool description'])
 def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
     """A client may drop a long call, and ``convoy_gate`` has no ``detach`` to answer that."""
+    flat = _long_gate_text(where)
+    assert '30 minutes' in flat
+    assert 'convoy gate --log-dir <dir>' in flat
+    assert 'results.jsonl' in flat
+
+
+def _long_gate_text(where: str) -> str:
+    """What *where* says of ``convoy_gate``, on one line."""
     if where == 'tool description':
         tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
         text = tools['convoy_gate'].description or ''
@@ -611,10 +677,29 @@ def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
         text = body.split('### `convoy_gate`', 1)[1].split('### `convoy_status`', 1)[0]
     else:
         text = _text('docs', 'design', '03-serving.md')
-    flat = ' '.join(text.split())
-    assert '30 minutes' in flat
-    assert 'convoy gate --log-dir <dir>' in flat
-    assert 'results.jsonl' in flat
+    return ' '.join(text.split())
+
+
+@pytest.mark.parametrize(
+    ('where', 'sentence'),
+    [
+        ('tool description', 'Pass ``log_dir`` to a call that may be dropped or is ``brief``'),
+        ('skill', 'pass `log_dir` to a call that may be dropped or is `brief`'),
+        ('serving design', 'learns only from a full answer, never from a brief one'),
+    ],
+)
+def test_a_caller_that_wants_the_record_is_told_to_name_the_folder(
+    where: str, sentence: str
+) -> None:
+    """The brief answer names neither the folder nor a record advisory."""
+    assert sentence in _long_gate_text(where)
+
+
+def test_the_brief_and_log_dir_arguments_say_the_brief_answer_names_no_folder() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    properties = tools['convoy_gate'].input_schema['properties']
+    assert 'pass log_dir with brief to keep the record' in properties['brief']['description']
+    assert 'the brief one does not' in properties['log_dir']['description']
 
 
 def test_no_skill_text_puts_a_dollar_sign_before_a_digit() -> None:
@@ -723,3 +808,43 @@ def test_verify_is_described_as_coverage_and_not_authorship(where: str) -> None:
     assert 'not authorship' in flat
     assert 'any program of the same user can write such a file' in flat.lower()
     assert 'acceptance file' in flat
+
+
+def test_the_manual_marks_as_required_what_the_tools_require() -> None:
+    """A model that reads ``series_file (required)`` under ``convoy_gate`` always passes it,
+    and so never meets the question of whether the project's own spec is trusted."""
+    body = _text('skills', 'convoy', 'SKILL.md')
+    arguments = body.split('\n## Arguments', 1)[1].split('\n## ', 1)[0]
+    for tool in asyncio.run(build_server().list_tools()):
+        section = arguments.split(f'### `{tool.name}`', 1)[1].split('\n### ', 1)[0]
+        marked = set(re.findall(r'^- `(\w+)` \(required\)', section, re.MULTILINE))
+        assert marked == set(tool.input_schema.get('required', [])), tool.name
+
+
+def test_the_authoring_guide_stays_within_its_word_budget() -> None:
+    text = _text('docs', 'authoring-series.md')
+    stated = re.search(r'Word budget: ([\d,]+) words', text)
+    assert stated, 'the guide no longer states its budget in its header'
+    budget = int(stated[1].replace(',', ''))
+    words = len(text.split())  # what `wc -w` counts
+    assert words <= budget, f'{words} words, budget {budget}: fold or retire something'
+
+
+def test_the_authoring_guide_says_how_to_prove_an_independent_check() -> None:
+    paragraphs = _text('docs', 'authoring-series.md').split('\n\n')
+    (found,) = [p for p in paragraphs if p.startswith('**Judge before defendant.**')]
+    flat = ' '.join(found.split())
+    for rule in (
+        'on the base',
+        '`pin_failed` true did not run',
+        'invariant',
+        'written another way',
+        'repository declares',
+        'behaviour',
+        '`write_bytes`',
+    ):
+        assert rule in flat, rule
+    # The recipe sends its reader there before the first dispatch.
+    step = _text('docs', 'recipes', 'workflow-gate.md').split('## Step 1')[1].split('\n## ')[0]
+    assert '../authoring-series.md' in step
+    assert 'Judge before defendant' in step

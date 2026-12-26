@@ -9,8 +9,8 @@ interpreter as the test.
 
 import json
 import os
+import subprocess
 import sys
-import traceback
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,7 +20,6 @@ from survivors import PRINTED, surviving_process, wait_for_file
 
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check, load_gate_spec, load_series
-from convoy.interface import gate_runner
 from convoy.interface.gate_runner import SubprocessGateRunner, gate_env
 
 _PY = sys.executable
@@ -85,6 +84,7 @@ def test_a_timeout_with_a_survivor_says_so_and_the_next_check_runs(
     assert stuck.exit_code is None
     assert stuck.detail.startswith('timed out after 2s')
     assert 'survived' in stuck.detail
+    assert 'kill' not in stuck.detail, 'a command that has exited gets none on Windows'
     assert PRINTED in stuck.output_tail
     assert following.check.name == 'next'
 
@@ -540,23 +540,55 @@ def test_both_loaders_give_the_runner_the_same_environment(tmp_path: Path, load:
     assert result.passed, result.detail
 
 
-def test_a_value_the_system_cannot_encode_is_refused_without_being_quoted(
+def test_a_variable_of_one_check_reaches_neither_the_next_one_nor_convoy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On POSIX a locale that is not UTF-8 cannot write every value into an environment."""
-    real = os.fsencode
+    monkeypatch.setenv('CONVOY_ENV_OF_ONE', '')  # so that the test's end removes it again
+    monkeypatch.delenv('CONVOY_ENV_OF_ONE')
+    (tmp_path / 'probe.py').write_text(
+        'import os, sys\n'
+        'wanted = (sys.argv[1:] or [None])[0]\n'
+        'sys.exit(0 if os.environ.get("CONVOY_ENV_OF_ONE") == wanted else 1)\n',
+        encoding='utf-8',
+    )
+    first = Check(
+        name='sets', run=f'"{_PY}" probe.py one', blocking=True, env={'CONVOY_ENV_OF_ONE': 'one'}
+    )
+    second = Check(name='next', run=f'"{_PY}" probe.py', blocking=True)
 
-    def fsencode(value: str) -> bytes:
-        if 'planted' in value:
-            raise UnicodeEncodeError('latin-1', value, 0, 1, 'ordinal not in range(256)')
-        return real(value)
+    results = SubprocessGateRunner().run(tmp_path, [first, second])
 
-    monkeypatch.setattr(gate_runner.os, 'fsencode', fsencode)
-    check = Check(name='a', run='exit 0', blocking=True, env={'TOKEN': 'planted-\u20ac'})
-    with pytest.raises(OSError) as refused:
-        SubprocessGateRunner().run(tmp_path, [check])
-    monkeypatch.undo()
-    shown = ''.join(traceback.format_exception(refused.value))
-    assert 'TOKEN' in str(refused.value)
-    assert 'planted' not in str(refused.value)
-    assert 'UnicodeEncodeError' not in shown
+    assert [result.passed for result in results] == [True, True]
+    assert 'CONVOY_ENV_OF_ONE' not in os.environ
+
+
+@pytest.mark.skipif(
+    sys.platform != 'linux',
+    reason='needs a C locale with an ASCII file system encoding; Windows writes every value',
+)
+def test_under_a_locale_that_is_not_utf8_a_value_it_cannot_write_is_refused_at_load() -> None:
+    """The real case behind the refusal: a child with an ASCII file system encoding."""
+    text = (
+        '[series]\nid = "s"\n[env]\nTOKEN = "planted-\\u20ac"\n'
+        '[[checks]]\nname = "a"\nrun = "exit 0"\nblocking = true\n'
+    )
+    code = (
+        'import sys\n'
+        'from convoy.core.spec import SpecError, load_gate_spec\n'
+        'print(sys.getfilesystemencoding())\n'
+        'try:\n'
+        f'    load_gate_spec({text!r})\n'
+        'except SpecError as refused:\n'
+        '    print(refused)\n'
+    )
+    env = {**os.environ, 'LC_ALL': 'C', 'PYTHONUTF8': '0', 'PYTHONCOERCECLOCALE': '0'}
+
+    child = subprocess.run(
+        [_PY, '-c', code], env=env, capture_output=True, encoding='utf-8', check=True
+    )
+
+    assert child.stdout.splitlines() == [
+        'ascii',
+        "[env]: 'TOKEN' cannot be written in the encoding of this system",
+    ]
+    assert 'planted' not in child.stdout + child.stderr

@@ -129,6 +129,7 @@ convoy/
       seat_probe.py         # pre-run seat viability probe (a `seat` pre-flight problem)
       gate_runner.py        # C2 shell: executes check commands
       fs_probe.py           # C2 shell: independence/isolation checks (filesystem)
+      pin_probe.py          # C2 shell: hashes the files a check pins, just before it runs
       preflight_probe.py    # filesystem pre-flight (prompts, paths, isolation) over the pure checks
       git.py                # stage / branch / integrate (+ reset for --fresh re-runs)
       tree_probe.py         # read-only questions to git: a tree's hash, and whether it is clean
@@ -198,9 +199,9 @@ safeguards — postdates this founding doc and has its own doc:
   the spawn's working directory excluded through `--settings`), env-strip of billing/routing
   vars, **whole-process-tree kill** on timeout on both Windows (`taskkill /F /T`)
   and POSIX (`killpg`) — using `Popen` not a naive `run`, whose timeout orphans
-  the CLI's tool grandchildren into the scored tree — partial-stream economy
-  recovery, and transient/auth/usage failure classification. A **fake** impl
-  drives all tests without a real agent.
+  the CLI's tool grandchildren into the scored tree — a limit on the wait
+  after that kill, partial-stream economy recovery, and transient/auth/usage
+  failure classification. A **fake** impl drives all tests without a real agent.
 - **C6 headless driver** — the run loop: stage on base → order the DAG → per PR
   spawn implementation → run the gate → on a red, run the bounded fix loop →
   integrate onto the integration branch → leave the integrated tree checked out

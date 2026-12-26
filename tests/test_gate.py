@@ -289,6 +289,56 @@ def test_repair_brief_marks_an_independent_red_as_trustworthy() -> None:
     assert 'independent' in repair_brief(verdict)
 
 
+# --- a pin that failed --------------------------------------------------------------------
+
+
+def _pin_failure(name: str, *, blocking: bool = True, hint: str = '') -> CheckResult:
+    check = Check(name=name, run='x', blocking=blocking, independent=True, repair_hint=hint)
+    detail = f'pin failed: /held-out/{name}.py'
+    return CheckResult(check=check, passed=False, detail=detail, pin_failed=True)
+
+
+def test_a_failed_pin_blocks_and_is_no_independent_red() -> None:
+    verdict = decide([_pin_failure('oracle')])
+    assert verdict.blocking_red is True
+    assert verdict.independent_red is False
+
+
+def test_a_failed_pin_hides_no_independent_red_beside_it() -> None:
+    red = _result(_check('other', blocking=True, independent=True), passed=False)
+    assert decide([_pin_failure('oracle'), red]).independent_red is True
+
+
+def test_a_brief_of_pin_failures_alone_opens_by_giving_the_implementer_nothing() -> None:
+    first, _, rest = repair_brief(decide([_pin_failure('oracle', hint='hint-x')])).partition('\n')
+    assert first.startswith('Nothing here is for the implementer to repair')
+    # A pinned file may lie in the workspace, and then only the implementer's own undoing helps.
+    assert 'except a file named below that the implementer changed' in first
+    assert first.endswith('it puts that file back as it was, and never edits the pin.')
+    assert '## Failing checks to repair' not in rest
+    assert '- oracle: pin failed: /held-out/oracle.py' in rest
+    assert 'For the operator' in rest
+    assert 'edits neither the pinned file nor the pin, with one exception' in rest
+    assert 'puts that file back as it was' in rest
+    assert 'hint-x' not in rest
+
+
+def test_a_brief_lists_pin_failures_after_the_reds_to_repair() -> None:
+    suite = _hinted('suite', 'hint-suite')
+    red = CheckResult(check=suite, passed=False, detail='exited 1')
+    alone = repair_brief(decide([red]))
+    both = repair_brief(
+        decide([_pin_failure('oracle'), _pin_failure('advice', blocking=False), red])
+    )
+    # What the implementer repairs is worded as it is without a pin failure.
+    assert both.startswith(alone + '\n\n## ')
+    operator = both.removeprefix(alone)
+    assert '- oracle: pin failed' in operator
+    assert 'edits neither the pinned file nor the pin, with one exception' in operator
+    assert 'puts that file back as it was' in operator
+    assert 'advice' not in both
+
+
 # --- shell_advisories ---------------------------------------------------------------------
 
 # A WSL launcher path, and the app alias, both outside any home directory.
@@ -370,6 +420,23 @@ def test_each_trap_gets_its_own_advisory_in_order() -> None:
     ]
     found = shell_advisories(checks, windows=True, bash=_SYSTEM32_BASH)
     assert [a.where for a in found] == ['bash', "[[checks]] 'a'", "[[checks]] 'c'"]
+
+
+def _sets(name: str) -> Check:
+    return Check(name='own', run='uv run pytest', blocking=True, env={name: 'x'})
+
+
+@pytest.mark.parametrize('name', ['PATH', 'Path', 'path'])
+def test_no_wsl_bash_advisory_for_a_check_that_sets_its_own_path(name: str) -> None:
+    """The advisory speaks from the host's PATH, which such a check does not use."""
+    assert shell_advisories([_sets(name)], windows=True, bash=_SYSTEM32_BASH) == ()
+
+
+def test_the_wsl_bash_advisory_stays_for_a_check_on_the_host_s_path() -> None:
+    checks = [_sets('PATH'), _run_check('plain', 'uv run pytest'), _sets('PATHEXT')]
+    for selected in (checks, checks[1:], checks[2:]):
+        (found,) = shell_advisories(selected, windows=True, bash=_SYSTEM32_BASH)
+        assert found.where == 'bash'
 
 
 def test_nothing_is_advised_off_windows() -> None:

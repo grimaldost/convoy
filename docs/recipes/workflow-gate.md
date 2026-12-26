@@ -41,6 +41,10 @@ named in that section pin it.
 
 ## Step 1: write the gate
 
+Before the first dispatch, read "Judge before defendant" in
+[authoring-series.md](../authoring-series.md): it says how to write an independent check and
+prove it.
+
 Create `.convoy/gate.toml` in the project root. This is a small but complete shape: a gate-only
 file with a `[series]` id, an optional `[governance]` timeout and three `[[checks]]`, one for every
 agent and one each for two phases:
@@ -77,9 +81,13 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
 - `name`, `run` and `blocking` are required on every check; names are unique.
 - A check with neither `phases` nor `phases_from` runs for every agent. A check with either
   runs only for an agent whose brief carries one of the tags it stands for (below).
-- **Every phase tag you put in a prompt must appear in some check's `phases`,** listed there or
-  reached by its `phases_from`. A tag no check declares makes the gate refuse to run (outcome
-  `usage`), because a green from the remaining checks would look gated while it never was.
+- **Every phase tag you put in a prompt must be one the gate knows:** listed in some check's
+  `phases` or, in a file with `phases_from`, the phase of a `[[prs]]` table. Any other tag makes
+  the gate refuse to run (outcome `usage`), because a green from the remaining checks would look
+  gated while it never was.
+- `phases_from` needs `[[prs]]` tables in the gate file, and `convoy validate` then judges that
+  file as a full series, although `convoy gate` and the hook run it. A file in which a PR that
+  `depends_on` a reached one would go without the check is refused.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
 - `timeout_seconds` is read from `[governance]` and bounds each check (default 300). The
   checks together should fit the gate budget of 1500 s, because Claude Code kills a hook at
@@ -252,7 +260,9 @@ the gate in the tree the agent worked in (its worktree, for an isolated agent), 
 - blocking red: the hook exits 2 with the repair brief on stderr, which Claude Code hands to the
   **agent** as the reason it may not stop yet. The agent repairs its own work and tries to stop
   again, and the gate re-runs. This is the one repair round; the brief is the failing checks'
-  `detail` plus each check's `repair_hint`.
+  `detail` plus each check's `repair_hint`. A check that did not run because a file it pins changed
+  is listed apart, for the operator. The agent has nothing to repair in it, unless it changed that
+  file itself: then it puts the file back as it was.
 
 The script above never sees either exchange. Its only evidence is the log.
 

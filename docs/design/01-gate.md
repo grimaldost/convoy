@@ -14,6 +14,9 @@ flag. After a PR is implemented, convoy runs that PR's checks against the worksp
 resolved into it at load) selects
 (`core.gate.checks_for`; see [02-formats.md](02-formats.md) and ADR-0008). A gate run without
 a PR may instead name its checks (`core.gate.checks_for_names`); it then says it was partial.
+It may ask for a phase the checks list or, in a file with `phases_from`, one `[[prs]]`
+declares (`core.gate.known_phases`). A file in which `phases_from` would leave ungated a PR
+that depends on one it reaches is refused at load.
 Scoping
 decides *which* checks run and nothing else; everything below applies unchanged to
 whatever is selected.
@@ -95,6 +98,7 @@ class Check:
     blocking: bool
     independent: bool = False  # supplied by the author, unreachable by the implementer
     asset: str = ''  # out-of-tree oracle path; isolation verified fail-closed at gate time
+    pins: tuple[tuple[str, str], ...] = ()  # (path, SHA-256) of each file the check runs
 ```
 
 ```python
@@ -108,6 +112,7 @@ class CheckResult:
     check: Check
     passed: bool
     detail: str
+    pin_failed: bool = False  # the command did not run, because a pinned file changed
 
 
 @dataclass(frozen=True)
@@ -122,7 +127,10 @@ class GateVerdict:
     @property
     def independent_red(self) -> bool:
         "A blocking *independent* check failed — a trustworthy signal to auto-fix."
-        return any(not r.passed and r.check.blocking and r.check.independent for r in self.results)
+        return any(
+            not r.passed and r.check.blocking and r.check.independent and not r.pin_failed
+            for r in self.results
+        )
 
 
 def decide(results: Sequence[CheckResult]) -> GateVerdict:
@@ -144,6 +152,12 @@ def isolation_result(workspace: Path, check: Check) -> CheckResult | None:
     'pure verdict fails closed; otherwise return None. I/O lives here, never '
     'in gate.decide.'
     ...
+
+
+# src/convoy/interface/pin_probe.py — shell
+def pin_result(workspace: Path, check: Check) -> CheckResult | None:
+    'Hash the files the check pins. A failing CheckResult when one is not as pinned.'
+    ...
 ```
 
 The pure `decide` receives independence and isolation status **as data**. All
@@ -164,9 +178,14 @@ A check that runs past its limit is killed with its whole process tree, and its 
 already exited, on POSIX one that left the check's process group. Such a process may keep the
 check's output open for as long as it lives, so the gate does not wait for it. It gives the
 kill command 10 s and the output 5 s more to end, keeps what was printed by then, adds to the
-`detail` that a process survived the kill, and runs the next check. It does not look for the
+`detail` that a process survived, and runs the next check. It does not look for the
 survivor and does not end it, so one may still be working in the workspace while the later
-checks run. Only the check's own process and one that holds the check's output are noticed: a
+checks run. Under `convoy run` more than checks comes next, and a commit takes the whole tree
+(`git add -A`), whatever a survivor wrote there included: after a blocking red with repair
+attempts left, that of a repair spawn; after a green gate (the check that timed out does not
+block), that of the next PR, which works in the same tree once the branch is integrated.
+
+Only the check's own process and one that holds the check's output are noticed: a
 process that sent its output elsewhere can survive too, and the `detail` is then the plain one,
 so a plain timeout does not show that nothing is left. A command that exits while a process it
 started holds its output open has not ended: it is waited for until the limit and then reported
@@ -175,7 +194,10 @@ as timed out.
 ## Repair — fix-on-red, provenance routes the repair only
 
 - **Green** → integrate.
-- **`blocking_red`** → the merge is blocked, always. Then:
+- **`blocking_red`** → the merge is blocked, always. It may be a red of a check that did not run
+  because a pinned file changed ("Pinned files" below), which only the file as it was, or a new
+  pin, turns green.
+  For any other red:
   - **`independent_red`** (a blocking independent check failed) → the signal is
     trustworthy (the implementer can't have gamed a check it can't reach) → run
     the bounded fix loop: re-brief with the failing check's `detail` (plus its
@@ -231,6 +253,25 @@ check whose independence it cannot back. (Non-blocking or non-independent checks
 run normally.) convoy verifies workspace containment and existence, not write
 permissions. This is cheap and it protects the one property the marker claims.
 
+## Pinned files (a red that is not about the work)
+
+Isolation asks where a check's asset lies, not what it holds. `pins` on a check lists the files it
+runs with their SHA-256, and `pin_result` hashes them just before the command, after the isolation
+guard ([02-formats.md](02-formats.md), ADR-0014). When one is not as pinned the command does not run
+and the result is a red of that check, with `pin_failed` true; the other checks run.
+
+So a blocking red may now mean that a held-out file drifted, and not that the work is wrong. Such a
+red does not count towards `independent_red`, and `repair_brief` hands it to the operator: the
+implementer edits neither the file nor the pin. The exception is a file the implementer changed
+itself, which it is told to put back as it was. A gate-only caller tells such a red by `pin_failed`. The run's
+fix loop reads `blocking_red` alone. When its own spawn changed the file, an attempt can put it back;
+when something else did, the attempts are spent on a file that is not theirs to settle. A file outside
+the workspace that had drifted before is a pre-flight problem of kind `pins`, and the run does not
+start.
+
+Unbacked isolation stays a usage refusal in the gate-only surfaces. A drifted helper is not one,
+because a refusal would cost the verdict of every other check too.
+
 ## Escape telemetry — a research direction, not a v1 mechanism
 
 An earlier draft framed "the gate improves over time" as a mechanism: record when
@@ -253,7 +294,8 @@ downstream escape signal it does not model today.
   replication, not convoy's own fixture.
 - **Property tests** for `decide`: a blocking failure always implies
   `blocking_red`; an independent blocking failure implies both `blocking_red` and
-  `independent_red`; independence never suppresses `blocking_red`.
+  `independent_red`, unless a failed pin kept the check from running; independence never
+  suppresses `blocking_red`.
 - **Isolation fail-closed** gets its own tests, including the negative: a blocking
   independent check placed in-tree must fail closed.
 
