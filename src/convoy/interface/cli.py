@@ -22,6 +22,7 @@ from convoy.core.spec import (
     SpecError,
     load_gate_spec,
     load_series,
+    lookalike_phase_advisories,
     unread_key_advisories,
 )
 from convoy.interface.drivers.headless import (
@@ -363,7 +364,8 @@ def validate(
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
     would refuse while a check is scoped, a top-level name or check key convoy does not
-    read, a pinned file that is not as pinned for a check that does not block) print to
+    read, a pinned file that is not as pinned for a check that does not block, and with
+    ``phases_from`` phases that differ only in case or end spaces) print to
     stderr and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0,
     because an advisory describes an unusual series, not an invalid one.
 
@@ -394,10 +396,14 @@ def validate(
     target = _workspace_or_exit(workspace)
     report = preflight(series, target)
     pin_problems, pin_advisories = check_pins(series.checks, target)
-    # The unread keys, the unlisted phases and the pins are said here alone, not by the
-    # pre-flight, so no run report has them.
+    rows = [(pr.id, pr.phase) for pr in series.prs]
+    # Look-alike phases matter where the gate knows the phases of [[prs]]: with phases_from.
+    alike = lookalike_phase_advisories(rows) if series.pr_phases else ()
+    # What these add to the pre-flight's own advisories is said here alone, so no run report
+    # has it.
     advisories = (
         *unread_key_advisories(text),
+        *alike,
         *report.advisories,
         *unlisted_phases(series),
         *pin_advisories,
@@ -493,21 +499,21 @@ def gate(
         Path | None, typer.Option('--workspace', '-w', help=_WORKSPACE_HELP)
     ] = None,
     phase: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             '--phase',
             help=(
                 'Run the checks a PR carrying this phase tag would be gated on — the '
-                'unscoped checks plus the ones scoped to it. Repeatable (tags union). '
+                'unscoped checks plus the ones scoped to it. Repeatable: the tags union, '
+                'and a tag no blocking check covers is refused. '
                 'Without it and without --check, the whole gate runs. A tag that no check '
                 'declares, nor [[prs]] in a file with phases_from, is refused (usage), not '
                 'silently narrowed to a green.'
             ),
         ),
-    ]
-    | None = None,
+    ] = None,
     check: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             '--check',
             metavar='NAME',
@@ -518,8 +524,7 @@ def gate(
                 '(usage).'
             ),
         ),
-    ]
-    | None = None,
+    ] = None,
     json_summary: Annotated[
         bool,
         typer.Option(
@@ -815,16 +820,16 @@ def verify(
         ),
     ] = None,
     phase: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             '--phase',
             help=(
                 'Ask only about the checks a PR carrying this phase tag is gated on. '
-                'Repeatable (tags union). Without it, every blocking check of the file.'
+                'Repeatable: the tags union, and a tag no blocking check covers is refused. '
+                'Without it, every blocking check of the file.'
             ),
         ),
-    ]
-    | None = None,
+    ] = None,
     workspace: Annotated[
         Path | None, typer.Option('--workspace', '-w', help=_WORKSPACE_HELP)
     ] = None,

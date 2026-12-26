@@ -876,16 +876,18 @@ def _dependency_ordered(prs: Sequence[_PRRow]) -> list[_PRRow]:
 def unmatched_phases(listed: Sequence[str], declared: Set[str]) -> str:
     """What is wrong with a check's *listed* tags when some are in no ``[[prs]]``; else ``''``.
 
-    The words of pre-flight (``core.preflight.check_phases``), which the gate loader says
-    too for a file whose check carries ``phases_from``.
+    The words of pre-flight (``core.preflight.check_phases``), which the loaders say too for
+    a file whose check carries ``phases_from``. *listed* is every tag the check has, so that
+    it is said to gate nothing only when none of them exists.
     """
     unknown = [phase for phase in listed if phase not in declared]
     if not unknown:
         return ''
-    known = ', '.join(sorted(declared)) or '(none)'
+    known = ', '.join(map(repr, sorted(declared))) or '(none)'
+    nothing = ', so this check would gate nothing' if len(unknown) == len(listed) else ''
     return (
-        f'phases {unknown} match no [[prs]].phase, so this check would gate '
-        f'nothing; declared phases: {known}'
+        f'phases {unknown} match no [[prs]].phase of this file{nothing}; correct the spelling, '
+        f'or declare a [[prs]] with that phase (declared phases: {known})'
     )
 
 
@@ -893,7 +895,8 @@ def _refuse_a_tag_no_pr_declares(checks: Sequence[Check], prs: Sequence[_PRRow])
     """Refuse a check that lists a tag no ``[[prs]]`` declares, as pre-flight would.
 
     With ``phases_from`` the gate knows the phases of ``[[prs]]``, so asking for one that a
-    misspelt tag was meant to be would run the other checks and be green.
+    misspelt tag was meant to be would run the other checks and be green. *checks* have their
+    ``phases_from`` resolved, so that one which is wrong in itself has been told first.
     """
     declared = {phase for _, phase, _ in prs}
     for check in checks:
@@ -953,6 +956,9 @@ def _phases_from(
                 'has a blank phase; give it one'
             )
     gated = tuple(dict.fromkeys((*check.phases, *(phase for _, phase, _ in reached))))
+    # Before the followers: a misspelt tag is the fault, not the PR it would leave out.
+    if fault := unmatched_phases(gated, set(phases)):
+        raise SpecError(f'{where}: {fault}')
     # A red of a check that does not block stops no integration: no PR is left ungated by it.
     if check.blocking:
         _refuse_an_ungated_follower(where, start, gated, prs, first, ordered)
@@ -996,7 +1002,8 @@ def _refuse_an_ungated_follower(
             f'ungated: it follows {followed!r}, which the check gates, and phases_from goes '
             f'by the order of the file. Move the [[prs]] table of {pr_id!r} after that of '
             f"{followed!r}, or list {phase!r} in the check's phases; to leave that PR out on "
-            "purpose, drop phases_from and list the wanted tags in 'phases'"
+            "purpose, drop phases_from and list the wanted tags in 'phases' (the gate then "
+            "forgets that PR's phase unless a check lists it)"
         )
 
 
@@ -1143,6 +1150,34 @@ def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
     return _unread_keys(tomllib.loads(text))
 
 
+def lookalike_phase_advisories(prs: Sequence[tuple[str, str]]) -> tuple[Advisory, ...]:
+    """A ``spec`` advisory for each set of phases that differ only in case or in end spaces.
+
+    *prs* is ``(id, phase)`` of each ``[[prs]]`` in file order. For a file whose check carries
+    ``phases_from``: the gate then knows each spelling as a phase of its own, so one written
+    for another passes with the checks that do not name a phase, and nothing else says so.
+    A gate spec carries these after the unread names; ``convoy validate`` asks here.
+    """
+    spellings: dict[str, dict[str, list[str]]] = {}
+    for pr_id, phase in prs:
+        if phase.strip():
+            alike = spellings.setdefault(phase.strip().casefold(), {})
+            alike.setdefault(phase, []).append(pr_id)
+    found: list[Advisory] = []
+    for alike in spellings.values():
+        if len(alike) < 2:
+            continue
+        named = ' and '.join(
+            f'{phase!r} (PR {", ".join(map(repr, ids))})' for phase, ids in alike.items()
+        )
+        message = (
+            f'phases {named} differ only in case or in the spaces at their ends, and are '
+            'taken as different phases: a check of one does not gate the other'
+        )
+        found.append(Advisory(kind='spec', where='[[prs]]', message=message))
+    return tuple(found)
+
+
 def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSpec:
     """Parse TOML *text* into the subset a gate-only invocation needs.
 
@@ -1189,12 +1224,14 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
             )
         seen.add(check.name)
     pr_phases: tuple[str, ...] = ()
+    alike: tuple[Advisory, ...] = ()
     if any('phases_from' in table for table in check_tables):
         rows = _pr_rows(data)
         ordered = _dependency_ordered(rows)
-        _refuse_a_tag_no_pr_declares(checks, rows)
         checks = _resolve_phases_from(check_tables, checks, rows, ordered)
+        _refuse_a_tag_no_pr_declares(checks, rows)
         pr_phases = _pr_tags(rows)
+        alike = lookalike_phase_advisories([(pr_id, phase) for pr_id, phase, _ in rows])
 
     timeout = DEFAULT_GATE_TIMEOUT_SECONDS
     if 'governance' in data:
@@ -1206,7 +1243,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
         id=_require_str(series_table, 'id', '[series]'),
         checks=checks,
         timeout_seconds=timeout,
-        advisories=_unread_keys(data),
+        advisories=(*_unread_keys(data), *alike),
         pr_phases=pr_phases,
     )
 

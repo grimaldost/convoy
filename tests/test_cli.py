@@ -2542,6 +2542,55 @@ def test_the_preflight_of_a_run_does_not_carry_the_unlisted_phase(tmp_path: Path
     assert [a for a in report.advisories if 'pr-2' in a.where] == []
 
 
+def _series_with_a_later_check(tmp_path: Path, tables: str, extra: str = '') -> tuple[Path, Path]:
+    """``_series_toml`` plus a check with ``phases_from = "core"`` and more ``[[prs]]``."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    (prompts / 'pr2.md').write_text('more')
+    later = (
+        '[[checks]]\nname = "later"\nrun = "python -c pass"\nblocking = true\n'
+        f'phases_from = "core"\n{extra}'
+    )
+    series_file = tmp_path / 'series.toml'
+    text = _series_toml(prompts, outputs).replace('[[prs]]', f'{later}[[prs]]', 1)
+    series_file.write_text(text + tables, encoding='utf-8')
+    return series_file, workspace
+
+
+def test_validate_names_two_phases_that_differ_only_in_case(tmp_path: Path) -> None:
+    series_file, workspace = _series_with_a_later_check(
+        tmp_path, '[[prs]]\nid = "pr-2"\nbranch = "pr-2"\nprompt = "pr2.md"\nphase = "Core"\n'
+    )
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert (result.exit_code, result.stdout.strip()) == (EXIT_OK, 'ok')
+    [line] = [line for line in result.stderr.splitlines() if "'Core' (PR 'pr-2')" in line]
+    assert '[spec]' in line
+    assert "'core' (PR 'pr-1')" in line
+
+
+def test_validate_names_a_misspelt_tag_before_the_follower_it_leaves_out(
+    tmp_path: Path,
+) -> None:
+    """The gate says the same of this file: the tag is the fault."""
+    series_file, workspace = _series_with_a_later_check(
+        tmp_path,
+        '[[prs]]\nid = "pr-2"\nbranch = "pr-2"\nprompt = "pr2.md"\nphase = "api"\n'
+        'depends_on = ["pr-1"]\n',
+        extra='phases = ["apii"]\n',
+    )
+    # pr-2 is written first, and runs after pr-1.
+    text = series_file.read_text(encoding='utf-8')
+    before, first, second = text.split('[[prs]]')
+    series_file.write_text(f'{before}[[prs]]{second}\n[[prs]]{first}', encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert "phases ['apii'] match no [[prs]].phase" in result.stderr
+
+
 # --- gate: checks chosen by name, and phases_from ------------------------------------------
 
 

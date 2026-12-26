@@ -462,7 +462,8 @@ async def convoy_gate(
                 'checks a PR carrying them would be gated on (the unscoped checks plus '
                 'the ones scoped to a named tag). A tag that no check declares, nor '
                 '[[prs]] in a file with phases_from, is refused as a usage error, not '
-                'silently narrowed to a green.'
+                'silently narrowed to a green. Beside covered ones too, a tag no '
+                'blocking check covers is refused.'
             )
         ),
     ] = None,
@@ -532,8 +533,9 @@ async def convoy_gate(
     checks ran under and the host's ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system),
     ``advisories``
     (located ``{kind, where, message}`` items; a
-    ``spec`` one for each top-level name or check key convoy does not read, and for a key of the
-    machine's settings it does not read; on Windows ``shell``
+    ``spec`` one for each top-level name or check key convoy does not read, for ``[[prs]]`` phases
+    that differ only in case or end spaces, and for a key of the machine's settings it does not
+    read; on Windows ``shell``
     advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
     ``PATH``) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a

@@ -2231,3 +2231,19 @@ def test_a_misspelt_tag_in_a_file_with_phases_from_is_not_passed_in_silence(
     assert result.exit_code == HOOK_EXIT_FEEDBACK
     assert 'could not run' in result.stderr
     assert "phases ['apii'] match no [[prs]].phase" in result.stderr
+
+
+def test_a_marker_with_a_phase_no_check_covers_is_refused_beside_a_covered_one(
+    tmp_path: Path,
+) -> None:
+    """The union ran ``later`` for ``b`` and was green, with nothing said of ``a``."""
+    root = tmp_path / 'proj'
+    prs = ''.join(f'[[prs]]\nid = "pr-{name}"\nphase = "{name}"\n' for name in ('a', 'b'))
+    _project(root, _check('later', _OK) + 'phases_from = "b"\n' + prs)
+    transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: a, b]', 'Edit')
+
+    result = decide(_stop_payload(root, transcript), _env_trusting(tmp_path, root))
+
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'could not run' in result.stderr
+    assert "no check covers phase 'a'" in result.stderr

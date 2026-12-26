@@ -408,6 +408,19 @@ def test_a_phase_only_a_pull_request_declares_is_known_as_the_gate_knows_it(
     assert project.verify('--phase', 'three').exit_code == 3
 
 
+def test_each_phase_asked_about_needs_a_blocking_check_of_its_own(project: Project) -> None:
+    project.write_series(project.check('late', more='phases_from = "two"'))
+    text = project.series.read_text(encoding='utf-8')
+    tables = [f'[[prs]]\nid = "{phase}"\nphase = "{phase}"\n' for phase in ('one', 'two')]
+    project.series.write_text(''.join([text, *tables]), encoding='utf-8')
+    project.gate('two', '--phase', 'two')
+    base = [
+        *('verify', str(project.series), '-w', str(project.repo)),
+        *('--results', str(project.results), '--phase', 'one', '--phase', 'two'),
+    ]
+    _refused(base, "no check covers phase 'one'", 'spec')
+
+
 def test_one_platform_can_be_asked_about(project: Project) -> None:
     project.gate('here')
 

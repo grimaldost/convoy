@@ -32,6 +32,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import typer
 
 import convoy.interface.cli as cli
 from convoy.interface.gate_slot import MACHINE_FILE, RUN_ENV, SLOTS_ENV, WAIT_ENV
@@ -933,3 +934,50 @@ def test_the_authoring_guide_says_how_to_prove_an_independent_check() -> None:
     step = _text('docs', 'recipes', 'workflow-gate.md').split('## Step 1')[1].split('\n## ')[0]
     assert '../authoring-series.md' in step
     assert 'Judge before defendant' in step
+
+
+@pytest.mark.parametrize(
+    ('parts', 'sentence'),
+    [
+        (('docs', 'design', '02-formats.md'), 'a spec error and no `dag` problem'),
+        (('docs', 'design', '02-formats.md'), 'known when another check lists it'),
+        (('docs', 'design', '02-formats.md'), 'the gate then forgets the phase of the PR left out'),
+        (('docs', 'recipes', 'workflow-gate.md'), 'each tag needs a blocking check of its own'),
+        (('skills', 'convoy', 'SKILL.md'), 'each needs a blocking check of its own'),
+        (('docs', 'backlog.md'), 'bring with it the refusal of a tag no `[[prs]]` declares'),
+        (('CHANGELOG.md',), 'Each phase asked for needs a blocking check of its own'),
+    ],
+    ids=lambda value: value[-1] if isinstance(value, tuple) else None,
+)
+def test_the_texts_say_how_phases_and_the_graph_are_judged(
+    parts: tuple[str, ...], sentence: str
+) -> None:
+    assert sentence in ' '.join(_text(*parts).split())
+
+
+@pytest.mark.parametrize('command', ['gate', 'verify'])
+def test_the_help_of_phase_says_each_tag_is_judged(command: str) -> None:
+    [phase] = [
+        option
+        for option in typer.main.get_command(cli.app).commands[command].params
+        if option.name == 'phase'
+    ]
+    assert 'a tag no blocking check covers is refused' in phase.help
+
+
+def test_no_option_of_the_command_line_loses_its_help() -> None:
+    """``Annotated[...] | None`` hides from typer what the option says of itself."""
+    commands = typer.main.get_command(cli.app).commands
+    silent = [
+        f'{name} {option.name}'
+        for name, command in commands.items()
+        for option in command.params
+        if option.param_type_name == 'option' and not option.hidden and not option.help
+    ]
+    assert silent == []
+
+
+def test_the_phases_argument_says_each_tag_is_judged() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    described = tools['convoy_gate'].input_schema['properties']['phases']['description']
+    assert 'a tag no blocking check covers is refused' in described
