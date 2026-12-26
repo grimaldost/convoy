@@ -207,7 +207,9 @@ in `AGENTS.md`; this fails on the part of it that is mechanical.
 
 No references to any other tool or project in code or docs; feedback reports and
 triage passes stay untracked (`docs/feedback/.gitignore`), while decisions
-(`docs/adr/`) and the improvement ledger (`docs/backlog.md`) are tracked.
+(`docs/adr/`) and the improvement ledger (`docs/backlog.md`) are tracked. The one
+exception is the generated block of work-unit nouns in `AGENTS.md` and `CLAUDE.md`:
+it names `keel vocabulary`, the command that writes it, and is not edited by hand.
 
 *Why:* convoy is general-purpose infrastructure; names of surrounding tools are
 coupling, and raw reflection streams are session noise that rots — the promoted
