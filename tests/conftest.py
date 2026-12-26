@@ -1,13 +1,16 @@
 """Suite-wide guards.
 
-No unit test may reach a real agent spawn or a real credential. Four autouse guards hold this.
-Two keep a test off the developer's real state, one per path to it:
+No unit test may reach a real agent spawn or a real credential, or leave files behind. Five
+autouse guards hold this. Three keep a test off the developer's real state, one per path to it:
 
 - **The convoy home** is pinned to a per-test directory under ``tmp_path``, and the trusted-roots,
   gate-spec and session-project variables are cleared, so no test reads or writes the real trust
   list or oracles, and a run started inside a session sees no project of that session's.
 - **The Claude config dir** (``CLAUDE_CONFIG_DIR``) is pinned to an empty per-test directory, so
   the seat probe's free credential check never reads the developer's real one.
+- **The folder gates record in** (``CONVOY_GATE_LOG_ROOT``) is one of the test session's own, so
+  the folder each gate leaves piles up neither in the real temporary folder nor in one the
+  machine set the variable to.
 
 Two keep a test off a real spawn, one per spawn-reaching path:
 
@@ -61,6 +64,22 @@ def _no_real_convoy_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     monkeypatch.delenv('CONVOY_GATE_SPEC', raising=False)
     monkeypatch.delenv('CONVOY_PROJECT_DIR', raising=False)
     monkeypatch.delenv('CLAUDE_PROJECT_DIR', raising=False)
+
+
+@pytest.fixture(scope='session')
+def _session_gate_records(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp('gate-records')
+
+
+@pytest.fixture(autouse=True)
+def _no_real_gate_records(monkeypatch: pytest.MonkeyPatch, _session_gate_records: Path) -> None:
+    """Gates record under the session's directory, here and in a child process.
+
+    A gate leaves its folder on purpose, so a suite that runs hundreds of gates would leave
+    hundreds of folders. A child given an environment of its own needs the variable in it, and
+    a test of the default itself clears the variable.
+    """
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(_session_gate_records))
 
 
 @pytest.fixture(params=['CLAUDE_PROJECT_DIR', 'CONVOY_PROJECT_DIR'])

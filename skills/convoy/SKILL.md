@@ -121,17 +121,23 @@ with the `run_id` it returns.
   run: a full series.toml, or a minimal file carrying only `[series] id` and
   `[[checks]]`.
 - `workspace` (required) — absolute path to the tree to gate — the checks run there.
-  Nothing is written, no branch is created, no lock is taken; gating a tree another
-  process is driving gates whatever that driver has checked out.
+  Convoy writes nothing in it, creates no branch and takes no lock.
 - `phases` (default `[]`) — optional phase tags. Empty runs the whole gate; tags run
   exactly the checks a PR carrying them would be gated on (the unscoped checks plus
   the ones scoped to a named tag). Tags selecting zero checks are refused as a usage
   error rather than answered green.
+- `log_dir` (default: a new folder in `$CONVOY_GATE_LOG_ROOT`, else in the system's temporary
+  folder) — absolute path of the folder for the run's record. It must be empty or absent, and
+  outside the workspace, or the gate is refused.
 
-Each check is bounded by the file's `[governance] timeout_seconds`, the per-check timeout a
-gate-only file sets; a check that reads `timed out after <n>s` in a result ran past it. An
-operator raises that key in the gate file. A file given only to `convoy_gate` never runs under
-the hook, so the hook's 1800 s timeout does not bound it.
+Each check is bounded by the file's `[governance] timeout_seconds`; one that reads `timed out after
+<n>s` ran past it, and an operator raises that key. When it adds that a process survived and the
+command had already ended, a longer limit does not help: the command must end what it starts, or
+send that process's output elsewhere. The hook's 1800 s timeout does not bound a file given only to
+`convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
+minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
+its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped,
+because otherwise only the answer names the folder.
 
 ### `convoy_status`
 
@@ -301,12 +307,17 @@ written, and the `series_file` / `workspace` to hand straight to `convoy_run`.
 **`convoy_gate`** — the gate envelope: `ok`, `outcome` (`completed` | `blocked` |
 `usage`), `series_id`, `workspace` (resolved absolute), `phases`, `checks` (one
 `{name, passed, blocking, independent, phases, exit_code, timed_out, detail, command,
-duration_s, output_tail}` per selected check — the structured fields for branching,
+duration_s, output_tail, output_truncated, output_path}` per selected check — the structured
+fields for branching,
 `detail` carrying the failure tail a repair can be briefed with, and the record of what
 ran: `command` (the check's `run`), `duration_s` (wall seconds, `null` for a check that
-never ran) and `output_tail` (the labelled, bounded tails of its output, kept on a pass as
-on a red, so a green run's output need not be re-run to be read); the list is capped at
-50 with a `truncated` report), `blocking_red`,
+never ran), `output_tail` (the labelled, bounded tails of its output, kept on a pass as
+on a red), `output_truncated` (that tail leaves output out: read the file instead) and
+`output_path` (the file with all of it, or `null`); the list is capped at
+50 with a `truncated` report), `log_dir` (the run's folder, outside the workspace and never
+deleted by convoy, or `null`: those files under `checks/`, `results.jsonl` with every finished
+check and `envelope.json`; see
+[docs/design/02-formats.md](../../docs/design/02-formats.md)), `blocking_red`,
 `independent_red`, `repair_brief` (the failing-checks section ready to append to an
 implementer's brief — the same text convoy briefs its own fix spawn with, `''` when the
 gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
@@ -314,14 +325,15 @@ gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 elsewhere — and the host's `bash` and `LANG`, `null` when absent or unset), `advisories`
 (always present, empty when there is nothing to say; on Windows it carries `shell`
 advisories, located `{kind, where, message}` items, for a `bash` that resolves to the WSL
-launcher and for a check whose command opens with `sh `, `bash ` or `env `),
+launcher and for a check whose command opens with `sh `, `bash ` or `env `; a `record` one says
+why the run has no folder or which of its files are missing),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution) and `head`
 (the workspace's `HEAD` commit at gate time, `null` when there is no git work tree, no
 commit, no `git` or the probe times out; it names the commit the work stands on, not a claim that the working tree was clean, since a gate
 usually judges uncommitted work), the CLI-equivalent `exit_code` (0 green — a non-blocking red advises without blocking — 1
 blocking red), and `convoy_version` (the engine that produced the envelope). A refused
 invocation returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind,
-error, exit_code: 3, series_id?}`. The CLI twin `convoy gate --json` prints these same
+error, exit_code: 3, log_dir, series_id?}`. The CLI twin `convoy gate --json` prints these same
 objects, usage paths included. `brief=true` (CLI `--brief`) returns only `{ok, outcome,
 repair_brief, convoy_version}` — for reading the verdict inside a model turn with nothing
 else in it. `series_file` is optional: omitted, the project spec is used and must be
@@ -500,7 +512,8 @@ a stored verdict still interpretable once the shape grows.
 
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
 asked a question, and an invocation that cannot produce a meaningful answer is refused
-(`outcome: "usage"`) rather than answered. Four refusals: a phase tag no check
+(`outcome: "usage"`) rather than answered. Four refusals, beside that of a `log_dir` that
+cannot be used: a phase tag no check
 declares (a typo must not silently narrow the gate to the unscoped checks and go
 green); a selection with no blocking check (nothing in it can say no, so `completed`
 would assure nothing — inside a series the same condition is the author's declared

@@ -20,12 +20,14 @@ spends, which a test suite must not do.
 """
 
 import asyncio
+import os
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from pipes import full_pipe
 
 from convoy import __version__
 
@@ -45,7 +47,12 @@ independent = false
 
 async def _drive(demo: Path, gate_spec: Path) -> tuple[set[str], dict[str, dict[str, Any]]]:
     """Discover and call all four tools over one stdio session; return names and envelopes."""
-    params = StdioServerParameters(command=sys.executable, args=['-m', 'convoy.interface.mcp'])
+    # The client hands a server only a few variables by default, none of the suite's own.
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=['-m', 'convoy.interface.mcp'],
+        env={'CONVOY_GATE_LOG_ROOT': os.environ['CONVOY_GATE_LOG_ROOT']},
+    )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         advertised = {tool.name for tool in (await session.list_tools()).tools}
@@ -102,8 +109,38 @@ def test_every_tool_answers_over_a_real_stdio_server(tmp_path: Path) -> None:
     assert gate['ok'] is True
     assert gate['outcome'] == 'completed'
     assert gate['convoy_version'] == __version__
+    assert Path(gate['log_dir']).parent == Path(os.environ['CONVOY_GATE_LOG_ROOT'])
 
     # Nothing has run in this outputs dir, which is a state and not an error.
     status = envelopes['convoy_status']
     assert status['state'] == 'unknown'
     assert status['convoy_version'] == __version__
+
+
+def test_a_server_whose_stderr_is_never_read_still_answers(tmp_path: Path) -> None:
+    """The host starts the server and may leave that pipe full; a write to it would wait."""
+    gate_spec = tmp_path / 'gate.toml'
+    gate_spec.write_text(_GATE_SPEC.format(python=Path(sys.executable).as_posix()), 'utf-8')
+    workspace = tmp_path / 'workspace'
+    workspace.mkdir()
+
+    async def gate_once(errlog: TextIO) -> dict[str, Any]:
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=['-m', 'convoy.interface.mcp'],
+            env={'CONVOY_GATE_LOG_ROOT': os.environ['CONVOY_GATE_LOG_ROOT']},
+        )
+        async with (
+            stdio_client(params, errlog=errlog) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            answer = await session.call_tool(
+                'convoy_gate', {'workspace': str(workspace), 'series_file': str(gate_spec)}
+            )
+            return answer.structured_content
+
+    with full_pipe() as writer, open(writer, 'w', encoding='utf-8', closefd=False) as errlog:
+        envelope = asyncio.run(asyncio.wait_for(gate_once(errlog), timeout=90))
+    assert envelope['outcome'] == 'completed'
+    assert Path(envelope['log_dir'], 'envelope.json').is_file()

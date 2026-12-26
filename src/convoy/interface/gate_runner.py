@@ -62,9 +62,27 @@ class GateRunner(Protocol):
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]: ...
 
 
+class CheckRecorder(Protocol):
+    """What the runner tells about each check while the gate still runs.
+
+    Neither method raises for a failed write: a record never changes a verdict.
+    """
+
+    def save_output(self, position: int, name: str, stdout: str, stderr: str) -> str | None:
+        """Keep the whole output of the check at *position* (from 1); the file's path."""
+        ...
+
+    def check_finished(self, result: CheckResult) -> None:
+        """Called for every check, also one whose command never ran, before the next starts."""
+        ...
+
+
 class SubprocessGateRunner:
-    def __init__(self, timeout_seconds: float = 300.0) -> None:
+    def __init__(
+        self, timeout_seconds: float = 300.0, recorder: CheckRecorder | None = None
+    ) -> None:
         self._timeout_seconds = timeout_seconds
+        self._recorder = recorder
 
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]:
         """Run each check's ``run`` command in ``workspace``, in order.
@@ -81,35 +99,43 @@ class SubprocessGateRunner:
         the tail of stderr/stdout); on a pass it is empty. Every command that ran also
         records its wall time in ``duration_s`` and the labelled tails of its output in
         ``output_tail``, on a pass as on a red; an isolation-refused result keeps
-        ``duration_s`` ``None`` and an empty ``output_tail``. Returns one
-        ``CheckResult`` per check, in the given order.
+        ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
+        output goes to it and every finished check is reported to it before the next one
+        starts. Returns one ``CheckResult`` per check, in the given order.
         """
         results: list[CheckResult] = []
-        for check in checks:
-            isolation = isolation_result(workspace, check)
-            if isolation is not None:
-                # Fail-closed: never run a check whose independence isn't backed.
-                results.append(isolation)
-                continue
-            started = time.monotonic()
-            result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=gate_env())
-            duration_s = time.monotonic() - started
-            passed = not result.timed_out and result.exit_code == 0
-            detail = '' if passed else _red_detail(result, self._timeout_seconds)
-            results.append(
-                CheckResult(
-                    check=check,
-                    passed=passed,
-                    detail=detail,
-                    # The structured half of the prose: a timed-out command has no exit
-                    # of its own, so the code is None exactly when ``timed_out`` says why.
-                    exit_code=None if result.timed_out else result.exit_code,
-                    timed_out=result.timed_out,
-                    duration_s=duration_s,
-                    output_tail=_output_tail(result),
-                )
-            )
+        for position, check in enumerate(checks, start=1):
+            # Fail-closed: never run a check whose independence isn't backed.
+            result = isolation_result(workspace, check) or self._run_one(workspace, check, position)
+            if self._recorder is not None:
+                self._recorder.check_finished(result)
+            results.append(result)
         return tuple(results)
+
+    def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
+        started = time.monotonic()
+        result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=gate_env())
+        duration_s = time.monotonic() - started
+        output_path = None
+        if self._recorder is not None:
+            output_path = self._recorder.save_output(
+                position, check.name, result.stdout, result.stderr
+            )
+        passed = not result.timed_out and result.exit_code == 0
+        output_tail, output_truncated = _output_tail(result)
+        return CheckResult(
+            check=check,
+            passed=passed,
+            detail='' if passed else _red_detail(result, self._timeout_seconds),
+            # The structured half of the prose: a timed-out command has no exit
+            # of its own, so the code is None exactly when ``timed_out`` says why.
+            exit_code=None if result.timed_out else result.exit_code,
+            timed_out=result.timed_out,
+            duration_s=duration_s,
+            output_tail=output_tail,
+            output_truncated=output_truncated,
+            output_path=output_path,
+        )
 
 
 def _split_budget(first: int, second: int, budget: int) -> tuple[int, int]:
@@ -158,10 +184,11 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     """A short, useful reason a check went red.
 
     A timeout is reported as such (the command produced no verdict), with a note when the
-    kill left the check's own process alive or its output open, since what survived may still
-    be working in the workspace. Without the note a process that holds no output may still be
-    left: convoy does not notice that one. Otherwise the nonzero exit code is reported with a
-    bounded, labelled tail of **each** stream that said anything.
+    check's own process or its output outlasted it, since what survived may still be working in
+    the workspace. It names no kill, because on Windows a command that has exited gets none.
+    Without it a process that holds no output may still be left: convoy does not notice that
+    one. Otherwise the nonzero exit code is reported with a bounded, labelled tail of **each**
+    stream that said anything.
 
     Both streams, because the previous rule — stderr, falling back to stdout — chose by
     channel rather than by content, so any content at all on stderr meant stdout was never
@@ -175,19 +202,19 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     if result.timed_out:
         note = f'timed out after {timeout_seconds:g}s'
         if result.survivor:
-            note += (
-                '; a process the check started survived the kill, '
-                'and the recorded output stops there'
-            )
+            note += '; a process the check started survived it, and the recorded output stops there'
         return note
-    tail = _output_tail(result)
+    tail, _ = _output_tail(result)
     if not tail:
         return f'exited {result.exit_code}: (no output)'
     return f'exited {result.exit_code}:\n{tail}'
 
 
-def _output_tail(result: ProcResult) -> str:
-    """The labelled, bounded tail of each stream that said anything; ``''`` when neither did.
+def _output_tail(result: ProcResult) -> tuple[str, bool]:
+    """The labelled, bounded tail of each stream that said anything, and whether it was cut.
+
+    The text is ``''`` when neither stream did. The cut leaves blank space around a stream out
+    of account.
 
     The text a red's ``detail`` puts after its ``exited N:`` line, and what a check's
     ``output_tail`` records on a pass as on a red: one rule, so the two never disagree about
@@ -196,7 +223,7 @@ def _output_tail(result: ProcResult) -> str:
     """
     stdout, stderr = result.stdout.strip(), result.stderr.strip()
     out_budget, err_budget = _split_budget(len(stdout), len(stderr), _DETAIL_TAIL_CHARS)
-    return '\n'.join(
+    text = '\n'.join(
         f'{label}:\n{tail}'
         for label, tail in (
             ('stdout', _line_tail(stdout, out_budget)),
@@ -204,3 +231,4 @@ def _output_tail(result: ProcResult) -> str:
         )
         if tail
     )
+    return text, len(stdout) > out_budget or len(stderr) > err_budget

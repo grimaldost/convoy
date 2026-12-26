@@ -12,6 +12,10 @@ build output), so gating a tree a ``convoy run`` is actively driving risks more 
 stale read: the run's commit step stages the whole tree, and a concurrent gate's
 artifacts can be committed into a scored branch. Don't gate a driven workspace.
 
+What a run leaves is a folder outside the workspace, and only for a caller that hands
+:func:`run_gate` a recorder: ``convoy gate`` and ``convoy_gate`` do, the hook does not
+(``convoy.interface.gate_record``).
+
 Four invocations are refused before anything executes, all mapped to a ``usage``
 outcome rather than a verdict (:class:`~convoy.core.gate.GateUsageError` and its
 subclasses carry the reasons): an empty selection, a phase tag no check declares, a
@@ -19,7 +23,8 @@ selection with no blocking check, and a blocking independent check whose isolati
 cannot be backed. The common thread: a gate-only caller asked a question, and each of
 these is an invocation that cannot produce a meaningful answer — the run path handles
 the same conditions with pre-flight problems and author-declared advisories, which a
-standalone invocation does not have.
+standalone invocation does not have. A fifth concerns the record alone: a named folder
+that cannot be used.
 """
 
 import hashlib
@@ -37,6 +42,7 @@ from typing import Any
 import tomli_w
 
 from convoy import __version__
+from convoy.core.advisory import Advisory
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
@@ -51,13 +57,13 @@ from convoy.core.gate import (
 from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.fs_probe import isolation_result
+from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
 from convoy.interface.proc import GIT_HERMETIC_FLAGS, TEXT_ENCODING, TEXT_ERRORS
 
 # Cap the per-check list projected inline, the same bound and report shape as the run
-# envelope's per-PR list (`run_summary._PR_CAP`). Unlike a run there is no on-disk
-# trace to point at — the envelope IS the record — so what is dropped is counted,
-# never silent.
+# envelope's per-PR list (`run_summary._PR_CAP`). What is dropped is counted, never
+# silent, and stays in the `results.jsonl` of a recorded run.
 _CHECK_CAP = 50
 
 # The per-project gate spec: the gate-only file shape, at a fixed place under the project
@@ -766,6 +772,9 @@ class GateOutcome:
     started_at: str | None = None
     finished_at: str | None = None
     head: str | None = None
+    # The folder the run left and what is wrong with it; empty for a run nobody recorded.
+    log_dir: str | None = None
+    record_advisories: tuple[Advisory, ...] = ()
 
 
 # How long the head probe waits for git. A probe that hangs must not hang the envelope.
@@ -810,6 +819,7 @@ def run_gate(
     phases: tuple[str, ...] = (),
     *,
     runner: GateRunner | None = None,
+    recorder: GateRecorder | None = None,
 ) -> GateOutcome:
     """Select ``spec``'s checks for ``phases``, run them in ``workspace``, judge once.
 
@@ -835,6 +845,12 @@ def run_gate(
       identical defect as a pre-flight problem; classifying it as a red would point a
       repair loop keyed on ``independent_red`` at a spec misconfiguration it cannot
       fix.
+
+    With a *recorder* the run leaves a folder, made after those refusals, so that a refused
+    gate leaves none. Two refusals more are the recorder's, still before any check: a
+    workspace that is no directory (``NotADirectoryError``) and a named folder that cannot be
+    used (:class:`~convoy.core.gate.LogDirError`). It is told of each check by the runner made
+    here; a *runner* the caller brings records only what the caller made it record.
     """
     declared = {phase for check in spec.checks for phase in check.phases}
     unknown = [phase for phase in phases if phase not in declared]
@@ -860,11 +876,16 @@ def run_gate(
                 f'check {check.name!r}: {refused.detail} — a gate-spec defect, not a '
                 f"red; fix the check's asset, or drop independent"
             )
-    gate_runner = runner if runner is not None else SubprocessGateRunner(spec.timeout_seconds)
+    gate_runner = (
+        runner if runner is not None else SubprocessGateRunner(spec.timeout_seconds, recorder)
+    )
+    record_advisories = () if recorder is None else recorder.open(workspace)
     head = head_commit(workspace)
     started_at = _utc_now()
     verdict = decide(gate_runner.run(workspace, selected))
     finished_at = _utc_now()
+    if recorder is not None:
+        record_advisories += recorder.close()
     exit_code = EXIT_BLOCKED if verdict.blocking_red else EXIT_OK
     return GateOutcome(
         verdict=verdict,
@@ -874,6 +895,8 @@ def run_gate(
         started_at=started_at,
         finished_at=finished_at,
         head=head,
+        log_dir=None if recorder is None else recorder.log_dir,
+        record_advisories=record_advisories,
     )
 
 
@@ -913,24 +936,27 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
 
     ``outcome`` keeps the run's vocabulary — ``completed`` for a green gate, ``blocked``
     for a blocking red — so a consumer already reading run envelopes learns no new
-    words. Every selected check appears (capped at ``_CHECK_CAP`` with the run
-    envelope's ``truncated`` report shape) with its verdict, the structured failure
-    facts (``exit_code``, ``timed_out``) and the prose ``detail`` a repair can be
-    briefed with, and with a record of what ran: ``command`` (the check's ``run``),
-    ``duration_s`` (wall time in seconds; ``null`` for a check that never ran) and
-    ``output_tail`` (the labelled, bounded tails of its output, kept on a pass as on a
-    red). The envelope itself records ``started_at`` and ``finished_at`` (ISO 8601, UTC,
-    around the checks' execution) and ``head``, the workspace's ``HEAD`` commit sha at
-    gate time (``null`` outside a git work tree or when git is absent): the commit the
-    work stands on, not a claim that the working tree was clean, since a gate usually
-    judges uncommitted work. ``workspace`` is resolved so the envelope means the same thing
-    outside the invoking shell. ``environment`` is ``{shell, bash, lang}``, the shell the
-    checks ran under and the ``bash`` and ``LANG`` of the host (:func:`host_facts`), so a
-    red that is a Windows shell trap is recognisable from the envelope alone.
+    words. Every selected check appears (capped at ``_CHECK_CAP`` with the run envelope's
+    ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
+    verdict, the structured failure facts (``exit_code``, ``timed_out``) and the prose ``detail`` a
+    repair can be briefed with, and a record of what ran: ``command`` (the check's ``run``),
+    ``duration_s`` (wall time in seconds; ``null`` for a check that never ran), ``output_tail`` (the
+    labelled, bounded tails of its output, kept on a pass as on a red), ``output_truncated``
+    (whether that tail leaves out any of it) and ``output_path`` (the file with all of it, ``null``
+    when there is none). ``log_dir`` is the folder the run left, ``null`` for a run without one. The
+    envelope itself records ``started_at`` and ``finished_at`` (ISO 8601, UTC, around the checks'
+    execution) and ``head``, the workspace's ``HEAD`` commit sha at gate time (``null`` outside a
+    git work tree or when git is absent): the commit the work stands on, not a claim that the
+    working tree was clean, since a gate usually judges uncommitted work. ``workspace`` is resolved
+    so the envelope means the same thing outside the invoking shell. ``environment`` is
+    ``{shell, bash, lang}``, the shell the checks ran under and the ``bash`` and ``LANG`` of the
+    host (:func:`host_facts`), so a red that is a Windows shell trap is recognisable from the
+    envelope alone.
     ``advisories`` is always present, empty when there is nothing to say — the same
     read-unconditionally guarantee every other convoy envelope gives — and carries
     :func:`~convoy.core.gate.shell_advisories` over the selected checks as located
-    ``{kind, where, message}`` items of kind ``shell``.
+    ``{kind, where, message}`` items of kind ``shell``, then those of kind ``record``: why a
+    run has no folder, or which of its files are missing or incomplete.
 
     Two fields serve a caller that orchestrates its own repairs. ``repair_brief`` is the
     ready-to-append failing-checks section — :func:`convoy.core.gate.repair_brief`, the
@@ -956,22 +982,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'series_id': spec.id,
         'workspace': str(Path(workspace).resolve()),
         'phases': list(outcome.phases),
-        'checks': [
-            {
-                'name': result.check.name,
-                'passed': result.passed,
-                'blocking': result.check.blocking,
-                'independent': result.check.independent,
-                'phases': list(result.check.phases),
-                'exit_code': result.exit_code,
-                'timed_out': result.timed_out,
-                'detail': result.detail,
-                'command': result.check.run,
-                'duration_s': result.duration_s,
-                'output_tail': result.output_tail,
-            }
-            for result in listed
-        ],
+        'checks': [check_entry(result) for result in listed],
         'blocking_red': outcome.verdict.blocking_red,
         'independent_red': outcome.verdict.independent_red,
         'repair_brief': repair_brief(outcome.verdict),
@@ -984,11 +995,15 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'environment': {'shell': host.shell, 'bash': host.bash, 'lang': host.lang},
         'advisories': [
             asdict(advisory)
-            for advisory in shell_advisories(outcome.selected, windows=host.windows, bash=host.bash)
+            for advisory in (
+                *shell_advisories(outcome.selected, windows=host.windows, bash=host.bash),
+                *outcome.record_advisories,
+            )
         ],
         'started_at': outcome.started_at,
         'finished_at': outcome.finished_at,
         'head': outcome.head,
+        'log_dir': outcome.log_dir,
         'truncated': {
             'any': len(results) > _CHECK_CAP,
             'checks': max(0, len(results) - _CHECK_CAP),
@@ -1019,13 +1034,15 @@ def gate_usage_envelope(
     *,
     error_kind: str,
     series_id: str | None = None,
+    log_dir: str | None = None,
 ) -> dict[str, Any]:
     """The could-not-answer envelope, shared by both surfaces (CLI ``--json`` and MCP).
 
     Mirrors the run surfaces' usage results and carries the two fields a consumer
     branches on unconditionally: ``exit_code`` (the documented ``3``, which would
     otherwise appear in prose only) and ``series_id`` when the spec loaded far enough
-    to have one.
+    to have one. ``log_dir`` is always there: the run's folder when an error ended a gate
+    that had made one, whose finished checks are in it, else ``null``.
     """
     envelope: dict[str, Any] = {
         'ok': False,
@@ -1033,6 +1050,7 @@ def gate_usage_envelope(
         'error_kind': error_kind,
         'error': str(error),
         'exit_code': EXIT_USAGE,
+        'log_dir': log_dir,
     }
     if series_id is not None:
         envelope['series_id'] = series_id

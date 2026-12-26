@@ -7,7 +7,8 @@ local-only in [docs/feedback/](feedback/) (see the `.gitignore` there). A row he
 written so a maintainer can build it without the source reports.
 
 **Last reconciled: 2026-12-25.** This pass entered the rows the 2026-12-25 triage delta, over
-nine reports, marked certain: CONV-B82 to CONV-B88, all proposed, at the end of **Next**. Three
+nine reports, marked certain: CONV-B82 to CONV-B88, entered as proposed at the end of **Next**;
+each row says where it stands. Three
 design questions stay with the owner and have no row: the runner's own unbounded wait, a command
 that says which blocking checks a commit has passed, and a machine-wide slot with a limit per
 check. Other open triage rows are still absent from this file.
@@ -1279,7 +1280,7 @@ on both platforms: the standard library's Windows reader hands over nothing unti
 closes, so read in pieces as it arrives, with the same decoding (UTF-8 with replacement, `\r\n`
 and `\r` read as `\n`, also across a split). `ProcResult` gains `survivor: bool = False`. In
 `gate_runner`, the `detail` still begins `timed out after <limit>s` and then says that a process
-the check started survived the kill and that the recorded output stops there; a timeout with no
+the check started survived it and that the recorded output stops there; a timeout with no
 survivor keeps today's text, and no envelope field is added. A command that exits while a
 descendant holds the pipe is still waited for until the timeout. Do not look for or kill the
 survivor, and do not let a leftover reader keep convoy from exiting. On POSIX the group kill
@@ -1320,15 +1321,23 @@ keeps its signature; without it `log_dir` and `output_path` are `null` with no a
   before it (`error_kind: filesystem`). When the default folder cannot be made or would fall inside
   the workspace, the gate runs without a record and a `record` advisory says why. Convoy never
   deletes a run folder and writes nothing in the workspace.
-- `checks/<NN>-<name>.log` holds each check's whole stdout and stderr (name made safe for a
-  path and bounded); `results.jsonl` gets each check's envelope entry, flushed before the next
-  check starts; `envelope.json` is the full envelope, written through a temporary name.
-- The path goes to stderr before the first check. The envelope gains `log_dir`, and each check
+- `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder the default
+  folders are made in, instead of the temporary one; a value that cannot be used is the default
+  folder's case above, and the advisory names the variable. `~` at the start of it, or of a named
+  folder, is the home folder.
+- `checks/<NN>-<name>.log` holds each check's whole stdout and stderr (name made safe for a path and
+  bounded); `results.jsonl` gets each check's envelope entry after a `schema_version`, flushed
+  before the next check starts; `envelope.json` is the full envelope, written through a temporary
+  name.
+- The CLI prints the path on stderr before the first check; the MCP server prints nothing, since a
+  host may never read its stderr, and the tool description tells a caller that may lose the call to
+  pass `log_dir`. The envelope gains `log_dir`, and each check
   `output_path` and `output_truncated`; `truncated`, `detail`, `output_tail`, the brief
   envelope and telemetry are unchanged by this row.
 - A write that fails after the checks start changes no verdict or exit code. A check whose
   output file failed has `output_path` `null`, and a `record` advisory names each missing or
-  incomplete file, `results.jsonl` included; a failed `envelope.json` is said on stderr. When an
+  incomplete file, `results.jsonl` included; a failed `envelope.json` is said on stderr
+  by the CLI and in an advisory over MCP. When an
   `OSError` ends a gate whose folder exists, `results.jsonl` keeps the finished checks, there is
   no `envelope.json`, and the usage envelope carries `log_dir`.
 - An autouse fixture in `tests/conftest.py` points the default folder at the test session's
@@ -1345,7 +1354,7 @@ file its `output_path` names; a gate killed after its first check leaves that ch
 `results.jsonl` and no `envelope.json`; nothing convoy writes appears in the workspace; a named
 folder inside the workspace or in use is refused with exit 3 before any check runs.
 
-**Status.** Proposed.
+**Status.** Built; unreleased.
 
 **Effort** L · **Source** [triage] · **Row** T102c, T121a, T93a
 
@@ -2116,6 +2125,7 @@ Built from the rows the 2026-12-25 triage delta marked certain, one branch per r
 | Row | Promotion | Shipped by |
 |---|---|---|
 | CONV-B82 (T120a) | A check's timeout always ends. Cause: after killing the process tree, `run_with_timeout` waited for the end of the output with no limit, and a process the kill did not reach keeps the output open for as long as it lives; `taskkill` had no limit either. Change: convoy waits at most 10 s for the kill command and then 5 s for the output to end and the child to be gone (`KILL_LIMIT_SECONDS`, `DRAIN_LIMIT_SECONDS`), reads the output in pieces as it arrives so that what was printed is kept on both platforms, and reports the case in `ProcResult.survivor` and in the check's `detail`. A slow `taskkill` is left to finish, not ended, and on Windows none starts for a check that has already exited. The survivor is neither looked for nor killed, and one that holds no output is not noticed. The spawn shares the bound on the kill command and keeps its own wait (ADR-0011). | unreleased |
+| CONV-B83 (T102c, T121a, T93a) | Each gate leaves a folder. Cause: the envelope was the only record, so a red's early output was lost, and so were the finished checks of a gate that was stopped or whose MCP call was dropped. Change: `convoy gate` and `convoy_gate` write a folder outside the workspace (`interface/gate_record.py`): each check's whole output, `results.jsonl` with a line per finished check that is written before the next one starts, and `envelope.json`. Each line begins with `schema_version` 1. `--log-dir` / `log_dir` names the folder, else it is a new one in the system's temporary folder, or in the one `CONVOY_GATE_LOG_ROOT` names for every gate of an environment; a named folder that is in use, inside the workspace or cannot be made is a usage refusal, while the default one never refuses a gate. The envelope gains `log_dir`, a check entry `output_path` and `output_truncated`, and a `record` advisory says what is missing; no failed write changes a verdict. The hook and the run driver leave no folder, and nothing is cleaned up ([ADR-0013](adr/0013-a-gate-run-leaves-a-folder.md)). The declined item on MCP progress notifications now says that its reason covers `convoy_run` only. **(consumer-affecting: envelope fields, an advisory kind, an option, an environment variable)** | unreleased |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
 
@@ -2382,7 +2392,9 @@ Recorded with reasons so they are not relitigated.
   host's idle window. The underlying cause — a blocking call that cannot outlive the
   caller's idle timeout or a session restart — was closed by `convoy_status` (0.5.0) and
   `detach` (0.6.0), and confirmed closed in production three weeks later. A second
-  mechanism for a solved problem is a surface to maintain for no remaining yield.
+  mechanism for a solved problem is a surface to maintain for no remaining yield. The reason
+  covers `convoy_run` only: `convoy_gate` has no `detach` and no status tool, and its answer is
+  the folder each gate leaves (CONV-B83).
 - **A documented salvage recipe for re-running only the tail after a mid-series halt.**
   Superseded rather than declined on merit: `--resume` replaced the procedure it would have
   described. The residual documentation need is CONV-B04.
@@ -2504,9 +2516,9 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T84b | CONV-B79 (remainder shipped 0.19.0: the `convoy_run` wording) |
 | T102a | CONV-B80 (shipped 0.19.0) |
 | T120a | CONV-B82 (built; unreleased) |
-| T102c | CONV-B83 (open) |
-| T121a | CONV-B83 (open) |
-| T93a | CONV-B83 (open) |
+| T102c | CONV-B83 (built; unreleased) |
+| T121a | CONV-B83 (built; unreleased) |
+| T93a | CONV-B83 (built; unreleased) |
 | T126a | CONV-B84 (open) |
 | T126b | CONV-B84 (open) |
 | T126c | CONV-B84 (open) |

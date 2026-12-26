@@ -237,6 +237,8 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'detail': '',
                 'command': _OK,
                 'output_tail': '',
+                'output_truncated': False,
+                'output_path': None,
             },
             {
                 'name': 'bad',
@@ -249,6 +251,8 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'detail': envelope['checks'][1]['detail'],
                 'command': _RED,
                 'output_tail': 'stderr:\nboom-marker',
+                'output_truncated': False,
+                'output_path': None,
             },
         ],
         'blocking_red': True,
@@ -258,6 +262,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'advisories': [],
         'truncated': {'any': False, 'checks': 0},
         'head': 'f' * 40,
+        'log_dir': None,
         'exit_code': EXIT_BLOCKED,
         'convoy_version': __version__,
     }
@@ -460,6 +465,7 @@ def test_the_usage_envelope_carries_the_documented_exit_code() -> None:
         'error_kind': 'spec',
         'error': 'nope',
         'exit_code': 3,
+        'log_dir': None,
         'series_id': 's',
     }
     assert 'series_id' not in gate_usage_envelope(ValueError('x'), error_kind='spec')

@@ -60,6 +60,15 @@ class IsolationRefusedError(GateUsageError):
     """
 
 
+class LogDirError(GateUsageError):
+    """The folder named for the run's record cannot be used.
+
+    It is the workspace or lies inside it, holds something already, or cannot be made. The
+    caller asked for a record in that place, so the gate is refused before any check runs
+    rather than run without one.
+    """
+
+
 @dataclass(frozen=True)
 class CheckResult:
     check: Check
@@ -78,6 +87,11 @@ class CheckResult:
     # telemetry, which reads ``CheckResult`` field by field.
     duration_s: float | None = None
     output_tail: str = ''
+    # Where the rest of the output is: whether ``output_tail`` leaves out any of what was read,
+    # and the file that holds all of it (``None`` when none was written). Neither reaches run
+    # telemetry either.
+    output_truncated: bool = False
+    output_path: str | None = None
 
 
 @dataclass(frozen=True)

@@ -421,7 +421,7 @@ verdicts, which is the end-to-end run ADR-0011 names as the precondition for ret
 
 | Statement | Source |
 |---|---|
-| `convoy gate [--phase TAG] [--workspace DIR] [--init] [--independent NAME] [--trust] [--json] [--brief]` | `convoy gate --help`, `interface/cli.py` |
+| `convoy gate [--phase TAG] [--workspace DIR] [--init] [--independent NAME] [--trust] [--json] [--brief] [--log-dir DIR]` | `convoy gate --help`, `interface/cli.py` |
 | `convoy validate <file>` prints `ok (gate-only)` for a gate-only file | `interface/cli.py` |
 | Trust list `~/.convoy/hook-trust.toml`, root plus spec hash | `interface/gate_service.py` (`trust_project`, `trust_status`) |
 | Gate discovery order | `gate_service.find_gate_spec` |

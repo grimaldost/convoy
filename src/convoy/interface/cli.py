@@ -24,6 +24,7 @@ from convoy.interface.drivers.headless import (
     make_run_id,
 )
 from convoy.interface.fs_probe import isolation_result
+from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_scaffold import GateScaffoldError, scaffold_gate
 from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
@@ -64,7 +65,7 @@ from convoy.interface.run_summary import (
     summarize_run,
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
-from convoy.interface.streams import harden_std_streams
+from convoy.interface.streams import harden_std_streams, say
 from convoy.interface.workspace_lock import (
     WorkspaceBusyError,
     lock_ownership,
@@ -144,7 +145,7 @@ def _workspace_or_exit(workspace: Path | None) -> Path:
     """
     resolved = Path.cwd() if workspace is None else workspace
     if not resolved.is_dir():
-        typer.echo(f'workspace is not an existing directory: {resolved}', err=True)
+        say(f'workspace is not an existing directory: {resolved}')
         raise typer.Exit(EXIT_USAGE)
     return resolved
 
@@ -344,7 +345,10 @@ def validate(
 
 
 def _gate_usage_exit(
-    exc: Exception, json_summary: bool, series_id: str | None = None
+    exc: Exception,
+    json_summary: bool,
+    series_id: str | None = None,
+    log_dir: str | None = None,
 ) -> typer.Exit:
     """Report a gate usage failure on both channels and build the ``EXIT_USAGE`` exit.
 
@@ -355,9 +359,13 @@ def _gate_usage_exit(
     """
     if json_summary:
         typer.echo(
-            json.dumps(gate_usage_envelope(exc, error_kind=error_kind(exc), series_id=series_id))
+            json.dumps(
+                gate_usage_envelope(
+                    exc, error_kind=error_kind(exc), series_id=series_id, log_dir=log_dir
+                )
+            )
         )
-    typer.echo(str(exc), err=True)
+    say(str(exc))
     return typer.Exit(EXIT_USAGE)
 
 
@@ -416,6 +424,21 @@ def gate(
             ),
         ),
     ] = False,
+    log_dir: Annotated[
+        Path | None,
+        typer.Option(
+            '--log-dir',
+            help=(
+                "The folder for this run's record: each check's whole output under checks/, "
+                'results.jsonl with a line per finished check, and envelope.json. Created when '
+                'absent; one that is not empty, or that is the workspace or inside it, is '
+                'refused (usage). Without it, a new folder in $CONVOY_GATE_LOG_ROOT, else in the '
+                'system temporary folder. '
+                'Its path goes to stderr before the first check, and convoy never deletes it.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
     init: Annotated[
         bool,
         typer.Option(
@@ -469,7 +492,9 @@ def gate(
     ``blocked``), or exactly one JSON object under ``--json`` — on the usage paths too,
     where the object is the same usage envelope the MCP tool returns. Exit codes are
     the run's own: 0 green (a non-blocking red advises without blocking), 1 blocking
-    red, 3 usage. Convoy writes nothing to the workspace and takes no lock — but the
+    red, 3 usage. The run leaves a folder outside the workspace with each check's whole
+    output (``--log-dir``); a gate that is stopped leaves its finished checks there.
+    Convoy writes nothing to the workspace and takes no lock — but the
     check commands run in the tree and may write (caches, build output), so do not gate
     a workspace a ``convoy run`` is actively driving: beyond gating whatever that
     driver has checked out, the run's commit step stages the whole tree and can commit
@@ -480,13 +505,13 @@ def gate(
     # with `-w <project>` finds that project's spec, not the invoking directory's.
     target = _workspace_or_exit(workspace)
     if independent is not None and not init:
-        typer.echo('--independent needs --init: it scaffolds a check into a new spec', err=True)
+        say('--independent needs --init: it scaffolds a check into a new spec')
         raise typer.Exit(EXIT_USAGE)
     if init:
         try:
             written = scaffold_gate(target, os.environ, independent=independent)
         except (OSError, GateScaffoldError) as exc:
-            typer.echo(str(exc), err=True)
+            say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
         for path in written:
             typer.echo(f'created {path}')
@@ -501,24 +526,26 @@ def gate(
         try:
             found = find_gate_spec(target, os.environ)
         except SpecError as exc:
-            typer.echo(str(exc), err=True)
+            say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
         if found is None:
-            typer.echo(
+            say(
                 f'nothing to arm: no .convoy/gate.toml found from {target.resolve()} '
-                f'(run `convoy gate --init` to scaffold one)',
-                err=True,
+                f'(run `convoy gate --init` to scaffold one)'
             )
             raise typer.Exit(EXIT_USAGE)
         root = gate_root(found, target)
         try:
             trust_path = trust_project(root, os.environ, found)
         except (OSError, SpecError) as exc:
-            typer.echo(str(exc), err=True)
+            say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
         typer.echo(f'trusted {root} for the hook, spec {found} pinned ({trust_path})')
         raise typer.Exit(EXIT_OK)
     try:
+        # Once, before anything runs: a check may remove the directory convoy stands in, and a
+        # relative path then names nothing.
+        target = target.absolute()
         spec_path = resolve_gate_spec(series_file, target, os.environ)
         root = gate_root(spec_path, target) if series_file is None else None
         # A worktree's oracles are its anchor's, never its own directory name's.
@@ -537,51 +564,49 @@ def gate(
             hint = trust_hint(hooked.workspace, os.environ)
         except SpecError as exc:
             hooked, decision, hint = None, None, ''
-            typer.echo(f'note: {exc}', err=True)
+            say(f'note: {exc}')
         status = 'untrusted' if decision is None else decision.status
         if status == 'trusted' and hooked is not None and hooked.fallback_from is not None:
             judged = gated_tree(hooked, working_tree_of(target) or target.resolve())
-            typer.echo(
+            say(
                 f'note: {spec_path} is not vouched for, so the hook judges {judged} with '
-                f'{hooked.spec} instead',
-                err=True,
+                f'{hooked.spec} instead'
             )
         elif status == 'differs' and decision is not None:
-            typer.echo(
+            say(
                 f"note: this worktree's gate spec differs from the one trusted for "
                 f'{decision.anchor}; the hook refuses it until the two match (commit the '
-                f'trusted spec where the worktree is made from)',
-                err=True,
+                f'trusted spec where the worktree is made from)'
             )
         elif status == 'changed':
-            typer.echo(
-                f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}',
-                err=True,
-            )
+            say(f'note: the gate spec changed since the hook was armed; to re-arm it, {hint}')
         elif status != 'trusted' and decision is not None:
-            typer.echo(f'note: the hook is not armed for this project; to arm it, {hint}', err=True)
+            say(f'note: the hook is not armed for this project; to arm it, {hint}')
     phases = tuple(phase or ())
+    recorder = GateRecorder(log_dir, tell=say)
     try:
-        outcome = run_gate(spec, target, phases)
+        outcome = run_gate(spec, target, phases, recorder=recorder)
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
     except OSError as exc:
         # A workspace vanishing mid-gate, a dead mount, an unspawnable shell: a usage
         # failure, never a traceback — and never exit 1, which would read as a blocking
         # red to a caller watching only the exit code (same rule as `run`).
-        raise _gate_usage_exit(exc, machine, spec.id) from exc
+        raise _gate_usage_exit(exc, machine, spec.id, recorder.log_dir) from exc
+    envelope = gate_envelope(spec, target, outcome)
+    recorder.write_envelope(envelope)
 
     for result in outcome.verdict.results:
         mark = 'ok ' if result.passed else 'RED'
         line = f'  [{mark}] {result.check.name}'
         if not result.passed and result.detail:
             line += f' — {result.detail}'
-        typer.echo(line, err=True)
+        say(line)
 
     if brief:
         typer.echo(json.dumps(gate_brief_envelope(outcome)))
     elif json_summary:
-        typer.echo(json.dumps(gate_envelope(spec, target, outcome)))
+        typer.echo(json.dumps(envelope))
     else:
         typer.echo('blocked' if outcome.verdict.blocking_red else 'completed')
     raise typer.Exit(outcome.exit_code)

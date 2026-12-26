@@ -117,7 +117,7 @@ def test_every_tool_schema_documents_every_parameter() -> None:
             'resume',
             'detach',
         },
-        'convoy_gate': {'series_file', 'workspace', 'phases', 'brief'},
+        'convoy_gate': {'series_file', 'workspace', 'phases', 'brief', 'log_dir'},
         'convoy_init': {'directory'},
         'convoy_status': {'series_file', 'run_id', 'workspace'},
     }
@@ -1084,15 +1084,18 @@ def test_convoy_gate_matches_the_cli_envelope(tmp_path: Path) -> None:
     )
     mcp_result = asyncio.run(srv.convoy_gate(str(tmp_path), str(series_file)))
     cli_envelope = json.loads(cli_result.stdout)
-    # The two surfaces run the gate separately, so the per-run fields differ by design: when
-    # the run started and finished and how long each check took. Those are asserted by type
-    # on both sides; every other key, ``head`` and each check's ``output_tail`` included,
-    # is compared whole.
+    # The two surfaces run the gate separately, so the per-run fields differ by design: when the run
+    # started and finished, how long each check took and the folder each run left. Those are
+    # asserted by type on both sides, the paths by their place in that folder; every other key,
+    # ``head`` and each check's ``output_tail`` included, is compared whole.
     for envelope in (cli_envelope, mcp_result):
         assert isinstance(datetime.fromisoformat(envelope.pop('started_at')), datetime)
         assert isinstance(datetime.fromisoformat(envelope.pop('finished_at')), datetime)
-        for check in envelope['checks']:
+        folder = Path(envelope.pop('log_dir'))
+        for position, check in enumerate(envelope['checks'], start=1):
             assert isinstance(check.pop('duration_s'), float)
+            log = folder / 'checks' / f'{position:02d}-{check["name"]}.log'
+            assert Path(check.pop('output_path')) == log
     assert cli_envelope == mcp_result
     assert cli_result.exit_code == mcp_result['exit_code']
 

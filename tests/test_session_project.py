@@ -305,9 +305,9 @@ def test_the_tool_and_the_command_give_one_envelope(
     exit_code, command = _command(layout.workspace)
     assert tool['ok'] is True and exit_code == 0
     for envelope in (tool, command):
-        del envelope['started_at'], envelope['finished_at']
+        del envelope['started_at'], envelope['finished_at'], envelope['log_dir']
         for check in envelope['checks']:
-            del check['duration_s']
+            del check['duration_s'], check['output_path']
     assert tool == command
 
 
