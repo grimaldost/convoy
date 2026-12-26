@@ -513,7 +513,8 @@ On a red gate `repair_brief`
 carries the failing-checks section — each blocking red's name, `detail` and declared
 `repair_hint` — in the exact form convoy appends to its own fix spawn's brief. A check with
 `pin_failed` is listed apart, for the operator to restore the file or pin it again. When there is
-nothing else, the brief's first line says so: dispatch no fix for it. `convoy_version` names the
+nothing else, the brief's first line says so: dispatch a fix only when the implementer changed that
+file, to put it back as it was. `convoy_version` names the
 engine that judged, which is what makes a stored verdict still interpretable once the shape grows.
 
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
@@ -633,8 +634,8 @@ least one entry.
   in the file (the formats document has the rules). A
   check may declare `repair_hint = "..."` — a one-line repair recipe (e.g. the project's
   regeneration command for a generated-artifact freshness check) appended verbatim to
-  the fix spawn's brief when that check fails, so the repair does not depend on the
-  agent inferring the recipe from the failure text.
+  the fix spawn's brief when that check runs and fails (a failed pin leaves it out), so the
+  repair does not depend on inferring the recipe from the failure text.
 - **An `independent` check** is one the implementing agent did not author and cannot
   reach — its `asset` (the oracle it runs) must live **out-of-tree**. Isolation is
   enforced fail-closed at gate time: a blocking independent check with an in-tree or

@@ -191,6 +191,31 @@ def test_the_isolation_guard_comes_first(workspace: Path, helper: Path) -> None:
     assert result.pin_failed is False
 
 
+def test_a_pinned_asset_removed_during_the_gate_is_a_red_of_its_isolation(
+    workspace: Path, helper: Path
+) -> None:
+    remove = f'"{sys.executable}" -c "import os; os.remove(r\'{helper}\')"'
+    first, oracle, last = SubprocessGateRunner().run(
+        workspace,
+        [
+            Check(name='removes', run=remove, blocking=True),
+            Check(
+                name='oracle',
+                run='exit 0',
+                blocking=True,
+                independent=True,
+                asset=str(helper),
+                pins=((str(helper), _digest(b'VALUE = 1\n')),),
+            ),
+            Check(name='last', run='exit 0', blocking=True),
+        ],
+    )
+    assert (first.passed, oracle.passed, last.passed) == (True, False, True)
+    assert oracle.detail.startswith('isolation failed')
+    assert oracle.pin_failed is False
+    assert oracle.duration_s is None
+
+
 def test_the_record_of_a_failed_pin_is_a_line_and_no_log(
     workspace: Path, helper: Path, tmp_path: Path
 ) -> None:
@@ -261,6 +286,18 @@ def test_a_gate_blocks_on_a_failed_pin_and_tells_the_operator(
     assert marker.exists()
 
 
+def test_a_pinned_asset_missing_at_the_start_refuses_the_whole_gate(
+    workspace: Path, helper: Path, tmp_path: Path
+) -> None:
+    file, marker = _gate_file(tmp_path, helper, extra=f"independent = true\nasset = '{helper}'\n")
+    helper.unlink()
+    result = CliRunner().invoke(cli.app, ['gate', str(file), '-w', str(workspace), '--json'])
+    assert result.exit_code == EXIT_USAGE
+    assert 'isolation failed' in result.stdout
+    assert 'pin failed' not in result.stdout
+    assert not marker.exists()
+
+
 def test_a_failed_pin_of_a_check_that_does_not_block_blocks_nothing(
     workspace: Path, helper: Path, tmp_path: Path
 ) -> None:
@@ -314,6 +351,27 @@ def test_where_a_pinned_file_lies_is_decided_by_where_its_path_leads(
     assert outside_pin_problem(workspace, _pinning({'out/helper.py': _ABSENT})) is not None
     through = str(tmp_path / 'in' / 'gone.py')
     assert outside_pin_problem(workspace, _pinning({through: _ABSENT})) is None
+
+
+# Elsewhere no second name that stays apart from the first once resolved can be made without
+# privileges; ``lies_inside`` has a test of its own that runs on every system.
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows has these spellings')
+@pytest.mark.parametrize('form', ['extended', 'network'])
+def test_another_spelling_of_the_workspace_is_still_inside_it(
+    workspace: Path, helper: Path, form: str
+) -> None:
+    def spelled(path: Path) -> Path:
+        if form == 'extended':
+            return Path(f'\\\\?\\{path}')
+        share = Path(f'\\\\localhost\\{path.drive[0]}$')
+        return share / path.relative_to(path.anchor)
+
+    if not spelled(workspace).exists():
+        pytest.skip('the drive is not shared under this name')
+    assert not spelled(workspace).resolve().is_relative_to(workspace)
+    for inside in (workspace / 'gone.py', workspace / 'new' / 'gone.py'):
+        assert outside_pin_problem(workspace, _pinning({str(spelled(inside)): _ABSENT})) is None
+    assert outside_pin_problem(workspace, _pinning({str(spelled(helper)): _ABSENT})) is not None
 
 
 def test_validate_reports_a_failed_pin_of_a_gate_file(

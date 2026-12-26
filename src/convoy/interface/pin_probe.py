@@ -15,6 +15,7 @@ from pathlib import Path
 
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
+from convoy.interface.fs_probe import lies_inside
 
 
 def pin_result(workspace: Path, check: Check) -> CheckResult | None:
@@ -78,9 +79,8 @@ def _what_is_wrong(file: Path, expected: str) -> str:
 
 
 def _inside(workspace: Path, path: str) -> bool:
-    """Whether *path* leads into *workspace*, links followed; a path that leads nowhere does not."""
+    """Whether *path* leads into *workspace*, links followed; a name no system takes does not."""
     try:
-        root = Path(workspace).resolve()
-        return (root / path).resolve().is_relative_to(root)
+        return lies_inside((Path(workspace) / path).resolve(), Path(workspace))
     except OSError, ValueError:
         return False

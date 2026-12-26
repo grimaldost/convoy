@@ -151,6 +151,8 @@ def repair_brief(verdict: GateVerdict) -> str:
     A check whose pinned file is not as pinned (``CheckResult.pin_failed``) stands apart,
     after those: it is the operator's to settle, and gets no hint. When there is nothing
     else, the first line says so, because the caller may put a request to repair above it.
+    A pinned file may lie where the implementer reaches it, and one it changed is the
+    exception: putting it back is then what turns the check green, so both places say it.
 
     Pure text over a verdict, so the run's own fix loop and the gate-only envelope hand
     out the same words: an orchestrator that runs the gate standalone gets the section
@@ -165,7 +167,9 @@ def repair_brief(verdict: GateVerdict) -> str:
         sections.append(_to_repair(repairable, trustworthy=verdict.independent_red))
     elif not_run:
         sections.append(
-            'Nothing here is for the implementer to repair, whatever the text above it says.'
+            'Nothing here is for the implementer to repair, whatever the text above it says, '
+            'except a file named below that the implementer changed: it puts that file back as '
+            'it was, and never edits the pin.'
         )
     if not_run:
         sections.append(_for_the_operator(not_run))
@@ -194,7 +198,9 @@ def _for_the_operator(failures: Sequence[CheckResult]) -> str:
             '',
             'For the operator: a file that each of these checks pins is not as pinned, so its '
             'command did not run and its red says nothing about the work. The implementer '
-            'edits neither the pinned file nor the pin.',
+            'edits neither the pinned file nor the pin, with one exception: a file named here '
+            'that the implementer changed or removed. It puts that file back as it was, and '
+            'leaves the pin alone.',
             '',
             *(f'- {result.check.name}: {result.detail}' for result in failures),
         ]

@@ -187,7 +187,8 @@ as timed out.
 
 - **Green** → integrate.
 - **`blocking_red`** → the merge is blocked, always. It may be a red of a check that did not run
-  because a pinned file changed ("Pinned files" below), which no repair of the work turns green.
+  because a pinned file changed ("Pinned files" below), which only the file as it was, or a new
+  pin, turns green.
   For any other red:
   - **`independent_red`** (a blocking independent check failed) → the signal is
     trustworthy (the implementer can't have gamed a check it can't reach) → run
@@ -253,10 +254,12 @@ and the result is a red of that check, with `pin_failed` true; the other checks 
 
 So a blocking red may now mean that a held-out file drifted, and not that the work is wrong. Such a
 red does not count towards `independent_red`, and `repair_brief` hands it to the operator: the
-implementer edits neither the file nor the pin. A gate-only caller can tell the two apart. The run's
-fix loop reads `blocking_red` alone, so it would spend its attempts on a file that drifts in the
-middle of a run; one outside the workspace that had drifted before is a pre-flight problem of kind
-`pins`, and the run does not start.
+implementer edits neither the file nor the pin. The exception is a file the implementer changed
+itself, which it is told to put back as it was. A gate-only caller tells such a red by `pin_failed`. The run's
+fix loop reads `blocking_red` alone. When its own spawn changed the file, an attempt can put it back;
+when something else did, the attempts are spent on a file that is not theirs to settle. A file outside
+the workspace that had drifted before is a pre-flight problem of kind `pins`, and the run does not
+start.
 
 Unbacked isolation stays a usage refusal in the gate-only surfaces. A drifted helper is not one,
 because a refusal would cost the verdict of every other check too.

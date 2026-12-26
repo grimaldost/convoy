@@ -253,7 +253,8 @@ the gate in the tree the agent worked in (its worktree, for an isolated agent), 
   **agent** as the reason it may not stop yet. The agent repairs its own work and tries to stop
   again, and the gate re-runs. This is the one repair round; the brief is the failing checks'
   `detail` plus each check's `repair_hint`. A check that did not run because a file it pins changed
-  is listed apart, for the operator: the agent has nothing to repair in it.
+  is listed apart, for the operator. The agent has nothing to repair in it, unless it changed that
+  file itself: then it puts the file back as it was.
 
 The script above never sees either exchange. Its only evidence is the log.
 

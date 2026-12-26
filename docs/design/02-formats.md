@@ -21,7 +21,7 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `env`, `pins` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check fails; `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `env`, `pins` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
@@ -498,8 +498,8 @@ asset = "${CONVOY_ORACLES}/contract.py"
 
 - **Paths.** `${CONVOY_*}` expands as it does in `asset`. An absolute path stands as written, and a
   relative one resolves against the workspace. A path with a dot has to be quoted, or TOML reads it
-  as a table inside a table. A blank path is refused at load, and so are two that are one path once
-  expanded.
+  as a table inside a table. A blank path is refused at load, and so are two that have the same
+  text once expanded; two other spellings of one file are two pins.
 - **Digests** are 64 hexadecimal characters in either case, what `sha256sum` prints. Anything else is
   a `SpecError` that names the path. Only the files listed are looked at: convoy does not find out
   what a command opens.
@@ -512,10 +512,16 @@ asset = "${CONVOY_ORACLES}/contract.py"
   not a file, cannot be read or has another digest, the command does not run and the check is red,
   with `pin_failed` true and a `detail` that begins with `pin failed` and names each such file with
   the digest it should have and the one it has, or why it has none. The other checks run.
+- **A pinned `asset`.** For a blocking independent check, an `asset` that is missing when the gate
+  starts stays a refusal of the whole gate, pinned or not, and one removed while the gate runs is a
+  red of its isolation and not of its pin.
 - **What the red means.** It is about the check and not about the work. A blocking check that is red
   for it blocks the gate like any red. It does not count towards `independent_red`, and
   `repair_brief` lists it for the operator, apart from what the implementer repairs. The operator
-  restores the file, or pins it again when the change was meant.
+  restores the file, or pins it again when the change was meant. The exception is a file the
+  implementer changed itself, as it can one inside the workspace: the brief tells it to put that
+  file back as it was, and never to edit the pin. The hook's log and a run's telemetry do not carry
+  `pin_failed`; the check's `detail` says it there.
 - **Before a run.** `convoy validate` and the pre-flight of `convoy run` report a pin that fails on a
   file outside the workspace as a problem of kind `pins`. One on a file inside it is judged at gate
   time alone.
@@ -582,7 +588,9 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 `false` alone does not say that a check has pins or that they matched: `false` with a number in
 `duration_s` says that every pin the file set for the check matched just before its command. An entry
 without the key was written before convoy read pins. The one other reason a command does not run is
-unbacked isolation, which `convoy gate` and `convoy_gate` refuse before the first check.
+unbacked isolation, which `convoy gate` and `convoy_gate` refuse before the first check. An `asset`
+removed after that gives an entry with the values above, except that `pin_failed` is `false` and
+`detail` begins with `isolation failed`.
 
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for

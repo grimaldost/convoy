@@ -622,8 +622,18 @@ def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth(
         'line-ending conversion',
         'out of reach or trusted by hash',
         '`independent_red`',
+        'stays a refusal of the whole gate',
+        'to put that file back as it was',
+        "The hook's log and a run's telemetry do not carry `pin_failed`",
     ):
         assert said in section, said
+
+
+@pytest.mark.parametrize(
+    'parts', [('docs', 'design', '02-formats.md'), ('skills', 'convoy', 'SKILL.md')]
+)
+def test_the_docs_say_that_a_failed_pin_leaves_the_repair_hint_out(parts: tuple[str, ...]) -> None:
+    assert 'runs and fails (a failed pin leaves it out)' in ' '.join(_text(*parts).split())
 
 
 def test_the_formats_document_says_what_each_result_field_means_for_a_check_not_run() -> None:

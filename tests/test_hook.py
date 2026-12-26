@@ -447,10 +447,15 @@ def test_a_failed_pin_stops_the_subagent_with_nothing_to_repair(tmp_path: Path) 
     lines = result.stderr.splitlines()
     told = next(i for i, line in enumerate(lines) if 'Nothing here is for the implementer' in line)
     assert 'BLOCKED' in lines[0]
+    assert 'puts that file back as it was' in lines[told]
     assert all('Failing checks to repair' not in line for line in lines)
     assert 'helper.py' in '\n'.join(lines[told:])
     assert result.record is not None
     assert result.record['independent_red'] is False
+    # The log has no key for it, as the formats document says; the detail tells.
+    (logged,) = result.record['checks']
+    assert 'pin_failed' not in logged
+    assert logged['detail'].startswith('pin failed')
 
 
 def test_a_green_stop_is_silent_and_recorded(tmp_path: Path) -> None:

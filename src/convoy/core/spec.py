@@ -210,7 +210,7 @@ class Check:
     # enforced at gate time (fail-closed), not at spec-load; empty when unused.
     asset: str = ''
     # Repo-declared repair recipe for THIS check — a command or one-line instruction
-    # appended verbatim to the fix brief when the check fails. The repo knows its
+    # appended verbatim to the fix brief when the check runs and fails. The repo knows its
     # regeneration recipes; without a declared one, whether a fix spawn infers the
     # right command from the failure text is luck. Empty when unused.
     repair_hint: str = ''

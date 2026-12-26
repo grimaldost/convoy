@@ -25,7 +25,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   the other checks run. The red blocks when the check does, so `blocked` can now mean that a file of
   the gate changed and not that the work is bad: each check entry, and so each line of
   `results.jsonl`, gains `pin_failed`, such a red does not count towards `independent_red`, and
-  `repair_brief` lists it for the operator, apart from what the implementer repairs. `convoy
+  `repair_brief` lists it for the operator, apart from what the implementer repairs; the one thing
+  it asks of the implementer is to put back a pinned file it changed itself. `convoy
   validate` and the pre-flight of a run report a pin that fails on a file outside the workspace as a
   problem of the new kind `pins`. `run` and `gate` apply pins alike. The formats document says what
   each field means for a check that did not run, and that a pin is worth as much as the file that

@@ -501,7 +501,8 @@ async def convoy_gate(
     ``checks`` named what ran; ``outcome`` and ``exit_code`` then speak for those checks
     alone), per-check verdicts with a
     failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
-    pins changed, so its command did not run: a red for the operator, not about the work) and a
+    pins changed, so its command did not run: a red for the operator, unless the
+    implementer changed that file) and a
     record of what ran (``command``,
     ``env_names``, the sorted names the file set in its environment and never a value,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,

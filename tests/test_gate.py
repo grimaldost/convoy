@@ -312,10 +312,14 @@ def test_a_failed_pin_hides_no_independent_red_beside_it() -> None:
 def test_a_brief_of_pin_failures_alone_opens_by_giving_the_implementer_nothing() -> None:
     first, _, rest = repair_brief(decide([_pin_failure('oracle', hint='hint-x')])).partition('\n')
     assert first.startswith('Nothing here is for the implementer to repair')
+    # A pinned file may lie in the workspace, and then only the implementer's own undoing helps.
+    assert 'except a file named below that the implementer changed' in first
+    assert first.endswith('it puts that file back as it was, and never edits the pin.')
     assert '## Failing checks to repair' not in rest
     assert '- oracle: pin failed: /held-out/oracle.py' in rest
     assert 'For the operator' in rest
-    assert 'edits neither the pinned file nor the pin' in rest
+    assert 'edits neither the pinned file nor the pin, with one exception' in rest
+    assert 'puts that file back as it was' in rest
     assert 'hint-x' not in rest
 
 
@@ -330,7 +334,8 @@ def test_a_brief_lists_pin_failures_after_the_reds_to_repair() -> None:
     assert both.startswith(alone + '\n\n## ')
     operator = both.removeprefix(alone)
     assert '- oracle: pin failed' in operator
-    assert 'edits neither the pinned file nor the pin' in operator
+    assert 'edits neither the pinned file nor the pin, with one exception' in operator
+    assert 'puts that file back as it was' in operator
     assert 'advice' not in both
 
 

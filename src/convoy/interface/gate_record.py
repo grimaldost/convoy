@@ -26,6 +26,7 @@ from typing import Any
 
 from convoy.core.advisory import Advisory
 from convoy.core.gate import CheckResult, LogDirError
+from convoy.interface.fs_probe import lies_inside
 from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
 from convoy.interface.streams import say
 
@@ -200,7 +201,7 @@ def _named_folder(named: Path, workspace: Path) -> Path:
     """The folder the caller named, made ready for one run, or a refusal."""
     try:
         folder = named.resolve()
-        if _lies_inside(folder, workspace):
+        if lies_inside(folder, workspace):
             raise LogDirError(
                 f'the log dir {named} is the workspace or lies inside it; name one outside, '
                 f'where the record cannot change the tree that is judged'
@@ -234,7 +235,7 @@ def _default_folder(workspace: Path) -> Path:
 
 def _outside(parent: Path, workspace: Path) -> Path:
     resolved = parent.resolve()
-    if _lies_inside(resolved, workspace):
+    if lies_inside(resolved, workspace):
         raise OSError(f'the folder {resolved} is the workspace or lies inside it')
     return resolved
 
@@ -243,24 +244,6 @@ def _new_folder(parent: Path) -> Path:
     folder = Path(tempfile.mkdtemp(prefix=_FOLDER_PREFIX, dir=parent))
     _lay_out(folder)
     return folder
-
-
-def _lies_inside(folder: Path, workspace: Path) -> bool:
-    """By the text of the paths, and by asking whether *folder* or a parent is the workspace.
-
-    The text alone is not enough: one folder can have names that stay apart when resolved, such
-    as a ``\\\\?\\`` or a network form on Windows, or another case on a mount that ignores it.
-    """
-    return folder.is_relative_to(workspace.resolve()) or any(
-        _is_same(place, workspace) for place in (folder, *folder.parents)
-    )
-
-
-def _is_same(place: Path, workspace: Path) -> bool:
-    try:
-        return place.samefile(workspace)
-    except OSError:
-        return False  # most often a folder that does not exist yet
 
 
 def _lay_out(folder: Path) -> None:

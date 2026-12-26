@@ -34,6 +34,11 @@ blocking check that did not run is not green, so it blocks.
 not count towards `independent_red`, which tells a repair loop that a red can be trusted, and the
 repair brief lists it for the operator, apart from what the implementer repairs.
 
+**The implementer has one thing to do about it: to put back a file it changed itself.** A pinned file
+may lie in the workspace, for instance a fixture that is to stay as it is, and when the implementer
+changed it, putting it back is what turns the check green. The brief says so, in its first line when
+no other red is there, and says that the implementer never edits the pin.
+
 **Pre-flight looks at the files outside the workspace.** Those do not change with the work, so a run
 with a drifted one would be red whatever its agents write, and it stops before it spends. A pinned
 file inside the workspace may still have to be written by the work and is judged at gate time alone.
@@ -43,9 +48,12 @@ file inside the workspace may still have to be written by the work and is judged
 - `blocked` no longer implies that the work is bad. A caller that repairs on a red reads `pin_failed`
   or `independent_red`, or hands on the brief, which says it.
 - A file that changes in the middle of a run is a blocking red, and the run's fix loop, which reads
-  `blocking_red`, spends its attempts on it. The runner is frozen
+  `blocking_red`, spends attempts on it. One can settle it when the implementer changed the file, and
+  none can when something else did. The runner is frozen
   ([ADR-0011](0011-the-runner-is-frozen-the-gate-is-the-product.md)), and pre-flight catches the
   case that is already there when the run starts.
+- A file that is a check's `asset` and pinned too keeps the isolation guard first: missing at the
+  start it refuses the whole gate, as it does without a pin.
 - A pin says that a file is the one its author saw. It covers only the files listed, and it is worth
   as much as the file that holds it: whoever can edit the gate file can pin anything.
 - A file shared by several checks is listed in each of them, and changing it on purpose means new
