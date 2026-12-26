@@ -57,7 +57,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   for the kill command and then 5 s for the output to end, and goes on to the next check. What the
   check had printed by then is kept, on Windows too, where it used to be out of reach until the
   output closed. The check's `detail` still begins `timed out after <limit>s`, and says when a
-  process it started survived the kill. Convoy does not look for that process and does not end it.
+  process it started survived it. Convoy does not look for that process and does not end it.
   Only a process that holds the check's output, or the check's own, is noticed; otherwise the
   `detail` reads as before, which does not show that nothing is left. No envelope field, exit code
   or series key is added. The limit on the kill command also holds for a run's spawns; their wait

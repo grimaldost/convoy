@@ -1279,7 +1279,7 @@ on both platforms: the standard library's Windows reader hands over nothing unti
 closes, so read in pieces as it arrives, with the same decoding (UTF-8 with replacement, `\r\n`
 and `\r` read as `\n`, also across a split). `ProcResult` gains `survivor: bool = False`. In
 `gate_runner`, the `detail` still begins `timed out after <limit>s` and then says that a process
-the check started survived the kill and that the recorded output stops there; a timeout with no
+the check started survived it and that the recorded output stops there; a timeout with no
 survivor keeps today's text, and no envelope field is added. A command that exits while a
 descendant holds the pipe is still waited for until the timeout. Do not look for or kill the
 survivor, and do not let a leftover reader keep convoy from exiting. On POSIX the group kill
