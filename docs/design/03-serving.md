@@ -287,7 +287,7 @@ The stdio transport makes two ambient assumptions explicit (`interface/proc.py`,
 - **No child may inherit the server's stdin.** A subprocess holding the
   inherited JSON-RPC input pipe keeps `subprocess` from ever seeing EOF — the
   hang fixed in 0.1.1. Gate, git, and scaffold children run with `stdin=DEVNULL`; the
-  agent spawn gets its own pipe, closed by `communicate`.
+  agent spawn gets its own pipe, closed at launch.
 - **Hermetic git.** Every git invocation carries `GIT_HERMETIC_FLAGS`
   (`core.fsmonitor=false`, `maintenance.auto=false`, `gc.auto=0`) so no
   background daemon outlives the command holding an inherited handle.

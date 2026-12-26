@@ -195,9 +195,9 @@ safeguards — postdates this founding doc and has its own doc:
   the spawn's working directory excluded through `--settings`), env-strip of billing/routing
   vars, **whole-process-tree kill** on timeout on both Windows (`taskkill /F /T`)
   and POSIX (`killpg`) — using `Popen` not a naive `run`, whose timeout orphans
-  the CLI's tool grandchildren into the scored tree — partial-stream economy
-  recovery, and transient/auth/usage failure classification. A **fake** impl
-  drives all tests without a real agent.
+  the CLI's tool grandchildren into the scored tree — a limit on the wait
+  after that kill, partial-stream economy recovery, and transient/auth/usage
+  failure classification. A **fake** impl drives all tests without a real agent.
 - **C6 headless driver** — the run loop: stage on base → order the DAG → per PR
   spawn implementation → run the gate → on a red, run the bounded fix loop →
   integrate onto the integration branch → leave the integrated tree checked out

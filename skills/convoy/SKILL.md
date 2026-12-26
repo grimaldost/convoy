@@ -34,10 +34,10 @@ failure, integrates the green branches, and records **per-spawn economy** (token
 turns, cost, duration) as an append-only, versioned trace. It is headless —
 fire-and-walk-away, no human checkpoints.
 
-Of the two capabilities, the gate is the one under development. The runner is frozen: it
-still works as documented here, and takes only security fixes, fixes for defects that
-corrupt data or a workspace, the replacement of a legacy floor model id, and the removal of
-its parts
+The gate is the half under development. The runner is frozen: it works as documented here and
+takes only security fixes, fixes for defects that corrupt data or a workspace, the replacement
+of a legacy floor model id, the removal of its parts, and a limit on a spawn's wait after its
+timeout
 ([ADR-0011](../../docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)).
 
 The plugin exposes four MCP tools:

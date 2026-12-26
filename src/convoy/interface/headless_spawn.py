@@ -18,7 +18,8 @@ spawn:
 * **Whole-process-tree kill on timeout** — the CLI spawns tool grandchildren; a naive
   ``run`` timeout kills only the direct child and orphans them into the scored workspace.
   The child is launched in its own session/group (POSIX) or process group (Windows) so the
-  whole tree can be reaped via :func:`~convoy.interface.proc.kill_process_tree`.
+  whole tree can be reaped via :func:`~convoy.interface.proc.kill_process_tree`. The wait
+  after the kill has a limit, whatever the kill did not reach.
 * **Partial-stream economy recovery** — a stream cut off mid-line (a timeout kill, a crash)
   still yields whatever economy the assistant messages carried before it ended.
 * **Infrastructure-failure classification** — an auth-expired, usage-limit, or
@@ -40,7 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from convoy.interface.config_isolation import write_isolation_settings
-from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS, kill_process_tree
+from convoy.interface.proc import wait_with_timeout
 from convoy.interface.spawn import SpawnEconomy, SpawnRequest, SpawnResult
 
 # Host environment variables that would divert a spawn off the isolated credential: an API
@@ -388,11 +389,12 @@ class HeadlessSpawn:
         """Run the CLI against ``request`` in ``cwd`` and return its result plus economy.
 
         Launches the child detached (own session on POSIX, own process group on Windows) so
-        the whole tree can be reaped, drives it with ``communicate(timeout=...)``, and on a
-        :class:`subprocess.TimeoutExpired` kills the process tree, recovers whatever economy
-        streamed before the kill, and returns an ``'infrastructure'`` result. Otherwise the
-        stream is parsed and the run is classified ``'infrastructure'`` on an
-        auth / usage-limit / retry-exhausted signature, or ``'ok'`` on any real task result.
+        the whole tree can be reaped, and collects its output with
+        :func:`~convoy.interface.proc.wait_with_timeout`. On a timeout, which kills the process
+        tree, it recovers whatever economy streamed before the kill and returns an
+        ``'infrastructure'`` result, whose ``diagnosis`` says so when a process outlived the
+        kill. Otherwise the stream is parsed and the run is classified ``'infrastructure'`` on
+        an auth / usage-limit / retry-exhausted signature, or ``'ok'`` on any real task result.
         """
         layer = (
             write_isolation_settings(self._config_dir, cwd)
@@ -419,36 +421,37 @@ class HeadlessSpawn:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
-            encoding=TEXT_ENCODING,
-            errors=TEXT_ERRORS,
+            bufsize=0,
             env=env,
             creationflags=creationflags,
             start_new_session=new_session,
         )
-        try:
-            stdout, stderr = child.communicate(timeout=request.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            kill_process_tree(child.pid)
-            # Drain whatever streamed before the kill; the pipes are closed by the kill.
-            stdout, stderr = child.communicate()
-            parsed = _parse_stream(stdout or '')
+        assert child.stdin is not None
+        child.stdin.close()
+        ended = wait_with_timeout(child, request.timeout_seconds)
+        stdout, stderr = ended.stdout, ended.stderr
+        parsed = _parse_stream(stdout)
+        exit_code = ended.exit_code
+
+        if ended.timed_out:
+            # Stated here rather than looked for in the stream: the timeout IS the
+            # diagnosis, and whatever the CLI was saying when it was killed is not.
+            diagnosis = f'no result within the {request.timeout_seconds}s timeout'
+            if ended.survivor:
+                diagnosis += (
+                    '; a process the agent started survived the kill '
+                    'and may still write in the workspace'
+                )
             return SpawnResult(
-                exit_code=-1,
-                output=(stdout or '') + (stderr or ''),
+                exit_code=exit_code,
+                output=stdout + stderr,
                 economy=self._economy(
                     parsed, request, fallback_duration_s=float(request.timeout_seconds)
                 ),
                 classification='infrastructure',
-                # Stated here rather than looked for in the stream: the timeout IS the
-                # diagnosis, and whatever the CLI was saying when it was killed is not.
-                diagnosis=f'no result within the {request.timeout_seconds}s timeout',
+                diagnosis=diagnosis,
             )
 
-        stdout = stdout or ''
-        stderr = stderr or ''
-        parsed = _parse_stream(stdout)
-        exit_code = child.returncode
         success = exit_code == 0 and not parsed.is_error
 
         # The verdict and the text that decided it come from one place, so a caller can
