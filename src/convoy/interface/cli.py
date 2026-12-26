@@ -204,8 +204,9 @@ def _validate_gate_only_or_exit(
     no blocking check assures nothing, and a blocking independent check whose oracle is
     in-tree or absent makes the gate self-graded. Both are told before the checks cost
     anything, in the gate's own words, and with them a pinned file outside the workspace that
-    is not as pinned, which the gate would answer with a red. The refusals that depend on a
-    selection are left to the gate, which alone takes ``--phase`` and ``--check``.
+    is not as pinned: a problem for a check that blocks, an advisory for one that does not. The
+    refusals that depend on a selection are left to the gate, which alone takes ``--phase`` and
+    ``--check``.
 
     When both loaders refuse, ``series_error`` is reported unchanged — a file that meant
     to be a series should not be told it is a bad gate.
@@ -234,7 +235,10 @@ def _validate_gate_only_or_exit(
         Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
         for r in refused
     ]
-    problems += check_pins(spec.checks, target)
+    pin_problems, pin_advisories = check_pins(spec.checks, target)
+    problems += pin_problems
+    if pin_advisories:
+        say(format_advisories(pin_advisories))
     if problems:
         say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
@@ -360,7 +364,8 @@ def validate(
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
     would refuse while a check is scoped, a top-level name or check key convoy does not
-    read, and with ``phases_from`` phases that differ only in case or end spaces) print to
+    read, a pinned file that is not as pinned for a check that does not block, and with
+    ``phases_from`` phases that differ only in case or end spaces) print to
     stderr and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0,
     because an advisory describes an unusual series, not an invalid one.
 
@@ -369,8 +374,9 @@ def validate(
     as a series missing its orchestration sections. It gets the two refusals that stay
     decidable without a run, both in ``convoy gate``'s own words: the selection must
     contain a blocking check, and every blocking independent check must back its
-    isolation. It is refused too, as a series is, when a pinned file outside the workspace
-    is not as pinned. Stdout otherwise says ``ok (gate-only)``, naming the narrower answer.
+    isolation. It is refused too, as a series is, when a check that blocks pins a file outside
+    the workspace that is not as pinned. Stdout otherwise says ``ok (gate-only)``, naming the
+    narrower answer.
 
     The narrower answer is only ever given to a file that is actually gate-shaped. A
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is an
@@ -387,22 +393,26 @@ def validate(
     except SpecError as series_error:
         _validate_gate_only_or_exit(text, workspace, series_error, series_file)
         return
-    report = preflight(series, _workspace_or_exit(workspace))
-    # The unread keys, the look-alike phases and the unlisted ones are said here alone, not by
-    # the pre-flight, so no run report has them.
+    target = _workspace_or_exit(workspace)
+    report = preflight(series, target)
+    pin_problems, pin_advisories = check_pins(series.checks, target)
     rows = [(pr.id, pr.phase) for pr in series.prs]
     # Look-alike phases matter where the gate knows the phases of [[prs]]: with phases_from.
     alike = lookalike_phase_advisories(rows) if series.pr_phases else ()
+    # What these add to the pre-flight's own advisories is said here alone, so no run report
+    # has it.
     advisories = (
         *unread_key_advisories(text),
         *alike,
         *report.advisories,
         *unlisted_phases(series),
+        *pin_advisories,
     )
     if advisories:
         say(format_advisories(advisories))
-    if not report.clean:
-        say(format_problems(report.problems))
+    problems = (*report.problems, *pin_problems)
+    if problems:
+        say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
     typer.echo('ok')
 
@@ -1297,7 +1307,8 @@ def hook() -> None:
     it may not stop yet — one repair round, then it may stop; read-only subagents are
     not gated. On ``PostToolUse`` for ``Agent``/``Task`` (the messenger, synchronous
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
-    shown to the orchestrator, its cue to dispatch a fix subagent. Nothing happens
+    shown to the orchestrator, its cue to dispatch a fix subagent. When every blocking red is
+    a failed pin, neither leg asks for a fix: the brief is the operator's. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
     upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
     ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this

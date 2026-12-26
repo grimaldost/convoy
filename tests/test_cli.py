@@ -106,6 +106,31 @@ def _layout(tmp_path: Path) -> tuple[Path, Path, Path]:
 # --- validate -----------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ('blocking', 'code', 'said'),
+    [(True, EXIT_USAGE, '1 problem(s) found:'), (False, EXIT_OK, 'advisory(ies):')],
+)
+def test_validate_of_a_series_tells_a_drifted_pin(
+    tmp_path: Path, blocking: bool, code: int, said: str
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    helper = tmp_path / 'helper.py'
+    helper.write_bytes(b'drifted')
+    pinned = (
+        '[[checks]]\nname = "oracle"\nrun = "exit 0"\n'
+        f'blocking = {str(blocking).lower()}\n'
+        f"pins = {{ '{helper}' = '{'ab' * 32}' }}\n"
+    )
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(_series_toml(prompts, outputs) + pinned, encoding='utf-8')
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+    assert result.exit_code == code
+    assert result.stdout.strip() == ('ok' if code == EXIT_OK else '')
+    assert said in result.stderr
+    assert "[[checks]] 'oracle' [pins] pin failed" in result.stderr
+
+
 def test_validate_ok_on_clean_series(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace, prompts, outputs = _layout(tmp_path)
     (prompts / 'pr1.md').write_text('do it')
