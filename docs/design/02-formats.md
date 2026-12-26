@@ -107,27 +107,40 @@ Per-PR governance follows four rules:
   checks that failed it.
 - **`phases_from = "<phase>"` stands for that phase and the ones after it.** It means the
   named phase and the phase of every `[[prs]]` table after the first one carrying it, **in
-  the order of the file**. A run executes PRs in `depends_on` order, so a series whose file
-  order goes against its dependencies would gate a PR on a phase that has not landed. A check
-  is selected by tag, so an earlier PR carrying the same tag as a later one is gated too. Both
+  the order of the file** (the tables it *reaches*). A run executes PRs in `depends_on` order,
+  so a PR written before them may still run after one of them. When such a PR, directly or
+  through others, depends on a reached one and the check does not gate its phase, it would be
+  integrated without the check: the file is refused at load, naming the check, the PR and the
+  reached PR it follows. Move its table after that one, or list its phase in `phases`. The
+  opposite case is allowed: a reached PR that `depends_on` runs before the named phase is
+  still gated, and is red there if the phase has not landed. A cycle or an unknown id is
+  left to who refuses it. A check is selected by tag, so an earlier PR carrying the same tag
+  as a later one is gated too. Both
   loaders resolve it when the file loads, into the check's `phases`: the listed tags first,
   then the others in file order, without repeats. Selection, the envelope and the hook see
   `phases` alone, and a dumped file holds the resolved list. It is refused at load, naming the
   check, when it names no `[[prs]].phase` or the file has no `[[prs]]` (the message gives the
   declared phases and, for a PR's `id`, that PR's phase), and when a later table's phase is
-  blank. A gate-only load reads the `id` and `phase` of `[[prs]]` for a file that carries
-  `phases_from`, and otherwise does not look at them. The key therefore needs `[[prs]]`, and
-  `convoy validate` then judges the file as a full series, although `convoy gate` runs it.
+  blank. A gate-only load reads the `id`, `phase` and `depends_on` of `[[prs]]` for a file
+  that carries `phases_from` (a table without `depends_on` depends on nothing), and otherwise
+  does not look at them. The key therefore needs `[[prs]]`, and `convoy validate` then judges
+  the file as a full series, although `convoy gate` runs it.
+- **The gate knows the phases of `[[prs]]` in a file with `phases_from`.** Beside the tags the
+  checks list, `--phase` (`phases`, and the hook's marker) accepts every phase a `[[prs]]`
+  table declares, and takes the checks a run takes for it: a tag only `[[prs]]` declares runs
+  the unscoped checks, and is refused like any selection when none of them is blocking.
+  Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
+  dumped file holds no `phases_from`, so it no longer declares the others.
 - **A `phases` tag no PR declares is a load-time-adjacent pre-flight error.** A typo
   would reduce the check to gating nothing, and a check that never runs is worse than a
   missing one, because the series still looks gated. A PR that *no blocking check*
   gates is allowed — it integrates unverified, which is a legitimate authoring choice —
   and pre-flight reports it as a non-blocking **advisory**, not a problem.
-- **A phase no check lists is advised by `convoy validate`.** When at least one check is
-  scoped, each PR whose phase is in no check's `phases` gets an advisory of kind `gate`:
-  `convoy gate --phase` with that tag would be refused, although the unscoped checks gate the
-  PR in a run. A PR that no blocking check gates has its own advisory and is not named twice.
-  `validate` alone says this; `convoy run`, its dry run and the `run_start` line do not.
+- **A tag `--phase` would refuse is advised by `convoy validate`.** When at least one check is
+  scoped, each PR whose phase the gate does not know gets an advisory of kind `gate`: a phase
+  in no check's `phases`, in a file without `phases_from`. The unscoped checks gate the PR in
+  a run all the same. A PR that no blocking check gates has its own advisory and is not named
+  twice. `validate` alone says this; `convoy run`, its dry run and the `run_start` line do not.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -418,7 +431,8 @@ without parsing telemetry:
 
 `convoy gate` and `convoy_gate` run every check of the file unless the caller narrows it, by
 phase tag (`--phase`, `phases`) or by check name (`--check <name>`, repeatable; `checks` over
-MCP). Named checks run in the order the file declares them, each once, with the isolation
+MCP). The tags it knows are those the checks list and, in a file with `phases_from`, those
+`[[prs]]` declares; any other is refused. Named checks run in the order the file declares them, each once, with the isolation
 guard and the refusals of any gate. A name no check has, and a name together with a phase tag,
 are usage refusals (exit `3`, `error_kind: spec`) before any check runs; so is a selection with
 no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.

@@ -446,8 +446,9 @@ async def convoy_gate(
                 'Optional phase tags. Empty, with no check named, runs the whole gate; '
                 'tags run exactly the '
                 'checks a PR carrying them would be gated on (the unscoped checks plus '
-                'the ones scoped to a named tag). A tag no check declares is refused as '
-                'a usage error, not silently narrowed to a green.'
+                'the ones scoped to a named tag). A tag that no check declares, nor '
+                '[[prs]] in a file with phases_from, is refused as a usage error, not '
+                'silently narrowed to a green.'
             )
         ),
     ] = None,
@@ -458,7 +459,9 @@ async def convoy_gate(
                 'Return the compact envelope {ok, outcome, repair_brief, partial, '
                 'convoy_version} instead of the full one — for reading the verdict inside a '
                 'model turn '
-                'with nothing else in it. Usage results are unchanged.'
+                'with nothing else in it. It tells neither the phases nor the counts, so '
+                'completed there may speak for a part of the checks. Usage results are '
+                'unchanged.'
             )
         ),
     ] = False,

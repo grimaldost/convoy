@@ -1467,3 +1467,24 @@ def test_convoy_gate_takes_an_empty_or_padded_name_as_it_is_written(
 
     assert result['outcome'] == 'usage'
     assert f'check name(s) {names[-1]!r} match no check' in result['error']
+
+
+def test_the_brief_argument_says_what_the_brief_envelope_leaves_out() -> None:
+    described = _tools()['convoy_gate'].input_schema['properties']['brief']['description']
+
+    assert 'neither the phases nor the counts' in described
+
+
+def test_convoy_gate_takes_a_phase_only_prs_declares(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        _gate_only_toml()
+        + 'phases_from = "b"\n'
+        + '[[prs]]\nid = "pr-a"\nphase = "a"\n[[prs]]\nid = "pr-b"\nphase = "b"\n',
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a']))
+
+    assert result['outcome'] == 'completed'
+    assert [check['name'] for check in result['checks']] == ['first']

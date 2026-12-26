@@ -157,8 +157,8 @@ def _workspace_or_exit(workspace: Path | None) -> Path:
 
 
 # The four tables that mark an orchestration series. ``load_gate_spec`` reads none of the
-# first three, and of ``[[prs]]`` only the ``id`` and ``phase``, for a check carrying
-# ``phases_from``. A file carrying any one of them is a series whatever else is wrong with
+# first three, and of ``[[prs]]`` only the ``id``, ``phase`` and ``depends_on``, for a check
+# carrying ``phases_from``. A file carrying any one of them is a series whatever else is wrong with
 # it, and must never be answered with a gate's narrower yes. ``[governance]`` is absent from
 # the set on purpose: the gate loader does read one field from it, so a gate-only file
 # may legitimately carry it.
@@ -186,7 +186,8 @@ def _validate_gate_only_or_exit(
 
     Reached only when :func:`load_series` has already refused ``text``. The gate loader
     reads ``[series] id``, ``[[checks]]``, one ``[governance]`` field and, only for a check
-    carrying ``phases_from``, the ``id`` and ``phase`` of ``[[prs]]``, so it accepts any
+    carrying ``phases_from``, the ``id``, ``phase`` and ``depends_on`` of ``[[prs]]``, so it
+    accepts any
     series whose defect lies in what it does not read — which would turn every such broken
     orchestration file into a passing gate. ``_is_gate_shaped`` is the guard: a
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is reported as
@@ -324,8 +325,8 @@ def validate(
     independent-check asset isolation — are evaluated against ``--workspace`` (default:
     the current directory), so validate against the same tree you will run against.
 
-    Advisories (a PR that phase-scoped checks leave ungated, a PR whose phase no check
-    lists while another check is scoped, a top-level name or check key convoy does not
+    Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
+    would refuse while a check is scoped, a top-level name or check key convoy does not
     read) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the
     exit stays 0, because an advisory describes an unusual series, not an invalid one.
 
@@ -416,8 +417,9 @@ def gate(
             help=(
                 'Run the checks a PR carrying this phase tag would be gated on — the '
                 'unscoped checks plus the ones scoped to it. Repeatable (tags union). '
-                'Without it and without --check, the whole gate runs. A tag no check '
-                'declares is refused (usage), not silently narrowed to a green.'
+                'Without it and without --check, the whole gate runs. A tag that no check '
+                'declares, nor [[prs]] in a file with phases_from, is refused (usage), not '
+                'silently narrowed to a green.'
             ),
         ),
     ]
@@ -454,8 +456,9 @@ def gate(
                 'Print the compact envelope — {ok, outcome, repair_brief, partial, '
                 'convoy_version} — as one JSON object, for a caller that reads the verdict '
                 'inside a model '
-                'turn and wants nothing else in it. Usage paths print the usage envelope, '
-                'as under --json.'
+                'turn and wants nothing else in it. It tells neither the phases nor the '
+                'counts, so completed there may speak for a part of the checks. Usage paths '
+                'print the usage envelope, as under --json.'
             ),
         ),
     ] = False,

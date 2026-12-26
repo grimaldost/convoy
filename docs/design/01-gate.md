@@ -14,6 +14,9 @@ flag. After a PR is implemented, convoy runs that PR's checks against the worksp
 resolved into it at load) selects
 (`core.gate.checks_for`; see [02-formats.md](02-formats.md) and ADR-0008). A gate run without
 a PR may instead name its checks (`core.gate.checks_for_names`); it then says it was partial.
+It may ask for a phase the checks list or, in a file with `phases_from`, one `[[prs]]`
+declares (`core.gate.known_phases`). A file in which `phases_from` would leave ungated a PR
+that depends on one it reaches is refused at load.
 Scoping
 decides *which* checks run and nothing else; everything below applies unchanged to
 whatever is selected.

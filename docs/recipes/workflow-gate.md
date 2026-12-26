@@ -77,11 +77,13 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
 - `name`, `run` and `blocking` are required on every check; names are unique.
 - A check with neither `phases` nor `phases_from` runs for every agent. A check with either
   runs only for an agent whose brief carries one of the tags it stands for (below).
-- **Every phase tag you put in a prompt must appear in some check's `phases`,** listed there or
-  reached by its `phases_from`. A tag no check declares makes the gate refuse to run (outcome
-  `usage`), because a green from the remaining checks would look gated while it never was.
+- **Every phase tag you put in a prompt must be one the gate knows:** listed in some check's
+  `phases` or, in a file with `phases_from`, the phase of a `[[prs]]` table. Any other tag makes
+  the gate refuse to run (outcome `usage`), because a green from the remaining checks would look
+  gated while it never was.
 - `phases_from` needs `[[prs]]` tables in the gate file, and `convoy validate` then judges that
-  file as a full series, although `convoy gate` and the hook run it.
+  file as a full series, although `convoy gate` and the hook run it. A file in which a PR that
+  `depends_on` a reached one would go without the check is refused.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
 - `timeout_seconds` is read from `[governance]` and bounds each check (default 300). The
   checks together should fit the gate budget of 1500 s, because Claude Code kills a hook at

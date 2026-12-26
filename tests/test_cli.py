@@ -19,6 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import typer
 from clocks import HANG_GUARD_SECONDS
 from survivors import PRINTED, surviving_process
 from typer.testing import CliRunner, Result
@@ -2538,9 +2539,8 @@ def test_gate_phase_selects_a_check_from_the_phase_its_phases_from_names(
     series_file = tmp_path / 'gate.toml'
     series_file.write_text(
         _gate_toml(
+            # No check lists 'a': only [[prs]] declares it.
             _gate_check('always', _GATE_OK),
-            # So that 'a' is a tag some check declares, and may be asked for.
-            _gate_check('first', _GATE_OK, phases='"a"'),
             _gate_check('later', _GATE_OK) + '\nphases_from = "b"',
         )
         + tables,
@@ -2552,3 +2552,37 @@ def test_gate_phase_selects_a_check_from_the_phase_its_phases_from_names(
     assert result.exit_code == EXIT_OK
     ran = [check['name'] for check in json.loads(result.stdout)['checks']]
     assert ('later' in ran) is selected
+
+
+def test_validate_says_nothing_of_a_phase_the_gate_knows_from_prs(tmp_path: Path) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    (prompts / 'pr0.md').write_text('docs only')
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(
+        _series_toml(prompts, outputs).replace(
+            '[[prs]]',
+            '[[checks]]\nname = "later"\nrun = "python -c pass"\nblocking = true\n'
+            'phases_from = "core"\n'
+            '[[prs]]\nid = "pr-0"\nbranch = "pr-0"\nprompt = "pr0.md"\nphase = "docs"\n'
+            '[[prs]]',
+        ),
+        encoding='utf-8',
+    )
+
+    validated = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+    gated = runner.invoke(
+        cli.app, ['gate', str(series_file), '-w', str(workspace), '--phase', 'docs', '--json']
+    )
+
+    assert (validated.exit_code, validated.stdout.strip()) == (EXIT_OK, 'ok')
+    assert 'pr-0' not in validated.stderr
+    assert gated.exit_code == EXIT_OK
+    assert [check['name'] for check in json.loads(gated.stdout)['checks']] == ['noop']
+
+
+def test_the_help_of_brief_says_what_the_brief_envelope_leaves_out() -> None:
+    gate_command = typer.main.get_command(cli.app).commands['gate']
+    [brief] = [option for option in gate_command.params if option.name == 'brief']
+
+    assert 'neither the phases nor the counts' in brief.help

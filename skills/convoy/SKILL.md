@@ -166,7 +166,7 @@ The dry run also returns **`advisories`** — located `{kind, where, message}` r
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
 top-level name or check key convoy does not read and, when a check is scoped, one for
-each PR whose phase no check lists, both of which the dry run leaves out). Today
+each PR whose tag `--phase` would refuse, both of which the dry run leaves out). Today
 there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
 declaring an `asset` on a lane that will never read it; a blocking gate that is
 path-scoped away from test files present in the workspace, so a green gate is a narrower
@@ -443,7 +443,7 @@ type and dated model (read from its transcript on the judge leg), the phases, th
 flag, per-check facts (`exit_code`, `timed_out`, `detail`), the gate's wall-clock, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
-brief to scope the gate to that tag's checks (a tag no check declares is reported, not
+brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not
 narrowed). Exit codes are the hook protocol's (0 silent, 2 feedback), not convoy's. Gate
 cost: the judge runs the checks once per writing subagent stop (twice when it blocks);
 the messenger reuses that verdict and runs the gate itself only when no judge record
@@ -515,7 +515,7 @@ a stored verdict still interpretable once the shape grows.
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
 asked a question, and an invocation that cannot produce a meaningful answer is refused
 (`outcome: "usage"`) rather than answered. The refusals, beside that of a `log_dir` that
-cannot be used: a phase tag or check name the file does not declare (a typo must not silently
+cannot be used: a phase tag or check name the gate does not know (a typo must not silently
 narrow the gate and go green); a check name with a phase tag (neither selection would say
 which one decided); a selection with no blocking check (nothing in it can say no, so `completed`
 would assure nothing — inside a series the same condition is the author's declared
@@ -664,15 +664,15 @@ least one entry.
   phases_from = "extras"   # "extras" and the phase of every [[prs]] table after its first
   ```
 
-  `phases_from` follows the order of the file, not `depends_on`, and adds to any `phases`; it
-  needs the `[[prs]]` tables. Omit both and the check gates everything. Scoping changes
+  `phases_from` follows the order of the file and adds to any `phases`. It needs `[[prs]]`,
+  whose phases `--phase` then knows; a PR that depends on a reached one must be gated too, or
+  the file is refused. Omit both and the check gates everything. Scoping changes
   which checks run, never what a red means — a blocking red still blocks, and a fix
   re-gate reuses that PR's own checks. Two things to know: a `phases` tag that no PR
   declares is a **pre-flight error** (a typo would silently make the check gate
   nothing), and a PR that ends up with no blocking check is **allowed but advised** —
   `convoy validate` prints an advisory naming it and still exits `0`, because that PR
-  integrates unverified. It also advises a PR whose phase no check lists: `--phase` with
-  that tag is refused.
+  integrates unverified. It also advises a PR whose tag `--phase` would refuse.
 - **What blocks a merge.** The deterministic `[[checks]]` gate is the sole arbiter: a
   check with `blocking = true` that goes red blocks the merge and drives the bounded fix
   loop. `[review].blocking` is a reserved switch for an optional blocking LLM self-review

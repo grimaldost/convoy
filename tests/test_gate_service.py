@@ -28,7 +28,7 @@ from convoy.core.gate import (
     UnknownPhaseError,
     repair_brief,
 )
-from convoy.core.spec import Check, GateSpec, SpecError
+from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface import gate_service
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_runner import SubprocessGateRunner
@@ -1195,3 +1195,50 @@ def test_the_isolation_guard_is_asked_about_the_named_checks_alone(tmp_path: Pat
     assert _ran(run_gate(spec, tmp_path, names=('x',))) == ['x']
     with pytest.raises(IsolationRefusedError, match="'indep'"):
         run_gate(spec, tmp_path, names=('indep',))
+
+
+# --- the phases [[prs]] declares, for a file that carries phases_from -----------------------
+
+
+def _phased_file(*checks: str, prs: tuple[str, ...] = ('a', 'b', 'c')) -> GateSpec:
+    tables = ''.join(f'[[prs]]\nid = "pr-{name}"\nphase = "{name}"\n' for name in prs)
+    return load_gate_spec('[series]\nid = "phased"\n' + ''.join(checks) + tables)
+
+
+def _table(name: str, extra: str = '') -> str:
+    return f'[[checks]]\nname = "{name}"\nrun = "exit 0"\nblocking = true\n{extra}'
+
+
+def test_a_phase_only_prs_declares_takes_the_checks_a_run_would(tmp_path: Path) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases_from = "b"\n'))
+
+    outcome = run_gate(spec, tmp_path, phases=('a',))
+
+    assert _ran(outcome) == ['suite']
+    assert outcome.partial is False
+
+
+def test_a_tag_neither_a_check_nor_a_pr_declares_is_refused_and_told_the_known(
+    tmp_path: Path,
+) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(UnknownPhaseError) as refused:
+        run_gate(spec, tmp_path, phases=('z',))
+
+    assert "'z'" in str(refused.value)
+    assert '(declared: a, b, c)' in str(refused.value)
+
+
+def test_a_known_phase_with_nothing_blocking_is_refused(tmp_path: Path) -> None:
+    spec = _phased_file(_table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(EmptySelectionError):
+        run_gate(spec, tmp_path, phases=('a',))
+
+
+def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases = ["b"]\n'))
+
+    with pytest.raises(UnknownPhaseError, match=r'\(declared: b\)'):
+        run_gate(spec, tmp_path, phases=('a',))
