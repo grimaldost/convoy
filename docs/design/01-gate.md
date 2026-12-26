@@ -163,7 +163,11 @@ check's output open for as long as it lives, so the gate does not wait for it. I
 kill command 10 s and the output 5 s more to end, keeps what was printed by then, adds to the
 `detail` that a process survived, and runs the next check. It does not look for the
 survivor and does not end it, so one may still be working in the workspace while the later
-checks run. Only the check's own process and one that holds the check's output are noticed: a
+checks run. Under `convoy run` more than checks comes next. After a blocking red, while repair
+attempts are left, a repair spawn works in the same tree and then everything in it is committed
+(`git add -A`), whatever a survivor wrote there included.
+
+Only the check's own process and one that holds the check's output are noticed: a
 process that sent its output elsewhere can survive too, and the `detail` is then the plain one,
 so a plain timeout does not show that nothing is left. A command that exits while a process it
 started holds its output open has not ended: it is waited for until the limit and then reported

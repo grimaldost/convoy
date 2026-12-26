@@ -7,7 +7,8 @@ local-only in [docs/feedback/](feedback/) (see the `.gitignore` there). A row he
 written so a maintainer can build it without the source reports.
 
 **Last reconciled: 2026-12-25.** This pass entered the rows the 2026-12-25 triage delta, over
-nine reports, marked certain: CONV-B82 to CONV-B88, all proposed, at the end of **Next**. Three
+nine reports, marked certain: CONV-B82 to CONV-B88, entered as proposed at the end of **Next**;
+each row says where it stands. Three
 design questions stay with the owner and have no row: the runner's own unbounded wait, a command
 that says which blocking checks a commit has passed, and a machine-wide slot with a limit per
 check. Other open triage rows are still absent from this file.
