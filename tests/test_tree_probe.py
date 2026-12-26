@@ -14,7 +14,7 @@ import pytest
 from convoy.core.spec import Check, GateSpec
 from convoy.interface import tree_probe
 from convoy.interface.gate_service import GateOutcome, gate_envelope, run_gate
-from convoy.interface.tree_probe import is_clean, resolve_object
+from convoy.interface.tree_probe import TreeWatch, is_clean, resolve_object
 
 _PY = Path(sys.executable).as_posix()
 
@@ -162,6 +162,7 @@ def test_the_repository_is_the_one_of_the_workspace_and_not_of_the_environment(
     monkeypatch.setenv('GIT_DIR', str(other / '.git'))
     monkeypatch.setenv('GIT_WORK_TREE', str(other))
     monkeypatch.setenv('GIT_INDEX_FILE', str(other / '.git' / 'index'))
+    monkeypatch.setenv('GIT_COMMON_DIR', str(other / '.git'))
     assert resolve_object(repo, 'HEAD^{tree}') == mine
     assert is_clean(repo) is True
     _edit(repo)
@@ -181,13 +182,23 @@ def test_git_that_cannot_say_gives_none(tmp_path: Path, monkeypatch: pytest.Monk
 def test_a_folder_git_could_not_open_leaves_the_answer_open(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """git warns and exits with 0; an untracked file in that folder would go unseen."""
+    """git warns, in the user's language unless told otherwise, and exits with 0.
+
+    An untracked file in that folder would go unseen.
+    """
     fake = tmp_path / 'git.py'
     fake.write_text(
-        'import sys\n'
-        'sys.stderr.write("warning: could not open directory \'x/\': Permission denied\\n")\n',
+        textwrap.dedent(
+            """
+            import os, sys
+            english = os.environ.get('LC_ALL') == 'C'
+            said = 'could not open directory' if english else 'sem acesso a pasta'
+            sys.stderr.write(f"warning: {said} 'x/': Permission denied")
+            """
+        ),
         encoding='utf-8',
     )
+    monkeypatch.setenv('LC_ALL', 'pt_BR.UTF-8')
     monkeypatch.setattr(tree_probe, 'GIT', (sys.executable, str(fake)))
     assert is_clean(tmp_path) is None
 
@@ -220,10 +231,79 @@ def test_what_names_no_single_object_resolves_to_nothing(repo: Path, name: str) 
 # --- around a gate ------------------------------------------------------------------------------
 
 
-def test_a_gate_on_a_clean_tree_says_so_and_names_the_tree(repo: Path) -> None:
-    outcome = _gate(repo / 'sub')
+def test_a_gate_on_a_clean_tree_says_so_and_names_the_tree_and_the_folder(repo: Path) -> None:
+    # On POSIX also a name git would read as more than a path.
+    named = ['sub/a [b] ção', *([] if sys.platform == 'win32' else [':x'])]
+    for name in named:
+        (repo / name).mkdir()
+        (repo / name / 'c.txt').write_bytes(b'c\n')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-q', '-m', 'deeper')
+    for folder in ('', 'sub', *named):
+        outcome = _gate(repo / folder)
+        assert outcome.tree == _git(repo, 'rev-parse', 'HEAD^{tree}')
+        assert (outcome.path_in_tree, outcome.clean) == (folder, True)
+
+
+@pytest.mark.parametrize('variable', ['GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS'])
+def test_a_folder_that_is_not_in_the_tree_is_not_clean(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """An exported copy, say: git ignores it, and none of its files is in the tree it names."""
+    monkeypatch.setenv(variable, '1')
+    (repo / '.gitignore').write_bytes(b'*.log\n\\[a-s\\]ub/\n')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-q', '-m', 'ignore')
+    # Read as a pattern, the name is that of the folder which is in the tree.
+    copy = repo / '[a-s]ub'
+    copy.mkdir()
+    (copy / 'b.txt').write_bytes(b'other\n')
+    assert is_clean(repo) is True
+    outcome = _gate(copy)
+    assert (outcome.path_in_tree, outcome.clean) == ('[a-s]ub', False)
+    assert _gate(repo / 'sub').clean is True
+
+
+@pytest.mark.parametrize('mark', ['--assume-unchanged', '--skip-worktree'])
+def test_a_file_git_was_told_not_to_look_at_leaves_the_answer_open(repo: Path, mark: str) -> None:
+    _git(repo, 'update-index', mark, 'a.txt')
+    # What the mark hides, as a sparse checkout does.
+    (repo / 'a.txt').unlink()
+    assert is_clean(repo) is True
+    for folder in (repo, repo / 'sub'):
+        outcome = _gate(folder)
+        assert outcome.exit_code == 0
+        assert outcome.clean is None
+    _add_untracked(repo)
+    assert _gate(repo).clean is False
+
+
+def test_a_name_that_looks_like_a_mark_is_none(repo: Path) -> None:
+    names = ['S b', 'h c'] + ([] if sys.platform == 'win32' else ['d\nS e', 'f\nh g'])
+    for name in names:
+        (repo / name).write_bytes(b'x\n')
+    _git(repo, 'add', '-A')
+    _git(repo, 'commit', '-q', '-m', 'names')
+    assert _gate(repo).clean is True
+
+
+@pytest.mark.parametrize('question', ['path_in_tree', 'holds_folder', 'looks_away'])
+def test_what_git_does_not_answer_before_the_checks_leaves_the_answer_open(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    monkeypatch.setattr(tree_probe, question, lambda *asked: None)
+    outcome = _gate(repo)
+    assert outcome.clean is None
     assert outcome.tree == _git(repo, 'rev-parse', 'HEAD^{tree}')
-    assert outcome.clean is True
+    assert outcome.path_in_tree == (None if question == 'path_in_tree' else '')
+
+
+def test_a_head_git_cannot_name_after_the_checks_leaves_the_answer_open(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    watch = TreeWatch(repo, _git(repo, 'rev-parse', 'HEAD'))
+    monkeypatch.setattr(tree_probe, 'resolve_object', lambda workspace, name: None)
+    assert watch.clean() is None
 
 
 def test_a_tree_changed_before_the_gate_is_not_clean(repo: Path) -> None:
@@ -254,6 +334,7 @@ def test_a_repository_without_a_commit_has_no_head_no_tree_and_no_clean(tmp_path
     _git(empty, 'init', '-q')
     outcome = _gate(empty)
     assert (outcome.head, outcome.tree, outcome.clean) == (None, None, None)
+    assert outcome.path_in_tree is None
 
 
 @pytest.mark.parametrize(
@@ -286,7 +367,7 @@ def test_a_gate_that_is_not_asked_reports_neither_and_does_not_look(
     monkeypatch.setattr(tree_probe, 'is_clean', no_look)
     outcome = _gate(repo, tree_facts=False)
     assert outcome.head == _git(repo, 'rev-parse', 'HEAD')
-    assert (outcome.tree, outcome.clean) == (None, None)
+    assert (outcome.tree, outcome.path_in_tree, outcome.clean) == (None, None, None)
 
 
 def test_the_envelope_carries_the_tree_and_what_the_gate_left_out(repo: Path) -> None:
@@ -301,7 +382,7 @@ def test_the_envelope_carries_the_tree_and_what_the_gate_left_out(repo: Path) ->
     outcome = run_gate(spec, repo, names=('a',), tree_facts=True)
     envelope = json.loads(json.dumps(gate_envelope(spec, repo, outcome)))
     assert envelope['tree'] == _git(repo, 'rev-parse', 'HEAD^{tree}')
-    assert envelope['clean'] is True
+    assert (envelope['path_in_tree'], envelope['clean']) == ('', True)
     assert envelope['environment']['platform'] == sys.platform
     assert envelope['left_out'] == [
         {'name': f'c{number}', 'blocking': number % 2 == 0, 'phases': ['late']}

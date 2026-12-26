@@ -198,6 +198,7 @@ def _entry(check: Check, passed: bool = True, **over: Any) -> dict[str, Any]:
     entry = {
         'name': check.name,
         'passed': passed,
+        'blocking': check.blocking,
         'definition': definition(check),
         'duration_s': 1.5,
     }
@@ -205,6 +206,8 @@ def _entry(check: Check, passed: bool = True, **over: Any) -> dict[str, Any]:
 
 
 def _envelope(*entries: dict[str, Any], **over: Any) -> dict[str, Any]:
+    truncated = over.get('truncated')
+    unlisted = truncated.get('checks', 0) if isinstance(truncated, dict) else 0
     envelope = {
         'outcome': 'completed',
         'series_id': 's',
@@ -213,7 +216,9 @@ def _envelope(*entries: dict[str, Any], **over: Any) -> dict[str, Any]:
         'environment': {'platform': 'linux'},
         'finished_at': '2026-12-25T10:00:00.000+00:00',
         'tree': _TREE,
+        'path_in_tree': '',
         'clean': True,
+        'counts': {'selected': len(entries) + unlisted},
         'truncated': {'any': False, 'checks': 0},
         'convoy_version': '0.21.0',
     }
@@ -237,10 +242,18 @@ def _gate(
 
 
 @pytest.mark.parametrize('outcome', ['completed', 'blocked'])
-def test_a_full_envelope_of_the_series_and_the_clean_tree_counts(outcome: str) -> None:
+def test_a_full_envelope_of_the_series_and_the_tree_is_read(outcome: str) -> None:
     gate = read_envelope(_envelope(_entry(_A), outcome=outcome), 'x/envelope.json', _ASKED)
     assert (gate.source, gate.platform) == ('x/envelope.json', 'linux')
     assert [(result.name, result.passed) for result in gate.results] == [('a', True)]
+    assert gate.clean is True
+
+
+def test_the_folder_asked_about_is_the_one_an_envelope_has_to_name() -> None:
+    asked = replace(_ASKED, path_in_tree='docs')
+    assert read_envelope(_envelope(path_in_tree='docs'), 'x', asked).results == ()
+    with pytest.raises(NotCountedError, match="the top folder of the repository, not .*'docs'"):
+        read_envelope(_envelope(), 'x', asked)
 
 
 _BRIEF = {
@@ -269,8 +282,10 @@ _BRIEF = {
         (_envelope(tree=None), 'tree'),
         (_envelope(tree='b' * 40), 'b' * 40),
         (_envelope(tree=3), 'tree'),
-        (_envelope(clean=False), 'changed'),
-        (_envelope(clean=None), 'git could not say'),
+        (_envelope(path_in_tree='docs'), "'docs'"),
+        (_envelope(path_in_tree='docs'), 'the top folder'),
+        (_envelope(path_in_tree=None), 'path_in_tree'),
+        (_without(_envelope(), 'path_in_tree'), 'path_in_tree'),
         (_envelope(clean=1), 'clean'),
         (_without(_envelope(), 'clean'), 'clean'),
         (_envelope(finished_at=None), 'finished_at'),
@@ -291,6 +306,7 @@ _BRIEF = {
         (_envelope(_entry(_A, name=None)), 'checks'),
         (_envelope(_entry(_A, passed='yes')), 'checks'),
         (_envelope(_entry(_A, definition=None)), 'checks'),
+        (_envelope(_entry(_A, blocking=None)), 'checks'),
         (_envelope(_entry(_A, duration_s='fast')), 'checks'),
         (_envelope(_entry(_A, duration_s=True)), 'checks'),
         (_envelope(_without(_entry(_A), 'duration_s')), 'checks'),
@@ -330,26 +346,49 @@ def test_the_lines_are_read_instead_of_a_cut_list() -> None:
     assert [(result.name, result.passed) for result in gate.results] == [('a', True), ('b', False)]
 
 
-def test_an_entry_the_lines_lack_is_kept() -> None:
-    gate = with_lines(_gate(_entry(_A), truncated=_CUT), [_line(_B)])
-    assert sorted(result.name for result in gate.results) == ['a', 'b']
+@pytest.mark.parametrize(
+    ('lines', 'said'),
+    [
+        ([_line(_A)], 'there are 1'),
+        ([_line(_A), _line(_B), _line(_B)], 'there are 3'),
+        ([_line(_B), _line(replace(_B, name='c'))], "'a'"),
+        ([_line(_A, False), _line(_B)], "'a'"),
+        ([_line(_A, duration_s=1.6), _line(_B)], "'a'"),
+        ([_line(_A, output_tail='x'), _line(_B)], "'a'"),
+    ],
+    ids=['too few', 'too many', 'lacks it', 'other verdict', 'other field', 'one field more'],
+)
+def test_lines_that_are_not_of_the_envelope_are_refused(
+    lines: list[dict[str, Any]], said: str
+) -> None:
+    gate = _gate(_entry(_A), truncated=_CUT, source='r/envelope.json')
+    with pytest.raises(BrokenLinesError, match='not the lines of r/envelope.json') as refused:
+        with_lines(gate, lines)
+    assert said in str(refused.value)
+
+
+@pytest.mark.parametrize('counts', [None, {}, {'selected': '2'}, {'selected': True}])
+def test_no_lines_are_of_an_envelope_that_does_not_say_how_many_ran(counts: Any) -> None:
+    gate = _gate(_entry(_A), truncated=_CUT, counts=counts)
+    with pytest.raises(BrokenLinesError, match='not the lines of'):
+        with_lines(gate, [_line(_A), _line(_B)])
 
 
 @pytest.mark.parametrize('version', [2, 0, None, '1', True, 1.0])
-def test_a_line_of_another_version_leaves_the_envelope_aside(version: Any) -> None:
+def test_lines_with_one_of_another_version_are_refused(version: Any) -> None:
     gate = _gate(_entry(_A), truncated=_CUT)
-    with pytest.raises(NotCountedError, match='schema_version'):
+    with pytest.raises(BrokenLinesError, match='line 2 has the schema_version'):
         with_lines(gate, [_line(_A), _line(_B, schema_version=version)])
 
 
 @pytest.mark.parametrize('line', ['a', 3, [], None])
 def test_a_line_that_is_no_object_has_no_version(line: Any) -> None:
-    with pytest.raises(NotCountedError, match='schema_version'):
+    with pytest.raises(BrokenLinesError, match='schema_version'):
         with_lines(_gate(_entry(_A), truncated=_CUT), [line])
 
 
 def test_a_broken_line_is_told_from_one_of_another_version() -> None:
-    with pytest.raises(BrokenLinesError, match='line 2'):
+    with pytest.raises(BrokenLinesError, match="line 2: 'passed'"):
         with_lines(_gate(_entry(_A), truncated=_CUT), [_line(_A), _line(_B, passed=None)])
 
 
@@ -461,6 +500,78 @@ def test_a_check_whose_command_did_not_run_gives_no_evidence_and_is_told() -> No
     assert 'did not run' in (check.note or '')
 
 
+def test_a_check_whose_command_did_not_run_hides_no_earlier_result() -> None:
+    unrun = _entry(_A, False, duration_s=None)
+    check = _only(cover([_A], [_gate(_entry(_A)), _gate(unrun, at=11)], _TREE))
+    assert (check.state, check.results, check.red_results) == ('green', 1, 0)
+
+
+def test_a_result_from_when_the_check_did_not_block_is_no_evidence_and_is_told() -> None:
+    """Whether it blocks is not in the definition, and the isolation of one that does not is not
+    enforced."""
+    advice = replace(_A, blocking=False)
+    assert definition(advice) == definition(_A)
+    check = _only(cover([_A], [_gate(_entry(advice))], _TREE))
+    assert (check.state, check.results) == ('never_run', 0)
+    assert 'did not block' in (check.note or '')
+    red = _only(cover([_A], [_gate(_entry(_A)), _gate(_entry(advice, False), at=11)], _TREE))
+    assert (red.state, red.results) == ('green', 1)
+
+
+def _unclean(*entries: dict[str, Any], at: int, on: str = 'linux') -> RecordedGate:
+    return _gate(*entries, at=at, on=on, clean=False)
+
+
+def test_a_later_red_on_a_tree_not_known_to_be_clean_is_told_and_decides_nothing() -> None:
+    unknown = _gate(_entry(_A, False), at=11, clean=None)
+    reds = [_unclean(_entry(_A, False), at=12), unknown]
+    check = _only(cover([_A], [_gate(_entry(_A)), *reds], _TREE))
+    assert (check.state, check.results, check.red_results) == ('green', 1, 0)
+    note = check.note or ''
+    assert '2 later red(s) left aside' in note
+    assert '2026-12-25T12:00:00.000+00:00' in note
+    assert 'linux-12/envelope.json' in note
+
+
+@pytest.mark.parametrize(
+    'gate',
+    [
+        _unclean(_entry(_A, False), at=9),
+        _unclean(_entry(_A, False), at=10),
+        _unclean(_entry(_A), at=11),
+        _unclean(_entry(_B, False), at=11),
+        _unclean(_entry(_A, False, duration_s=None), at=11),
+        _unclean(_entry(replace(_A, blocking=False), False), at=11),
+        _unclean(_entry(replace(_A, run='run a, once'), False), at=11),
+    ],
+    ids=[
+        *('earlier', 'at the same time', 'a green', 'another check', 'did not run'),
+        *('did not block', 'another definition'),
+    ],
+)
+def test_what_else_an_unclean_tree_gave_is_not_told(gate: RecordedGate) -> None:
+    check = _only(cover([_A], [_gate(_entry(_A)), gate], _TREE))
+    assert (check.state, check.note) == ('green', None)
+
+
+def test_a_red_on_an_unclean_tree_is_told_when_it_follows_its_own_platform() -> None:
+    """Another platform passed later still, and its result is the one reported."""
+    gates = [
+        _gate(_entry(_A)),
+        _unclean(_entry(_A, False), at=11),
+        _gate(_entry(_A), at=12, on='win32'),
+    ]
+    check = _only(cover([_A], gates, _TREE))
+    assert check.decided is not None
+    assert check.decided.platform == 'win32'
+    assert 'linux-11/envelope.json' in (check.note or '')
+
+
+def test_a_check_only_an_unclean_tree_passed_never_ran() -> None:
+    check = _only(cover([_A], [_unclean(_entry(_A), at=10)], _TREE))
+    assert (check.state, check.results, check.platforms) == ('never_run', 0, ())
+
+
 def test_a_check_that_never_ran_tells_what_was_left_aside() -> None:
     left = [LeftAside('r1/envelope.json', 'the tree changed')]
     check = _only(cover([_A], [], _TREE, left_aside=left))
@@ -508,6 +619,14 @@ def test_a_result_that_ended_with_the_lost_one_does_not_replace_it() -> None:
     assert check.state == 'never_run'
 
 
+def test_a_gate_whose_command_did_not_run_does_not_replace_a_lost_result() -> None:
+    unrun = _entry(_A, False, duration_s=None)
+    gates = [_gate(_entry(_A), at=9), _cut(10), _gate(unrun, at=11)]
+    check = _only(cover([_A], gates, _TREE))
+    assert (check.state, check.results) == ('never_run', 1)
+    assert 'linux-10/envelope.json' in (check.note or '')
+
+
 def test_a_later_gate_on_the_same_platform_replaces_a_lost_result() -> None:
     check = _only(cover([_A], [_cut(10), _gate(_entry(_A), at=11)], _TREE))
     assert check.state == 'green'
@@ -552,6 +671,15 @@ def test_a_red_somebody_accepted_is_accepted_and_no_green() -> None:
     assert check.decided is not None
     assert check.decided.acceptance is acceptance
     assert coverage.unused == ()
+
+
+def test_an_accepted_red_is_reported_before_a_later_green_of_another_platform() -> None:
+    acceptance = _accept(_A)
+    gates = [_gate(_entry(_A, False)), _gate(_entry(_A), at=11, on='win32')]
+    check = _only(cover([_A], gates, _TREE, [acceptance]))
+    assert check.state == 'accepted'
+    assert check.decided is not None
+    assert (check.decided.platform, check.decided.acceptance) == ('linux', acceptance)
 
 
 def test_a_red_or_an_unrun_check_beside_an_accepted_one_uncovers() -> None:

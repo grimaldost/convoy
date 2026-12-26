@@ -133,7 +133,7 @@ convoy/
       pin_probe.py          # C2 shell: hashes the files a check pins, just before it runs
       preflight_probe.py    # filesystem pre-flight (prompts, paths, isolation) over the pure checks
       git.py                # stage / branch / integrate (+ reset for --fresh re-runs)
-      tree_probe.py         # read-only questions to git: a tree's hash, and whether it is clean
+      tree_probe.py         # read-only questions to git: a tree, a folder in it, whether it is clean
       verify_service.py     # `convoy verify`: reads the results folder and the acceptance file
       workspace_lock.py     # exclusive per-workspace lock — concurrent runs fail loud
       proc.py               # bounded-timeout subprocess runs: tree-kill, hermetic git flags, UTF-8

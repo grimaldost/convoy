@@ -783,9 +783,10 @@ class GateOutcome:
     record_advisories: tuple[Advisory, ...] = ()
     # The check names the caller selected by; empty when it did not select by name.
     names: tuple[str, ...] = ()
-    # The tree of ``head``, and whether it was clean before and after the checks
-    # (``tree_probe.TreeWatch``); ``None`` for a gate that was not asked to look.
+    # The tree of ``head``, the judged folder in it, and whether it was clean before and after the
+    # checks (``tree_probe.TreeWatch``); ``None`` for a gate that was not asked to look.
     tree: str | None = None
+    path_in_tree: str | None = None
     clean: bool | None = None
 
     @property
@@ -950,6 +951,7 @@ def run_gate(
         record_advisories=record_advisories,
         names=names,
         tree=None if watch is None else watch.tree,
+        path_in_tree=None if watch is None else watch.path_in_tree,
         clean=clean,
     )
 
@@ -1014,10 +1016,11 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     execution) and ``head``, the workspace's ``HEAD`` commit sha at gate time (``null`` outside a
     git work tree or when git is absent): the commit the work stands on, not a claim that the
     working tree was clean, since a gate usually judges uncommitted work. ``clean`` says whether
-    it was, before the first check and after the last, and ``tree`` is the tree hash of ``head``;
-    both are ``null`` when git could not say. ``left_out`` lists the checks of the file this run
-    did not select, uncapped, and each check entry has its
-    :func:`~convoy.core.coverage.definition`: what ``convoy verify`` reads. ``workspace`` is
+    it was, before the first check and after the last, ``tree`` is the tree hash of ``head`` and
+    ``path_in_tree`` the workspace's place in it; each is ``null`` when git could not say.
+    ``left_out`` lists the checks of the file this run did not select, uncapped, and each check
+    entry has its :func:`~convoy.core.coverage.definition`: what ``convoy verify`` reads.
+    ``workspace`` is
     resolved so the envelope means the same thing outside the invoking shell. ``environment`` is
     ``{shell, bash, lang, lc_all, lc_ctype, platform}``, the shell the checks ran under and the
     ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system of the host (:func:`host_facts`), so a
@@ -1087,6 +1090,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'finished_at': outcome.finished_at,
         'head': outcome.head,
         'tree': outcome.tree,
+        'path_in_tree': outcome.path_in_tree,
         'clean': outcome.clean,
         'left_out': [
             {'name': check.name, 'blocking': check.blocking, 'phases': list(check.phases)}

@@ -1573,15 +1573,15 @@ be written. [triage: design question of the 2026-12-25 delta, answered by the ow
 
 **Change.**
 
-- The full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each
-  check entry `definition`, a digest of what the file says the check is, its pins included, before
-  `${CONVOY_*}` expands.
-  git is asked read-only (`interface/tree_probe.py`) and never changes a verdict. The hook does not
-  ask.
+- The full envelope gains `tree`, `path_in_tree`, `clean` and `left_out`, `environment` gains
+  `platform`, and each check entry `definition`, a digest of what the file says the check is, its
+  pins included, before `${CONVOY_*}` expands. git is asked read-only (`interface/tree_probe.py`)
+  and never changes a verdict. The hook does not ask.
 - `convoy verify [SERIES] --results DIR` reads every envelope under a folder and gives each blocking
-  check a state for the tree of `--commit`: `green`, `red`, `accepted` or `never_run`. The latest
-  result on each platform decides, a red on any platform stands, and a result an envelope cut from its
-  list is lost. `core/coverage.py` decides; `interface/verify_service.py` reads the files.
+  check a state for the tree of `--commit` and the folder of the workspace: `green`, `red`,
+  `accepted` or `never_run`. The latest result on each platform decides, a red on any platform
+  stands, and a result an envelope cut from its list is lost. `core/coverage.py` decides;
+  `interface/verify_service.py` reads the files.
 - `--accepted FILE` names the reds somebody signed for, each for one check, definition, tree and
   platform. Exit codes 0 `covered`, 1 `uncovered`, 5 `accepted`, 3 `usage`; `--pass-accepted` turns
   5 into 0.
@@ -1590,8 +1590,9 @@ be written. [triage: design question of the 2026-12-25 delta, answered by the ow
 
 **Done when.** Two gates on one clean tree, each with part of the blocking checks, together give
 `covered`, also for another commit with that tree; without one of them the answer is `uncovered`; an
-envelope from a changed tree or for a check whose `run` changed does not count; an accepted red gives
-exit 5, or 0 with `--pass-accepted`; no command of the series runs and nothing is written.
+envelope from a changed tree or another folder, or for a check that did not block or whose `run`
+changed, does not count; an accepted red gives exit 5, or 0 with `--pass-accepted`; no command of
+the series runs and nothing is written.
 
 **Status.** Built; unreleased.
 
@@ -2264,7 +2265,7 @@ owner answered that day, one branch per row.
 | CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused, as is a file in which a PR that follows a reached one through `depends_on` would go without that blocking check; the phases `[[prs]]` declares are then known to the gate, so a tag no check lists runs the unscoped checks as a run does; with the key, a broken graph is refused, and so is, by the gate, a tag no `[[prs]]` declares. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose tag `--phase` would refuse (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
 | CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so `timeout_seconds` on a check did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name, and for `timeout_seconds` on a check with the key that does set the limit; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
 | CONV-B89 (T120b) | A spawn's timeout always ends. Cause: after killing the process tree, `HeadlessSpawn.spawn` waited for the end of the output with no limit, as the gate did before CONV-B82. Change: both wait through one function, `proc.wait_with_timeout`, with its limits and its reading in pieces, so what the agent streamed before the kill reaches the economy on both platforms. The result is the timeout's as before, and its `diagnosis` adds that a process the agent started survived it and may still write in the workspace. The driver prints no `diagnosis`, so of convoy's own output only the seat probe's problem says it. The freeze excepts this wait and nothing more ([ADR-0011](adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)). | unreleased |
-| CONV-B90 (T122a, T122b, T102b) | A command says which checks a tree has passed. Cause: the answer was worked out by hand from several envelopes, none of which said whether the work was committed, what the run left out, or whether a check was still the same. Change: the full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each check entry a `definition`; `convoy verify` reads the envelopes under a folder and answers for the tree of a commit, by the latest result on each platform (`core/coverage.py`, `interface/verify_service.py`, `interface/tree_probe.py`). A red somebody signed for in an acceptance file has an exit code of its own, 5, which `--pass-accepted` turns into 0. It runs nothing, writes nothing, and is no proof of who ran a gate ([ADR-0015](adr/0015-verify-answers-for-a-tree.md)). **(consumer-affecting: envelope fields, a command, an exit code)** | unreleased |
+| CONV-B90 (T122a, T122b, T102b) | A command says which checks a tree has passed. Cause: the answer was worked out by hand from several envelopes, none of which said whether the work was committed, what the run left out, or whether a check was still the same. Change: the full envelope gains `tree`, `path_in_tree`, `clean` and `left_out`, `environment` gains `platform`, and each check entry a `definition`; `convoy verify` reads the envelopes under a folder and answers for the tree of a commit and the folder of the workspace, by the latest result on each platform (`core/coverage.py`, `interface/verify_service.py`, `interface/tree_probe.py`). A red somebody signed for in an acceptance file has an exit code of its own, 5, which `--pass-accepted` turns into 0. It runs nothing, writes nothing, and is no proof of who ran a gate ([ADR-0015](adr/0015-verify-answers-for-a-tree.md)). **(consumer-affecting: envelope fields, a command, an exit code)** | unreleased |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
 

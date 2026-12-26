@@ -1104,6 +1104,7 @@ def test_convoy_gate_matches_the_cli_envelope(tmp_path: Path) -> None:
             assert Path(check.pop('output_path')) == log
     assert cli_envelope == mcp_result
     assert (mcp_result['clean'], len(mcp_result['tree'])) == (True, 40)
+    assert mcp_result['path_in_tree'] == ''
     assert cli_result.exit_code == mcp_result['exit_code']
 
 
