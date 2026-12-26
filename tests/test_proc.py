@@ -21,7 +21,6 @@ import pytest
 from clocks import (
     HANG_GUARD_SECONDS,
     let_the_kill_finish,
-    start_check_timeouts_when,
     start_timeouts_when,
 )
 from survivors import PRINTED, surviving_process, wait_for_file
@@ -250,7 +249,7 @@ def test_no_kill_command_starts_for_a_command_that_has_exited(
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     monkeypatch.setattr(subprocess, 'Popen', popen)
     with surviving_process(tmp_path) as survivor:
-        start_check_timeouts_when(monkeypatch, command_has_exited)
+        start_timeouts_when(monkeypatch, command_has_exited)
         result = run_with_timeout(survivor.exits, cwd=tmp_path, timeout_seconds=0.5)
 
     assert result.survivor is True
@@ -271,7 +270,7 @@ def test_a_dead_command_is_reaped_while_a_survivor_holds_its_output(
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     monkeypatch.setattr(subprocess, 'Popen', popen)
     with surviving_process(tmp_path) as survivor:
-        start_check_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
+        start_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
         _wait_for_the_death_after_the_drain(monkeypatch)
         result = run_with_timeout(survivor.hangs, cwd=tmp_path, timeout_seconds=0.5)
 

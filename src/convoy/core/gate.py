@@ -109,6 +109,9 @@ class CheckResult:
     # telemetry either.
     output_truncated: bool = False
     output_path: str | None = None
+    # The seconds the check had, from its own ``timeout_seconds`` or the file's. Not in run
+    # telemetry either; ``None`` for a result no gate runner made.
+    timeout_seconds: float | None = None
     # Whether a file the check pins is why its command did not run
     # (``interface.pin_probe``). Such a red blocks like any other and is no evidence about the
     # work. No run telemetry field carries it.

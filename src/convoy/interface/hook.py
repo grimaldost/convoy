@@ -65,25 +65,33 @@ The plugin does not start this process for the first two switches. Its handler r
 found or the spec's project is not trusted, and delegates every other firing here with the
 same stdin. Invoked directly, ``convoy hook`` still decides every case as described above.
 
-Firings that gate one tree take turns. Several subagents stopping at once each fire the
-judge, and two suites running in one tree share its caches and build output. A firing
-that runs a gate holds ``.convoy/judge.lock`` from just before the gate until its log line
-is written; another waits up to :data:`JUDGE_WAIT_SECONDS`, then gives up loudly (exit 2,
-recorded as ``busy``). The wait is also bounded by what the gate needs: a firing waits only
-as long as leaves its own gate's worst case (checks x ``timeout_seconds``) inside the hook
-timeout. A gate inside the budget (``gate_service.GATE_BUDGET_SECONDS``, which the scaffold
-fits and ``convoy validate`` warns past) leaves at least
-``gate_service.JUDGE_MIN_WAIT_SECONDS``; a spec whose worst case fills the timeout does not
-wait at all. On the retry a lock still held lets the subagent stop, recorded as ``busy``
-with its own reason: the one stop the judge lets through without a verdict. The lock orders
-judges. It does not make concurrent writers safe:
+Firings take turns, twice over. A firing that runs a gate first waits for a slot of the
+machine, where one gate runs at a time unless its settings say otherwise
+(``convoy.interface.gate_slot``); when that wait ends without one it runs its gate anyway.
+Then it takes the judge lock of the tree, always in that order: several subagents stopping at
+once each fire the judge, and two suites running in one tree share its caches and build
+output. It holds ``.convoy/judge.lock`` from just before the gate until its log line is
+written; another waits up to :data:`JUDGE_WAIT_SECONDS`, then gives up loudly (exit 2,
+recorded as ``busy``). On the retry a lock still held lets the subagent stop, recorded as
+``busy`` with its own reason: the one stop the judge lets through without a verdict.
+
+Both waits come out of one time plan. A firing may wait only for what the hook timeout leaves
+after the margin, the worst case of its own gate (the sum of its checks' limits), the time it
+takes to end each check that passes its limit, and the time already spent
+(:func:`time_to_spare`). Of that the judge lock is left ``gate_service.JUDGE_MIN_WAIT_SECONDS``,
+or half when there is not twice as much, and the slot gets the rest. So a gate at the full
+budget (``gate_service.GATE_BUDGET_SECONDS``, which the scaffold fits and ``convoy validate``
+warns past) with five checks waits about a minute and a half for a slot, and one whose worst case
+fills the timeout does not wait at all. The judge lock orders judges. It does not make concurrent
+writers safe:
 subagents that edit one tree at the same time need a tree each (a worktree per agent),
 because each gate judges whatever the others have half-written.
 
 Attestation: one JSON line per firing is appended to ``.convoy/hook.log`` under the
 project root, or a worktree's anchor (the scaffold gitignores it): the leg, the event, the
 verdict, the hook's exit code, the subagent's id, type and dated model, the phases, the
-retry flag, the per-check facts, the gate's wall-clock, the spec's path and hash, the
+retry flag, the per-check facts, the gate's wall-clock without the waits, the seconds waited
+for a slot and what is wrong with the machine's settings, the spec's path and hash, the
 workspace, the anchor, the agent's own tree and whether it was the one judged — so an
 experiment counts firings from the log rather than from transcripts, and the messenger
 finds the judge's verdict there. Each append holds ``.convoy/hook.log.lock``, so no two
@@ -95,19 +103,21 @@ import json
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping
-from contextlib import ExitStack
-from dataclasses import dataclass, replace
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from convoy import __version__
+from convoy.core.advisory import Advisory
 from convoy.core.gate import GateUsageError, repair_brief
-from convoy.core.spec import SpecError
+from convoy.core.spec import GateSpec, SpecError
 from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
+    JUDGE_MIN_WAIT_SECONDS,
     GateOutcome,
     find_gate_spec,
     gate_root,
@@ -116,13 +126,20 @@ from convoy.interface.gate_service import (
     has_own_entry,
     judged_target,
     load_gate_spec_file,
+    machine_slots,
     oracles_root_for,
     refusal_reason,
     run_gate,
     trust_hint,
     working_tree_of,
 )
-from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
+from convoy.interface.gate_slot import Turn
+from convoy.interface.proc import (
+    DRAIN_LIMIT_SECONDS,
+    KILL_LIMIT_SECONDS,
+    TEXT_ENCODING,
+    TEXT_ERRORS,
+)
 from convoy.interface.workspace_lock import JudgeBusyError, judge_lock, lock_path
 
 # The hook protocol's exit codes — not convoy's. 0: nothing to say; 2: stderr is feedback
@@ -159,7 +176,7 @@ JUDGE_LOCK_NAME = 'judge.lock'
 
 # The longest a firing waits for another firing's gate in the same tree before it gives up
 # loudly, and how often it looks. Read when a firing starts waiting, so a test can shorten
-# them. What a given firing actually waits is :func:`judge_wait_seconds`.
+# them. What a given firing may wait is :func:`judge_wait_seconds` of its spare time.
 JUDGE_WAIT_SECONDS = HOOK_TIMEOUT_SECONDS / 3
 JUDGE_POLL_SECONDS = 1.0
 
@@ -405,33 +422,93 @@ def visiting_lock_path(log: Path, workspace: Path) -> Path:
 
     Kept beside that tree's log, where the scaffold's ``judge.lock*`` ignore covers it, and
     named after *workspace*: the agent's worktree gets no file, and two worktrees, or a
-    worktree and the project, never wait for each other's gate.
+    worktree and the project, never wait for each other here. The slots of the machine they share.
     """
     key = hashlib.sha256(str(Path(workspace).resolve()).encode('utf-8')).hexdigest()[:16]
     return log.parent / f'{JUDGE_LOCK_NAME}.{key}'
 
 
-def judge_wait_seconds(worst_case: float) -> float:
-    """How long a firing may wait for the judge lock, given its own gate's worst case.
+def time_to_spare(worst_case: float, checks: int, spent: float = 0.0) -> float:
+    """How long a firing may wait in all, given its own gate's worst case and its *checks*.
 
-    The wait and the gate run one after the other under one hook timeout, and Claude Code
-    kills a hook that outlasts it without a word. So the wait is the lesser of
-    :data:`JUDGE_WAIT_SECONDS` and what the timeout leaves after the gate's worst case and
-    ``HOOK_MARGIN_SECONDS``: at least ``JUDGE_MIN_WAIT_SECONDS`` for a gate inside
-    ``GATE_BUDGET_SECONDS``, zero when the gate alone fills the timeout.
+    The waits and the gate run one after the other under one hook timeout, and Claude Code
+    kills a hook that outlasts it without a word. So this is what the timeout leaves after
+    ``HOOK_MARGIN_SECONDS``, the *worst_case* (the sum of the checks' limits), the kill limit
+    and the drain time once for each check, since every one of them may pass its limit, and the
+    seconds already *spent*. Zero when nothing is left.
     """
-    room = HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS - worst_case
-    return max(0.0, min(JUDGE_WAIT_SECONDS, room))
+    if worst_case >= HOOK_TIMEOUT_SECONDS:
+        return 0.0
+    ending = checks * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
+    return max(0.0, HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS - worst_case - ending - spent)
 
 
-# Called with the judge lock's path and the gate's worst-case seconds just before a gate
-# runs. :func:`decide` alone takes no lock; :func:`run_hook` passes one that takes it and
-# keeps it until the log line is written.
-type Hold = Callable[[Path, float], None]
+def slot_wait_seconds(spare: float) -> float:
+    """How much of the *spare* time a firing may wait for a slot of the machine.
+
+    It keeps ``JUDGE_MIN_WAIT_SECONDS`` for the judge lock, which comes after, or half when
+    there is not twice as much. The machine's settings may make the wait shorter, not longer.
+    """
+    return spare - min(JUDGE_MIN_WAIT_SECONDS, spare / 2)
 
 
-def _unheld(_lock: Path, _worst_case: float) -> None:
-    return None
+def judge_wait_seconds(spare: float) -> float:
+    """How much of the *spare* time a firing may then wait for the judge lock."""
+    return min(JUDGE_WAIT_SECONDS, spare)
+
+
+class Waits(Protocol):
+    """What a firing waits for just before its gate runs, in the order of the methods."""
+
+    def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
+        """A slot of the machine, held while the gate runs."""
+        ...
+
+    def judge(self, spec: GateSpec, lock: Path) -> None:
+        """The judge lock at *lock*; ``JudgeBusyError`` when another firing keeps it."""
+        ...
+
+
+class _NoWaits:
+    """For :func:`decide` alone, which takes neither."""
+
+    def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
+        return nullcontext(Turn())
+
+    def judge(self, spec: GateSpec, lock: Path) -> None:
+        return None
+
+
+class _FiringWaits:
+    """Both waits of one firing, inside one time plan that began when it did.
+
+    The judge lock stays in *held*, which :func:`run_hook` closes once the log line is written.
+    """
+
+    def __init__(self, env: Mapping[str, str], held: ExitStack) -> None:
+        self._env = env
+        self._held = held
+        self._began = time.monotonic()
+
+    def _spare(self, spec: GateSpec) -> float:
+        spent = time.monotonic() - self._began
+        return time_to_spare(spec.worst_case_seconds, len(spec.checks), spent)
+
+    def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
+        longest = slot_wait_seconds(self._spare(spec))
+        return machine_slots(self._env).turn(spec.id, workspace, longest=longest)
+
+    def judge(self, spec: GateSpec, lock: Path) -> None:
+        self._held.enter_context(
+            judge_lock(
+                lock,
+                wait_seconds=judge_wait_seconds(self._spare(spec)),
+                poll_seconds=JUDGE_POLL_SECONDS,
+            )
+        )
+
+
+_NO_WAITS = _NoWaits()
 
 
 def latest_stop_record(
@@ -479,22 +556,32 @@ def _gate(
     tree: JudgedTree,
     phases: tuple[str, ...],
     env: Mapping[str, str],
-    hold: Hold,
+    waits: Waits,
 ) -> tuple[GateOutcome, int, str] | HookResult:
     """Run the gate: the outcome, its wall-clock and the spec id, or the loud result.
 
+    The waits come after every refusal of the gate, and its wall-clock leaves them out.
     A judge lock another firing still holds when the wait runs out is answered like a gate
     that could not run, but recorded as ``busy``, not ``usage``: nothing is wrong with the
     spec or the tree, another firing was gating it.
     """
     spec_path, workspace = tree.spec, tree.workspace
     started = time.monotonic()
+    granted = Turn()
     try:
-        # Loaded before the lock is taken: how long a firing may wait depends on its gate.
+        # Loaded before the waits: how long a firing may wait depends on its gate.
         spec = load_gate_spec_file(spec_path, env, root=tree.oracles_root)
-        hold(tree.lock, len(spec.checks) * spec.timeout_seconds)
-        started = time.monotonic()
-        outcome = run_gate(spec, workspace, phases)
+
+        @contextmanager
+        def turn(_series_id: str, judged: Path) -> Generator[Turn]:
+            nonlocal started, granted
+            with waits.slot(spec, judged) as granted:
+                started = time.monotonic()
+                waits.judge(spec, tree.lock)
+                started = time.monotonic()
+                yield granted
+
+        outcome = run_gate(spec, workspace, phases, turn=turn)
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError, JudgeBusyError) as exc:
         elapsed = round((time.monotonic() - started) * 1000)
         return HookResult(
@@ -506,9 +593,15 @@ def _gate(
                 error=str(exc),
                 phases=list(phases),
                 gate_ms=elapsed,
+                **_slot_fields(granted.waited_s, granted.advisories),
             ),
         )
     return outcome, round((time.monotonic() - started) * 1000), spec.id
+
+
+def _slot_fields(waited_s: float | None, advisories: Sequence[Advisory]) -> dict[str, Any]:
+    """What a log line says of the slot: the only place where the hook tells of it."""
+    return {'waited_s': waited_s, 'advisories': [asdict(advisory) for advisory in advisories]}
 
 
 def _verdict_record(
@@ -546,6 +639,7 @@ def _verdict_record(
         ],
         repair_brief=repair_brief(verdict),
         gate_ms=gate_ms,
+        **_slot_fields(outcome.waited_s, outcome.slot_advisories),
     )
 
 
@@ -568,7 +662,7 @@ def _decide_stop(
     payload: Mapping[str, Any],
     tree: JudgedTree,
     env: Mapping[str, str],
-    hold: Hold,
+    waits: Waits,
 ) -> HookResult:
     """The judge: gate the subagent's work as it tries to stop."""
     transcript = _string(payload, 'agent_transcript_path')
@@ -590,7 +684,7 @@ def _decide_stop(
         )
     retry = bool(payload.get('stop_hook_active'))
     phases = parse_phase_markers(facts.brief)
-    gated = _gate(payload, tree, phases, env, hold)
+    gated = _gate(payload, tree, phases, env, waits)
     if isinstance(gated, HookResult):
         if retry:
             # The gate could not run on the retry either; the subagent cannot act on
@@ -658,7 +752,7 @@ def _decide_dispatch(
     payload: Mapping[str, Any],
     tree: JudgedTree,
     env: Mapping[str, str],
-    hold: Hold,
+    waits: Waits,
 ) -> HookResult:
     """The messenger: after a synchronous dispatch returns, tell the orchestrator of a red."""
     tool_response = payload.get('tool_response')
@@ -723,7 +817,7 @@ def _decide_dispatch(
             ),
         )
     phases = parse_phase_markers(_string(payload.get('tool_input'), 'prompt'))
-    gated = _gate(payload, tree, phases, env, hold)
+    gated = _gate(payload, tree, phases, env, waits)
     if isinstance(gated, HookResult):
         return gated
     outcome, gate_ms, series_id = gated
@@ -740,13 +834,15 @@ def _decide_dispatch(
     )
 
 
-def decide(payload: Mapping[str, Any], env: Mapping[str, str], hold: Hold = _unheld) -> HookResult:
+def decide(
+    payload: Mapping[str, Any], env: Mapping[str, str], waits: Waits = _NO_WAITS
+) -> HookResult:
     """The hook's whole decision, given the parsed event and the environment (no I/O on stdio).
 
     Runs the gate — check commands execute in the tree the spec governs — and appends
-    nothing; :func:`run_hook` owns the streams, the log and the judge lock. *hold* is
-    called with the lock's path just before a gate runs, so nothing that answers without
-    running one (a read-only subagent, a reused verdict, a refusal) waits for it.
+    nothing; :func:`run_hook` owns the streams, the log and the two waits. *waits* is asked
+    just before a gate runs, so nothing that answers without running one (a read-only
+    subagent, a reused verdict, a refusal) waits.
     """
     event = _string(payload, 'hook_event_name')
     if event == 'PostToolUse':
@@ -880,9 +976,9 @@ def decide(payload: Mapping[str, Any], env: Mapping[str, str], hold: Hold = _unh
         )
 
     if event == 'SubagentStop':
-        result = _decide_stop(payload, tree, env, hold)
+        result = _decide_stop(payload, tree, env, waits)
     else:
-        result = _decide_dispatch(payload, tree, env, hold)
+        result = _decide_dispatch(payload, tree, env, waits)
     if result.record is not None:
         result.record.update(stamp)
     return finish(result)
@@ -958,10 +1054,11 @@ def append_log(log_path: Path, record: Mapping[str, Any]) -> str | None:
 def run_hook(raw: bytes, env: Mapping[str, str]) -> int:
     """Parse the event, decide, write stderr and the log, return the hook exit code.
 
-    A firing that runs a gate holds the tree's judge lock from just before the gate until
-    its log line is written, so two firings never gate one tree at once. One that waits
-    out :func:`judge_wait_seconds` is answered as a gate that could not run, recorded as
-    ``busy``.
+    A firing that runs a gate waits for a slot of the machine, holds it while the gate runs,
+    and holds the tree's judge lock from just before the gate until its log line is written,
+    so two firings never gate one tree at once. One that waits out :func:`slot_wait_seconds`
+    runs its gate without a slot. One that waits out :func:`judge_wait_seconds` is answered as
+    a gate that could not run, recorded as ``busy``.
     """
     payload = parse_event(raw)
     if isinstance(payload, str):
@@ -969,17 +1066,7 @@ def run_hook(raw: bytes, env: Mapping[str, str]) -> int:
         return HOOK_EXIT_FEEDBACK
 
     with ExitStack() as held:
-
-        def hold(lock: Path, worst_case: float) -> None:
-            held.enter_context(
-                judge_lock(
-                    lock,
-                    wait_seconds=judge_wait_seconds(worst_case),
-                    poll_seconds=JUDGE_POLL_SECONDS,
-                )
-            )
-
-        result = decide(payload, env, hold)
+        result = decide(payload, env, _FiringWaits(env, held))
         # An untrusted project gets no file written into it: the machine refused it, and a
         # log line in a clone's tree would be the first trace the refusal left. ``decide``
         # names no log for one; an ``untrusted`` line it does name goes to a trusted checkout.

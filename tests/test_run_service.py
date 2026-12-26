@@ -1,7 +1,11 @@
 """Tests for the shared headless run service (interface/run_service.py)."""
 
+import json
+import os
 import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -10,6 +14,7 @@ from convoy.core.spec import (
     PR,
     Branches,
     Budgets,
+    Check,
     Governance,
     Paths,
     Review,
@@ -18,6 +23,7 @@ from convoy.core.spec import (
 )
 from convoy.interface import run_service
 from convoy.interface.drivers.headless import EXIT_OK, RunOutcome
+from convoy.interface.gate_service import machine_slots
 from convoy.interface.git import Git, GitError
 from convoy.interface.headless_spawn import HeadlessSpawn
 from convoy.interface.run_service import PreflightError, run_series_headless
@@ -110,6 +116,33 @@ def test_clean_run_isolates_by_default_and_returns_the_outcome(
     assert isinstance(spawn, HeadlessSpawn)
     assert spawn._config_dir is not None  # a credential-only isolated dir was passed
     assert outputs.is_dir()  # the telemetry output dir was created
+
+
+def test_the_checks_of_a_run_take_no_slot_and_are_told_of_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One gate has the machine's only slot. A run's check starts all the same, as no gate's."""
+    ws, series, _outputs = _clean(tmp_path)
+    script = tmp_path / 'look.py'
+    script.write_text(
+        'import json, os, pathlib\n'
+        "queue = pathlib.Path(os.environ['CONVOY_HOME']).glob('gate-slots/*/*')\n"
+        "kinds = sorted(path.name.split('-')[0] for path in queue)\n"
+        "print(json.dumps([os.environ.get('CONVOY_GATE_RUN'), kinds]))\n",
+        encoding='utf-8',
+    )
+    seen: list[str] = []
+
+    def _fake(*_a: object, **k: Any) -> RunOutcome:
+        check = Check('look', f'"{sys.executable}" "{script}"', blocking=True)
+        (result,) = k['gate_runner'].run(ws, [check])
+        seen.append(result.output_tail.removeprefix('stdout:\n'))
+        return RunOutcome('completed', True, EXIT_OK)
+
+    monkeypatch.setattr(run_service, 'run_series', _fake)
+    with machine_slots(os.environ).turn('another', tmp_path):
+        run_series_headless(series, ws, run_id='r')
+    assert [json.loads(text) for text in seen] == [[None, ['run', 'slot']]]
 
 
 def test_config_isolation_off_inherits_the_operator_config(

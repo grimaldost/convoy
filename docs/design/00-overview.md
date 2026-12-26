@@ -131,6 +131,8 @@ convoy/
       gate_runner.py        # C2 shell: executes check commands
       fs_probe.py           # C2 shell: independence/isolation checks (filesystem)
       pin_probe.py          # C2 shell: hashes the files a check pins, just before it runs
+      gate_slot.py          # the slots of the machine: how many gates run at once, in which order
+      file_lock.py          # a system lock on an open file, on Windows and on POSIX
       preflight_probe.py    # filesystem pre-flight (prompts, paths, isolation) over the pure checks
       git.py                # stage / branch / integrate (+ reset for --fresh re-runs)
       tree_probe.py         # read-only questions to git: a tree, a folder in it, whether it is clean

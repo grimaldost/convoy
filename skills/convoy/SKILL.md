@@ -121,7 +121,8 @@ with the `run_id` it returns.
   machine trusts it) — absolute path to the file holding the `[[checks]]` to run: a full
   series.toml, or a minimal file carrying only `[series] id` and `[[checks]]`.
 - `workspace` (required) — absolute path to the tree to gate — the checks run there.
-  Convoy writes nothing in it, creates no branch and takes no lock.
+  Convoy writes nothing in it, unless `CONVOY_HOME` lies there, creates no branch and does not
+  lock it.
 - `phases`, `checks` (default `[]`) — what to run; both empty runs the whole gate. Phase
   tags run what a PR carrying them would be gated on. Check names (CLI `--check`, repeatable)
   run those alone, each once, in file order, with the same guards, and the result says
@@ -130,10 +131,15 @@ with the `run_id` it returns.
   folder) — absolute path of the folder for the run's record. It must be empty or absent, and
   outside the workspace, or the gate is refused.
 
-Each check is bounded by the file's `[governance] timeout_seconds`; one that reads `timed out after
-<n>s` ran past it, and an operator raises that key. When it adds that a process survived and the
+Each check is bounded by its own `timeout_seconds`, else by the file's
+`[governance] timeout_seconds`; one that reads `timed out after <n>s` ran past it, and an operator
+raises that key. When it adds that a process survived and the
 command had already ended, a longer limit does not help: the command must end what it starts, or
-send that process's output elsewhere. The hook's 1800 s timeout does not bound a file given only to
+send that process's output elsewhere. A call may first wait for another gate of the machine: gates
+run one at a time by default, and `waited_s` says how long it was
+([docs/design/02-formats.md](../../docs/design/02-formats.md), "One gate at a time", has the
+settings, for a machine that runs many gates or a server nobody watches).
+The hook's 1800 s timeout does not bound a file given only to
 `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
 minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
 its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped
@@ -310,8 +316,8 @@ written, and the `series_file` / `workspace` to hand straight to `convoy_run`.
 **`convoy_gate`** — the gate envelope: `ok`, `outcome` (`completed` | `blocked` |
 `usage`), `series_id`, `workspace` (resolved absolute), `phases`, `partial` (true exactly
 when check names chose what ran; `outcome` and `exit_code` speak for those alone), `checks` (one
-`{name, passed, blocking, independent, phases, exit_code, timed_out, pin_failed, detail, command,
-definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
+`{name, passed, blocking, independent, phases, exit_code, timed_out, timeout_seconds,
+pin_failed, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
 `pin_failed` (a pinned file changed, so the command did not run and the red is not about the
 work), `detail` (the failure tail a repair can be briefed with), and the record of what
 ran: `command` (the check's `run`), `definition` (a digest of what the file says the check is),
@@ -330,11 +336,13 @@ gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 Windows, `/bin/sh` elsewhere — the host's `bash`, `LANG`, `LC_ALL` and `LC_CTYPE`, `null`
 when absent or unset, and its system: `linux`, `win32`), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
-`spec` for a top-level name or check key convoy does not read, such as `timeout_seconds` on a
-check, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
+`spec` for a top-level name or check key convoy does not read, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
 launcher (not when every check sets its own `PATH`) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
-the run has no folder or which of its files are missing),
+the run has no folder or which of its files are missing; `slot` for a gate that ran without a slot
+of the machine, for one that a gate started by its checks cannot recognise and so waits for, and
+for a wrong value in the machine's settings), `waited_s` (the seconds it waited
+for another gate, 0 when it did not, `null` when it ran without a slot),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution), `head`
 (the workspace's `HEAD` commit at gate time, not a claim that the working tree was clean), `tree`
 (its tree hash), `path_in_tree` (the workspace's folder in it, empty for the top) and `clean`
@@ -462,23 +470,26 @@ the messenger reuses that verdict and runs the gate itself only when no judge re
 exists for that agent and session, or the record is older than an hour; for an agent
 dispatched with `isolation: "worktree"` and no judge record it runs no gate (that tree is
 the orchestrator's checkout, not the agent's) and says on stderr that the agent was not judged. The hook's
-timeout is 1800 s; each check is bounded by the spec's `timeout_seconds`, and a gate
+timeout is 1800 s; each check is bounded by its `timeout_seconds` or the spec's, and a gate
 whose checks together exceed the hook timeout is killed by Claude Code — the one path on
 which nothing is said. Keep the sum within 1500 s, the gate budget, which leaves 30 s for
 the hook itself (on an armed firing uv starts twice: once for the guard, once for `convoy
-hook`) and at least 270 s for a firing to wait its turn (below); `convoy validate`
-warns past it, and `convoy gate --init` scaffolds inside it. Plugin hooks live under the config directory, and convoy's own spawns run under config isolation, so the plugin's
+hook`), 15 s a check to end one that passes its limit, and the rest for a firing to wait its
+turns (below); `convoy validate`
+warns past it, and when many short checks leave a firing less than 60 s to wait, and
+`convoy gate --init` scaffolds inside it. Plugin hooks live under the config directory, and convoy's own spawns run under config isolation, so the plugin's
 hooks never fire inside a governed run; a hook a project wires in its own
 `.claude/settings.json` survives isolation and would fire inside one — the lock
 refusal above is what keeps it from gating a driven tree.
 
-Firings that gate one tree take turns: each holds `.convoy/judge.lock` from just before
-its gate until its log line is written, and one that waits out its bound exits 2 like a
-gate that could not run, recorded as `busy`. The bound is at most 600 s and less when the
-firing's own gate needs the time: the wait and the gate's worst case (checks x
-`timeout_seconds`) must fit the 1800 s hook timeout with a 30 s margin, so a gate inside the
-1500 s budget waits at least 270 s and a gate whose worst case fills the timeout does not
-wait. On the judge's retry a lock still held lets the subagent stop without a verdict,
+A firing takes two turns, a slot of the machine as any gate and then the tree. The two waits share
+what the 1800 s leave after the margin, the checks' limits and those 15 s a check; the tree is left
+270 s of it, or half when there is not twice as much. So a gate of five checks at the full budget
+waits only about a minute and a half for a slot, and one whose worst case fills the timeout does not
+wait. When no slot comes free the gate runs beside the others. For the tree, a firing holds
+`.convoy/judge.lock` from just before its gate until its log line is written, and one that waits out
+its bound, at most 600 s, exits 2 like a gate that could not run, recorded as `busy`. On the judge's
+retry a lock still held lets the subagent stop without a verdict,
 recorded as `busy` with its own reason; count those lines to see how often a busy tree let a
 subagent through ungated. A lock left by a killed firing is taken over once the
 process it names is gone, or, when it names none, once it is ten seconds old. The lock orders judges. It does not make
@@ -548,7 +559,12 @@ check whose isolation is not backed (the run reports that identical defect at
 pre-flight — calling it a red would point a repair loop keyed on `independent_red` at
 a spec misconfiguration no repair can fix).
 
-And no workspace lock is taken. Convoy itself writes nothing to the tree — but the
+A gate that a check starts does not wait for the gate it runs in, which it knows by a variable of
+its environment: a check that clears its environment loses it, and a gate inside it waits until the
+check's limit.
+
+And no workspace lock is taken: a slot orders gates, and nothing else. Convoy itself writes nothing
+to the tree, unless `CONVOY_HOME` lies in it — but the
 check commands run in it and routinely do (caches, build output), so never gate a
 workspace a `convoy_run` is actively driving: beyond gating whatever that driver has
 checked out at that instant, the run's commit step stages the whole tree and can
@@ -575,7 +591,7 @@ least one entry.
 | `[governance.budgets]` | `implementation`, `review`, `fix` (USD numbers) | all three required; each must be **> 0** (a `0` budget is rejected — it would disable the spend cap) |
 | `[governance.tools]` | `implementation`, `review`, `fix` (arrays of tool names) | all three required; the per-role tool allow-list |
 | `[review]` | `blocking` (bool, optional, default `false`), `max_fix_attempts` (int) | `max_fix_attempts` bounds the repair loop (`0` = a blocking red halts immediately); `blocking` is reserved and optional — see "What blocks a merge" below |
-| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
+| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`) | the PR DAG |
 
 - **`model` vs `tier`, and where the lineup comes from.** Resolution order, strongest
@@ -617,10 +633,11 @@ least one entry.
   CLI only *warns* on a level it does not know and then runs at its own default, so an
   unchecked typo would leave the series file and the ledger both naming a level nothing ran
   at. The resolved value is recorded on each `spawn_complete` line.
-- **Required vs optional.** Every field in the table is required except twelve, which
+- **Required vs optional.** Every field in the table is required except thirteen, which
   default: `[[checks]].independent` (`false`), `[[checks]].asset` (`''`, unused),
   `[[checks]].repair_hint` (`''`, no hint), `[[checks]].phases` (`[]`, gates every PR),
-  `[[checks]].phases_from` (unset), `[[checks]].env` and `.pins` (`{}`),
+  `[[checks]].phases_from` (unset), `[[checks]].timeout_seconds` (unset, `[governance]`'s),
+  `[[checks]].env` and `.pins` (`{}`),
   `[[prs]].depends_on` (`[]`), `[[prs]].model` / `.tier` / `.effort` (unset, inherit
   `[governance]`), and `[review].blocking` (`false`, reserved).
   `[[checks]].name`/`run`/`blocking` are all required.
@@ -640,7 +657,8 @@ least one entry.
 - **`[governance.tools]`** entries are host Claude Code tool names (e.g. `Read`, `Edit`,
   `Write`, `Bash`, `Grep`, `Glob`); convoy passes the per-role allow-list through to the
   spawn unchanged.
-- **`timeout_seconds`** bounds each agent spawn and each gate check; a spawn that times
+- **`timeout_seconds`** bounds each agent spawn and each gate check without one of its own; a spawn
+  that times
   out is classified as an `infrastructure` halt.
 - **Checks** run as shell commands with the **workspace as their working directory**; a
   non-zero exit code is a red. The shell is the platform's: `cmd.exe` (through `COMSPEC`) on

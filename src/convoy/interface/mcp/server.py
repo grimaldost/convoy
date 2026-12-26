@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
@@ -46,6 +47,7 @@ from convoy.interface.gate_service import (
     gate_usage_envelope,
     judged_target,
     load_gate_spec_file,
+    machine_slots,
     oracles_root_for,
     refusal_reason,
     resolve_gate_spec,
@@ -363,6 +365,7 @@ def _gate_impl(
     brief: bool,
     log_dir: str | None,
     checks: list[str],
+    left: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Resolve and load the gate spec, run the checks once, shape a result (sync).
 
@@ -373,6 +376,8 @@ def _gate_impl(
     caller mistake.
     With no ``series_file`` the project spec is discovered from the workspace (the
     tool has no meaningful cwd of its own), the same rule as ``convoy gate``.
+    *left* is set once nobody waits for the answer: a gate that still waits for its slot then
+    runs no check. About its wait nothing is written to stderr; the answer has it.
     """
     try:
         # Once, before anything runs: a relative path must not be read again after a check
@@ -406,6 +411,7 @@ def _gate_impl(
             names=tuple(checks),
             recorder=recorder,
             tree_facts=True,
+            turn=machine_slots(os.environ, left=left).turn,
         )
     except (GateUsageError, OSError) as exc:
         return gate_usage_envelope(
@@ -423,7 +429,7 @@ async def convoy_gate(
         Field(
             description=(
                 'Absolute path to the tree to gate — the workspace the check commands run '
-                'in. Convoy writes nothing there, creates no branch and takes no lock, but the '
+                'in. Convoy writes nothing there, creates no branch and does not lock it, but the '
                 'check commands themselves run in the tree and may write (caches, build '
                 'output) — so never gate a workspace a convoy_run is actively driving: '
                 'its commit step stages the whole tree and can commit gate artifacts '
@@ -517,6 +523,7 @@ async def convoy_gate(
     implementer changed that file) and a
     record of what ran (``command``, ``definition``, a digest of what the file says the check is,
     ``env_names``, the sorted names the file set in its environment and never a value,
+    ``timeout_seconds``, the limit the check had,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
     ``output_truncated``, true when that tail leaves output out, and ``output_path``, the file with
     all of it), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
@@ -525,14 +532,18 @@ async def convoy_gate(
     checks ran under and the host's ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system),
     ``advisories``
     (located ``{kind, where, message}`` items; a
-    ``spec`` one for each top-level name or check key convoy does not read; on Windows ``shell``
+    ``spec`` one for each top-level name or check key convoy does not read, and for a key of the
+    machine's settings it does not read; on Windows ``shell``
     advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
     ``PATH``) and for a check opening with ``sh ``,
-    ``bash `` or ``env ``; and a ``record`` advisory when the run's folder is absent or lacks a
-    file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
-    UTC), ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a
-    claim that the working tree was clean), ``tree`` (its tree hash), ``path_in_tree`` (the
-    workspace's folder in it, empty for the top) and ``clean`` (whether git
+    ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
+    file; and a ``slot`` one when the gate ran beside another or the machine's settings are wrong),
+    ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
+    UTC), ``waited_s`` (the seconds the call waited for another gate before its checks started, 0
+    when it did not, ``null`` when it ran without a slot), ``head`` (the workspace's ``HEAD``
+    commit at gate time, ``null`` outside git; not a claim that the working tree was clean),
+    ``tree`` (its tree hash), ``path_in_tree`` (the workspace's folder in it, empty for the top)
+    and ``clean`` (whether git
     reported no change before the first check and none after the last, ``null`` when it could not
     say), ``left_out`` (the checks of the file this run did not select), the CLI-equivalent
     ``exit_code`` (0 green — a non-blocking red advises without blocking — 1 blocking red), and
@@ -546,10 +557,20 @@ async def convoy_gate(
     folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
     ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
     dropped or is ``brief``: only the full answer names the folder otherwise.
+
+    WAITING: gates of one machine take turns, one at a time by default, so a call may wait for
+    another gate to end before its checks start. The wait counts towards what your client allows a
+    call and not towards a check's limit. A call cancelled while it waits runs no check.
     """
-    return await asyncio.to_thread(
-        _gate_impl, workspace, series_file, phases or [], brief, log_dir, checks or []
-    )
+    left = threading.Event()
+    try:
+        return await asyncio.to_thread(
+            _gate_impl, workspace, series_file, phases or [], brief, log_dir, checks or [], left
+        )
+    finally:
+        # A cancelled call, or a server that is shutting down, ends the wait above and not the
+        # thread, which may still stand in the queue.
+        left.set()
 
 
 async def convoy_init(

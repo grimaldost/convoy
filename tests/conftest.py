@@ -3,9 +3,10 @@
 No unit test may reach a real agent spawn or a real credential, or leave files behind. Five
 autouse guards hold this. Three keep a test off the developer's real state, one per path to it:
 
-- **The convoy home** is pinned to a per-test directory under ``tmp_path``, and the trusted-roots,
-  gate-spec and session-project variables are cleared, so no test reads or writes the real trust
-  list or oracles, and a run started inside a session sees no project of that session's.
+- **The convoy home** is pinned to a per-test directory, and the trusted-roots, gate-spec,
+  session-project and gate-slot variables are cleared, so no test reads or writes the real trust
+  list or oracles or waits for a gate of the machine, a run started inside a session sees no
+  project of that session's, and one started by a gate gives the answers it gives outside one.
 - **The Claude config dir** (``CLAUDE_CONFIG_DIR``) is pinned to an empty per-test directory, so
   the seat probe's free credential check never reads the developer's real one.
 - **The folder gates record in** (``CONVOY_GATE_LOG_ROOT``) is one of the test session's own, so
@@ -51,15 +52,21 @@ _REAL_BINARY = Path(_real).resolve() if _real else None
 
 
 @pytest.fixture(autouse=True)
-def _no_real_convoy_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Every test reads and writes its trust list and oracles under ``tmp_path``.
+def _no_real_convoy_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Every test has a convoy home of its own, with its trust list, oracles and gate slots.
 
     Three scaffold tests once wrote pytest temp paths into the developer's real
     ``~/.convoy/hook-trust.toml`` — live trust entries at re-creatable paths. The home is
     pinned suite-wide so no test can reach the real one again. A host that sets no session
-    project is the suite's default on every machine: a test that wants one sets it.
+    project is the suite's default on every machine: a test that wants one sets it. So is one
+    that says nothing about the slots, also when the suite itself runs as a check of a gate.
     """
-    monkeypatch.setenv('CONVOY_HOME', str(tmp_path / '.convoy-home'))
+    # Beside ``tmp_path``, not inside it: many tests gate that folder, and a gate writes here.
+    monkeypatch.setenv('CONVOY_HOME', str(tmp_path_factory.mktemp('convoy-home')))
+    for name in ('CONVOY_GATE_SLOTS', 'CONVOY_GATE_WAIT_SECONDS', 'CONVOY_GATE_RUN'):
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv('CONVOY_TRUSTED_ROOTS', raising=False)
     monkeypatch.delenv('CONVOY_GATE_SPEC', raising=False)
     monkeypatch.delenv('CONVOY_PROJECT_DIR', raising=False)

@@ -51,7 +51,7 @@ async def _drive(demo: Path, gate_spec: Path) -> tuple[set[str], dict[str, dict[
     params = StdioServerParameters(
         command=sys.executable,
         args=['-m', 'convoy.interface.mcp'],
-        env={'CONVOY_GATE_LOG_ROOT': os.environ['CONVOY_GATE_LOG_ROOT']},
+        env={name: os.environ[name] for name in ('CONVOY_GATE_LOG_ROOT', 'CONVOY_HOME')},
     )
     async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
         await session.initialize()

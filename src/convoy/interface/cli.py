@@ -17,6 +17,7 @@ from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
+    GateSpec,
     Series,
     SpecError,
     load_gate_spec,
@@ -37,7 +38,6 @@ from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
-    JUDGE_MIN_WAIT_SECONDS,
     advisory_only_detail,
     find_gate_spec,
     gate_brief_envelope,
@@ -48,6 +48,7 @@ from convoy.interface.gate_service import (
     gated_tree,
     judged_target,
     load_gate_spec_file,
+    machine_slots,
     oracles_root_for,
     resolve_gate_spec,
     run_gate,
@@ -56,8 +57,9 @@ from convoy.interface.gate_service import (
     working_tree_of,
 )
 from convoy.interface.git import Git, GitError
-from convoy.interface.hook import run_hook
+from convoy.interface.hook import run_hook, slot_wait_seconds, time_to_spare
 from convoy.interface.preflight_probe import check_pins, preflight
+from convoy.interface.proc import DRAIN_LIMIT_SECONDS, KILL_LIMIT_SECONDS
 from convoy.interface.reporter import NullReporter, Reporter, StderrReporter
 from convoy.interface.run_service import (
     PreflightError,
@@ -239,43 +241,68 @@ def _validate_gate_only_or_exit(
     if problems:
         say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
-    warning = _gate_budget_warning(len(spec.checks), spec.timeout_seconds)
+    warning = _gate_budget_warning(spec)
     if warning:
         say(warning)
     typer.echo('ok (gate-only)')
 
 
-def _gate_budget_warning(checks: int, timeout_seconds: int) -> str:
-    """The advisory for a gate whose worst case passes the budget, or ``''``.
+# With less than this for its two waits, a firing of the hook hardly ever meets the end of
+# another gate.
+_LEAST_WAIT_SECONDS = 60
 
-    The threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into
-    and the hook plans its wait against, not the bare hook timeout: a gate between the two
-    fits the timeout but leaves a firing that finds the tree busy too little time to wait.
+
+def _gate_budget_warning(spec: GateSpec) -> str:
+    """The advisory for a gate that leaves a firing of the hook too little time, or ``''``.
+
+    One threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into, not
+    the bare hook timeout: a gate between the two fits the timeout but leaves a firing that
+    finds another gate running little time to wait, or none. How much is the hook's own plan
+    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file. It keeps time to
+    end each check, so many short ones may use it up inside the budget: the other threshold is
+    ``_LEAST_WAIT_SECONDS`` of it.
 
     The hook consequence is stated conditionally: only the project's own spec ever runs
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
     argument, is bounded by its checks' own timeouts alone.
     """
-    worst_case = checks * timeout_seconds
-    if worst_case <= GATE_BUDGET_SECONDS:
+    worst_case = spec.worst_case_seconds
+    spare = time_to_spare(worst_case, len(spec.checks))
+    over = worst_case > GATE_BUDGET_SECONDS
+    if not over and spare >= _LEAST_WAIT_SECONDS:
         return ''
     found = (
-        f'warning: {checks} checks x timeout_seconds = {timeout_seconds} is {worst_case} s, '
-        f'over the {GATE_BUDGET_SECONDS} s a gate may use of the {HOOK_TIMEOUT_SECONDS} s '
-        'hook timeout'
+        f'warning: the limits of the {len(spec.checks)} check(s) add up to {worst_case} s, '
+        f'{"over" if over else "within"} the {GATE_BUDGET_SECONDS} s a gate may use of the '
+        f'{HOOK_TIMEOUT_SECONDS} s hook timeout'
     )
+    if not over:
+        found += f', but their number leaves a firing less than {_LEAST_WAIT_SECONDS} s to wait'
     if worst_case > HOOK_TIMEOUT_SECONDS:
         consequence = 'Claude Code kills a hook that outlasts the timeout without a word'
     else:
+        ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
         consequence = (
-            f'the rest holds {HOOK_MARGIN_SECONDS} s for the hook itself and at least '
-            f'{JUDGE_MIN_WAIT_SECONDS} s for a firing to wait while another firing gates the '
-            'same tree, so with this gate such a firing waits less, or not at all, and gives up'
+            f'the rest holds {HOOK_MARGIN_SECONDS} s for the hook itself and {ending:g} s to end '
+            'checks that pass their limit, so '
         )
+        if spare:
+            consequence += (
+                f'a firing can wait {spare:g} s in all: {slot_wait_seconds(spare):g} s for a slot '
+                'of the machine, after which it runs its gate without one, and at least '
+                f'{spare - slot_wait_seconds(spare):g} s for another firing that gates the same '
+                'tree, after which it gives up'
+            )
+        else:
+            consequence += (
+                'a firing does not wait: it runs beside another gate of the machine, and gives '
+                'up when another firing gates the same tree'
+            )
     return (
         f"{found}: if this file is the project's hook spec, {consequence}. "
         'A file only ever given to convoy_gate, or to `convoy gate` as an argument, never '
-        'runs under the hook timeout. Lower timeout_seconds or split the checks.'
+        'runs under the hook timeout. Lower timeout_seconds, or have fewer checks in the file: '
+        'merge short ones, or move some to another file.'
     )
 
 
@@ -594,7 +621,14 @@ def gate(
     the run's own: 0 green (a non-blocking red advises without blocking), 1 blocking
     red, 3 usage. The run leaves a folder outside the workspace with each check's whole
     output (``--log-dir``); a gate that is stopped leaves its finished checks there.
-    Convoy writes nothing to the workspace and takes no lock — but the
+
+    One gate of this user runs at a time on a machine unless its settings say otherwise
+    (``CONVOY_GATE_SLOTS``, or ``slots`` under ``[gate]`` in ``~/.convoy/machine.toml``). A gate
+    that finds another one running waits, without a limit unless one is set
+    (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
+    and how long it waited, and reports the wait in ``waited_s``.
+
+    Convoy writes nothing to the workspace and does not lock it — but the
     check commands run in the tree and may write (caches, build output), so do not gate
     a workspace a ``convoy run`` is actively driving: beyond gating whatever that
     driver has checked out, the run's commit step stages the whole tree and can commit
@@ -661,6 +695,7 @@ def gate(
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir, tell=say)
     try:
+        slots = machine_slots(os.environ, tell=say)
         outcome = run_gate(
             spec,
             target,
@@ -668,6 +703,7 @@ def gate(
             names=tuple(check or ()),
             recorder=recorder,
             tree_facts=True,
+            turn=slots.turn,
         )
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
@@ -1274,7 +1310,9 @@ def hook() -> None:
     the judged tree when it is not the one the agent worked in. A gate that cannot run is
     exit 2 with a one-line reason, and so is a firing that waits out its bound for
     another firing gating the same tree (``.convoy/judge.lock``): up to 600 s, less when
-    its own gate's worst case needs the time. A ``[convoy-phase: <tag>]`` marker in the
+    its own gate's worst case needs the time. Before that it waits for a slot of the
+    machine, as ``convoy gate`` does but no longer than its timeout leaves, and runs its gate
+    without one when none came free. A ``[convoy-phase: <tag>]`` marker in the
     subagent's brief scopes the gate. Every firing appends one JSON line to
     ``.convoy/hook.log`` (a worktree's, to its anchor's). Exit codes are the hook
     protocol's (0 silent, 2 feedback), not convoy's.

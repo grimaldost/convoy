@@ -16,7 +16,7 @@ HANG_GUARD_SECONDS = 120.0
 
 @dataclass
 class LockClock:
-    """Stands in for the ``time`` module inside ``workspace_lock``, and nowhere else.
+    """Stands in for the ``time`` module inside one module that waits, and nowhere else.
 
     It moves only when the lock code sleeps. ``on_first_sleep`` is what happens in the world
     while the first waiter waits. ``wall`` is compared with file modification times: real
@@ -34,10 +34,15 @@ class LockClock:
     def time(self) -> float:
         return self.wall()
 
+    def time_ns(self) -> int:
+        return int(self.wall() * 1e9)
+
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
-        assert self.now < 86_400, 'the wait never ended'
+        # Twice the hook timeout, the longest any scripted wait may plan for. It bounds the time
+        # and not the number of looks: a short poll looks thousands of times in a sound wait.
+        assert self.now < 3_600, 'the wait never ended'
         event, self.on_first_sleep = self.on_first_sleep, None
         if event is not None:
             event()
@@ -71,10 +76,6 @@ def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], obj
         return real_ends_within(child, readers, seconds)
 
     monkeypatch.setattr(proc_module, '_ends_within', ends_within)
-
-
-# The same function under the name the tests of checks alone use.
-start_check_timeouts_when = start_timeouts_when
 
 
 def let_the_kill_finish(monkeypatch: pytest.MonkeyPatch, *, drain_seconds: float) -> None:

@@ -106,16 +106,18 @@ git invocation carries the hermetic flags (`core.fsmonitor=false`,
 *Why:* under a stdio MCP server, a child that inherits the JSON-RPC stdin — or a
 git background daemon holding an inherited pipe — hangs the client forever.
 
-*Enforced by:* per-site discipline at the six launch sites (`interface/proc.py`
+*Enforced by:* per-site discipline at the seven launch sites (`interface/proc.py`
 for gate checks and the kill helper, `interface/git.py`, `interface/tree_probe.py`,
-`interface/scaffold.py`, `interface/headless_spawn.py`, `interface/hook_guard.py`).
+`interface/scaffold.py`, `interface/headless_spawn.py`, `interface/detached.py`,
+`interface/hook_guard.py`).
 Gate checks, git, the tree probe and the scaffold are verified end-to-end by
 `tests/test_mcp_stdio_integration.py`, which drives the tools
 over a real stdio server subprocess and asserts they return. It calls `convoy_run` only as a
 dry run, so it reaches no agent spawn, and no check in it times out, so it reaches no kill
 helper: that one is held by review. For the spawn, `tests/test_headless_spawn.py` runs a stub
 agent that reads its stdin to the end and asserts that it finishes; the spawn itself asserts
-that the pipe is there before it closes it. The guard runs as a hook
+that the pipe is there before it closes it. For a detached run, `tests/test_detached.py` asserts
+the streams it is launched with. The guard runs as a hook
 script, not under the server, and `tests/test_hook_guard.py` runs the script as a
 subprocess through to a real `convoy hook` and checks the exact bytes a delegate process
 reads from its stdin pipe.

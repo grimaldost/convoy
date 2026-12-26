@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -65,6 +66,25 @@ def test_a_hang_times_out_and_the_detail_says_only_that(
     (result,) = runner.run(tmp_path, [_check('hang', command)])
     assert result.passed is False
     assert result.detail == 'timed out after 1s'
+
+
+def test_the_limit_of_a_check_replaces_the_runners(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    hang = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
+    checks = [replace(_check('own', hang), timeout_seconds=1), _check('plain', 'exit 0')]
+    runner = SubprocessGateRunner(timeout_seconds=HANG_GUARD_SECONDS * 2)
+    own, plain = runner.run(tmp_path, checks)
+    assert (own.timed_out, own.detail) == (True, 'timed out after 1s')
+    assert (own.timeout_seconds, plain.timeout_seconds) == (1, HANG_GUARD_SECONDS * 2)
+
+
+def test_a_check_that_never_ran_still_names_the_limit_it_had(tmp_path: Path) -> None:
+    (tmp_path / 'oracle.py').write_text('', encoding='utf-8')
+    check = replace(_check('oracle', 'exit 0'), independent=True, asset=str(tmp_path / 'oracle.py'))
+    (result,) = SubprocessGateRunner(timeout_seconds=9).run(tmp_path, [check])
+    assert (result.duration_s, result.timeout_seconds) == (None, 9)
 
 
 def test_a_timeout_with_a_survivor_says_so_and_the_next_check_runs(
@@ -200,6 +220,16 @@ def test_gate_env_strips_the_mismatch_variables() -> None:
     assert 'VIRTUAL_ENV' not in env
     assert 'VIRTUAL_ENV_PROMPT' not in env
     assert 'UV_PROJECT' not in env
+
+
+@pytest.mark.parametrize('windows', [True, False])
+def test_what_convoy_tells_a_check_stands_over_the_file(windows: bool) -> None:
+    host = {'TOLD': 'host', 'GONE': 'host', 'KEPT': 'host'}
+    by_file = {'told': 'file', 'gone': 'file'}
+    env = gate_env(host, by_file, windows=windows, last={'TOLD': 'convoy', 'GONE': None})
+    # Where names differ in case alone, Windows has one variable and POSIX two.
+    beside = {} if windows else by_file
+    assert env == {'KEPT': 'host', 'TOLD': 'convoy', **beside}
 
 
 def test_gate_env_inherits_everything_else_unchanged() -> None:

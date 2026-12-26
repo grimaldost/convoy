@@ -90,9 +90,11 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
   the graph of `[[prs]]` is broken, when a check lists a tag no `[[prs]]` declares, or when a
   blocking check with the key would leave out a PR that `depends_on` a reached one.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
-- `timeout_seconds` is read from `[governance]` and bounds each check (default 300). The
-  checks together should fit the gate budget of 1500 s, because Claude Code kills a hook at
-  1800 s and says nothing; `convoy validate` warns past it.
+- `timeout_seconds` in `[governance]` bounds each check (default 300), and on a check it
+  replaces that value for the check. The limits together should fit the gate budget of 1500 s,
+  because Claude Code kills a hook at
+  1800 s and says nothing; `convoy validate` warns past it, and when the checks leave a firing less
+  than 60 s to wait.
 
 To start from the project's own toolchain instead of by hand, `convoy gate --init` scaffolds
 `.convoy/gate.toml` (and a `.gitignore` for the hook's log and locks) from what it finds, and
@@ -363,8 +365,10 @@ To use it:
   did not name. No message from convoy asks for it there; the advice names the project.
 - Give each parallel writer its own worktree. Writers that share one checkout are not safe: the
   judge lock makes their gates take turns, but each gate judges whatever the others have half
-  written. Worktrees judged by the project's spec each take a judge lock of their own, so they do
-  not wait for each other.
+  written. Worktrees judged by the project's spec each take a judge lock of their own, but all gates
+  of the machine share its slots, one by default. A gate that finds none waits for as long as the
+  hook timeout leaves it and then runs beside the others. When the machine can carry several suites,
+  set `[gate] slots` ([02-formats.md](../design/02-formats.md), "One gate at a time").
 
 The cases in which the agent's work is not judged:
 

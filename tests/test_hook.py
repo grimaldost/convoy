@@ -13,7 +13,8 @@ import re
 import subprocess
 import sys
 import threading
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,14 +29,17 @@ import convoy.interface.gate_scaffold as gate_scaffold
 import convoy.interface.hook as hook_module
 from convoy import __version__
 from convoy.core.spec import DEFAULT_GATE_TIMEOUT_SECONDS, Check
+from convoy.interface import gate_slot
 from convoy.interface.gate_scaffold import Toolchain, scaffold_gate
 from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
     JUDGE_MIN_WAIT_SECONDS,
+    machine_slots,
     trust_project,
 )
+from convoy.interface.gate_slot import Turn
 from convoy.interface.hook import (
     HOOK_EXIT_FEEDBACK,
     HOOK_EXIT_SILENT,
@@ -46,6 +50,7 @@ from convoy.interface.hook import (
     read_transcript,
     run_hook,
 )
+from convoy.interface.proc import DRAIN_LIMIT_SECONDS, KILL_LIMIT_SECONDS
 from convoy.interface.workspace_lock import judge_lock, lock_path
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'hooks'
@@ -973,23 +978,38 @@ class _GateProbe:
         assert self.finished.wait(HANG_GUARD_SECONDS), 'the holder never finished'
 
 
+def _two_slots(env: dict[str, str]) -> dict[str, str]:
+    """For two firings that are to meet at the judge lock, which comes after the slot."""
+    return {**env, 'CONVOY_GATE_SLOTS': '2'}
+
+
+def _another_gate(env: dict[str, str]) -> AbstractContextManager[Turn]:
+    """A gate of the machine that holds its one slot for the ``with`` block."""
+    return machine_slots({'CONVOY_HOME': env['CONVOY_HOME']}).turn('another', Path('/another'))
+
+
 def _probe_the_gate(monkeypatch: pytest.MonkeyPatch) -> _GateProbe:
     probe = _GateProbe()
     real_run_gate = hook_module.run_gate
 
-    def probing(spec: Any, workspace: Path, phases: tuple[str, ...] = ()) -> Any:
-        with probe.guard:
-            probe.active += 1
-            probe.peak = max(probe.peak, probe.active)
-            if probe.active > 1:
-                probe.let_go.set()
-        probe.entered.set()
-        try:
-            assert probe.let_go.wait(HANG_GUARD_SECONDS), 'nothing let the holder go'
-            return real_run_gate(spec, workspace, phases)
-        finally:
-            with probe.guard:
-                probe.active -= 1
+    def probing(spec: Any, workspace: Path, phases: tuple[str, ...], *, turn: Any) -> Any:
+        @contextmanager
+        def probed(series_id: str, judged: Path) -> Iterator[Turn]:
+            with turn(series_id, judged) as granted:
+                with probe.guard:
+                    probe.active += 1
+                    probe.peak = max(probe.peak, probe.active)
+                    if probe.active > 1:
+                        probe.let_go.set()
+                probe.entered.set()
+                try:
+                    assert probe.let_go.wait(HANG_GUARD_SECONDS), 'nothing let the holder go'
+                    yield granted
+                finally:
+                    with probe.guard:
+                        probe.active -= 1
+
+        return real_run_gate(spec, workspace, phases, turn=probed)
 
     monkeypatch.setattr(hook_module, 'run_gate', probing)
     return probe
@@ -1015,29 +1035,35 @@ def _fire_in_thread(
     return thread
 
 
+@pytest.mark.parametrize('slot_held', [False, True], ids=['two slots', 'no slot to have'])
 def test_two_judges_in_one_tree_take_turns_and_the_log_stays_whole(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slot_held: bool
 ) -> None:
+    """The judge lock orders them where the slot does not, also when neither got a slot."""
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
-    env = _env_trusting(tmp_path, root)
+    env = _two_slots(_env_trusting(tmp_path, root))
+    if slot_held:
+        env |= {'CONVOY_GATE_SLOTS': '1', 'CONVOY_GATE_WAIT_SECONDS': '0'}
     clock = script_the_lock_clock(monkeypatch)
     probe = _probe_the_gate(monkeypatch)
     # Whichever firing finds the lock taken lets the other one finish while it waits.
     clock.on_first_sleep = probe.let_the_holder_finish
     codes: dict[str, int] = {}
-    threads = [
-        _fire_in_thread(_writer_stop(tmp_path, root, agent), env, codes, agent, probe)
-        for agent in ('agent-a', 'agent-b')
-    ]
-    for thread in threads:
-        thread.join(timeout=HANG_GUARD_SECONDS)
-        assert not thread.is_alive()
+    with _another_gate(env) if slot_held else nullcontext():
+        threads = [
+            _fire_in_thread(_writer_stop(tmp_path, root, agent), env, codes, agent, probe)
+            for agent in ('agent-a', 'agent-b')
+        ]
+        for thread in threads:
+            thread.join(timeout=HANG_GUARD_SECONDS)
+            assert not thread.is_alive()
     assert codes == {'agent-a': HOOK_EXIT_SILENT, 'agent-b': HOOK_EXIT_SILENT}
     assert probe.peak == 1, 'two firings ran the gate in one tree at the same time'
     lines = _log_lines(root)  # every line parses as JSON, or this raises
     assert sorted(line['agent_id'] for line in lines) == ['agent-a', 'agent-b']
     assert {line['outcome'] for line in lines} == {'completed'}
+    assert [line['waited_s'] for line in lines] == ([None, None] if slot_held else [0, 0])
 
 
 def test_a_judge_that_waits_out_the_bound_exits_2_and_nothing_interleaves(
@@ -1045,7 +1071,7 @@ def test_a_judge_that_waits_out_the_bound_exits_2_and_nothing_interleaves(
 ) -> None:
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
-    env = _env_trusting(tmp_path, root)
+    env = _two_slots(_env_trusting(tmp_path, root))
     clock = script_the_lock_clock(monkeypatch)
     probe = _probe_the_gate(monkeypatch)
     codes: dict[str, int] = {}
@@ -1160,10 +1186,15 @@ def test_a_scaffolded_tree_stays_clean_while_a_judge_holds_its_lock(
     seen: list[str] = []
     real_run_gate = hook_module.run_gate
 
-    def probing(spec: Any, workspace: Path, phases: tuple[str, ...] = ()) -> Any:
-        assert (root / '.convoy' / hook_module.JUDGE_LOCK_NAME).exists()
-        seen.append(git('status', '--porcelain', '--untracked-files=all'))
-        return real_run_gate(spec, workspace, phases)
+    def probing(spec: Any, workspace: Path, phases: tuple[str, ...], *, turn: Any) -> Any:
+        @contextmanager
+        def looking(series_id: str, judged: Path) -> Iterator[Turn]:
+            with turn(series_id, judged) as granted:
+                assert (root / '.convoy' / hook_module.JUDGE_LOCK_NAME).exists()
+                seen.append(git('status', '--porcelain', '--untracked-files=all'))
+                yield granted
+
+        return real_run_gate(spec, workspace, phases, turn=looking)
 
     monkeypatch.setattr(hook_module, 'run_gate', probing)
     run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
@@ -1171,22 +1202,100 @@ def test_a_scaffolded_tree_stays_clean_while_a_judge_holds_its_lock(
     assert git('status', '--porcelain', '--untracked-files=all') == ''
 
 
+# Red when two run at once. It stays a moment, so that a second one would meet it.
+_ALONE = """\
+import os, sys, time
+os.close(os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+time.sleep(0.5)
+os.unlink(sys.argv[1])
+"""
+
+
+def test_two_hook_processes_in_one_tree_are_both_judged_while_another_gate_has_the_slot(
+    tmp_path: Path,
+) -> None:
+    """The tests above fire from threads and on a scripted clock; these are the real thing."""
+    root, script = tmp_path / 'proj', tmp_path / 'alone.py'
+    script.write_text(_ALONE, encoding='utf-8')
+    _project(root, _check('alone', f'"{sys.executable}" "{script}" "{tmp_path / "inside"}"'))
+    env = _env_trusting(tmp_path, root)
+    firings: list[subprocess.Popen[bytes]] = []
+    with _another_gate(env):
+        try:
+            for agent in ('agent-a', 'agent-b'):
+                event = tmp_path / f'{agent}.json'
+                event.write_bytes(_writer_stop(tmp_path, root, agent))
+                with event.open('rb') as stdin:
+                    firing = subprocess.Popen(
+                        [sys.executable, '-m', 'convoy', 'hook'],
+                        stdin=stdin,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        env={**os.environ, **env, 'CONVOY_GATE_WAIT_SECONDS': '1'},
+                    )
+                firings.append(firing)
+            said = [firing.communicate(timeout=HANG_GUARD_SECONDS)[1] for firing in firings]
+        finally:
+            for firing in firings:
+                firing.kill()
+                firing.communicate()
+    assert said == [b'', b'']
+    assert [firing.returncode for firing in firings] == [HOOK_EXIT_SILENT] * 2
+    lines = sorted(_log_lines(root), key=lambda line: line['agent_id'])
+    facts = [(line['agent_id'], line['outcome'], line['waited_s']) for line in lines]
+    assert facts == [('agent-a', 'completed', None), ('agent-b', 'completed', None)]
+
+
 def test_the_judge_waits_a_third_of_the_hook_timeout() -> None:
     """The docs state the bound as 600 s; this keeps the number and the constant together."""
     assert hook_module.JUDGE_WAIT_SECONDS == hook_module.HOOK_TIMEOUT_SECONDS / 3 == 600
 
 
-@pytest.mark.parametrize('worst_case', [0, 1, 300, 1200, 1500, 1769, 1770, 1800, 5400])
-def test_the_wait_and_the_gate_together_fit_the_hook_timeout(worst_case: int) -> None:
-    """A waiter that gets the lock after the whole wait still has its gate's worst case left."""
-    wait = hook_module.judge_wait_seconds(worst_case)
-    assert 0 <= wait <= hook_module.JUDGE_WAIT_SECONDS
-    if worst_case <= hook_module.HOOK_TIMEOUT_SECONDS - hook_module.HOOK_MARGIN_SECONDS:
-        assert (
-            wait + worst_case <= hook_module.HOOK_TIMEOUT_SECONDS - hook_module.HOOK_MARGIN_SECONDS
-        )
+def _plan(limits: list[int], spent: float = 0.0) -> tuple[float, float]:
+    """The longest wait for a slot, and for the judge lock after it, for checks of these limits."""
+    spare = hook_module.time_to_spare(sum(limits), len(limits), spent)
+    slot = hook_module.slot_wait_seconds(spare)
+    after = hook_module.time_to_spare(sum(limits), len(limits), spent + slot)
+    return slot, hook_module.judge_wait_seconds(after)
+
+
+@pytest.mark.parametrize('spent', [0.0, 12.5, 400.0])
+@pytest.mark.parametrize(
+    'limits', [[300] * 5, [1], [300], [60] * 20, [1, 1200, 7], [1754], [1] * 105, [250] * 6]
+)
+def test_the_waits_and_the_slowest_gate_together_fit_the_hook_timeout(
+    limits: list[int], spent: float
+) -> None:
+    """Every check passes its limit, its kill is slow and something survives it.
+
+    Five checks of 300 s after the longest wait for the judge lock alone took 270 + 5 x 315 =
+    1845 s once, more than the 1800 s after which Claude Code kills the hook without a word.
+    """
+    slot, judge = _plan(limits, spent)
+    assert slot >= 0 and judge >= 0
+    gate = sum(limit + KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS for limit in limits)
+    if spent + gate + HOOK_MARGIN_SECONDS <= hook_module.HOOK_TIMEOUT_SECONDS:
+        total = HOOK_MARGIN_SECONDS + spent + slot + judge + gate
+        assert total <= hook_module.HOOK_TIMEOUT_SECONDS
     else:
-        assert wait == 0
+        assert (slot, judge) == (0, 0)
+
+
+@pytest.mark.parametrize('limits', [[1800], [1770], [300] * 6, [10**400]])
+def test_a_gate_that_fills_the_hook_timeout_leaves_no_time_to_wait(limits: list[int]) -> None:
+    assert _plan(limits) == (0, 0)
+
+
+def test_the_judge_lock_is_left_its_least_wait_or_half_of_the_time() -> None:
+    # One check of 300 s leaves 1455 s, of which the judge lock keeps its 270.
+    assert _plan([300]) == (1455 - JUDGE_MIN_WAIT_SECONDS, JUDGE_MIN_WAIT_SECONDS)
+    # Five of them leave 195 s, about a minute and a half for each wait.
+    assert _plan([300] * 5) == (97.5, 97.5)
+    # On both sides of twice the least wait.
+    assert _plan([1770 - 15 - 541]) == (271, 270)
+    assert _plan([1770 - 15 - 539]) == (269.5, 269.5)
+    # What the slot did not use is there for the judge lock, up to its own bound.
+    assert hook_module.judge_wait_seconds(hook_module.time_to_spare(300, 1)) == 600
 
 
 def test_a_gate_that_fills_the_hook_timeout_does_not_wait_for_the_lock(
@@ -1224,9 +1333,10 @@ def test_the_gate_budget_leaves_the_margin_and_the_minimum_wait() -> None:
     assert hook_module.HOOK_MARGIN_SECONDS == HOOK_MARGIN_SECONDS
 
 
-@pytest.mark.parametrize('worst_case', [0, 1, 300, 1200, 1499, 1500])
-def test_a_gate_inside_the_budget_leaves_a_firing_the_minimum_wait(worst_case: int) -> None:
-    assert hook_module.judge_wait_seconds(worst_case) >= JUDGE_MIN_WAIT_SECONDS
+@pytest.mark.parametrize('checks', [1, 5, 10])
+def test_a_gate_at_the_budget_leaves_a_firing_time_for_both_waits(checks: int) -> None:
+    slot, judge = _plan([GATE_BUDGET_SECONDS // checks] * checks)
+    assert slot >= 60 and judge >= 60
 
 
 def _six_check_scaffold(
@@ -1264,6 +1374,7 @@ def test_two_judges_under_the_six_check_scaffold_take_turns(
     running, let the subagent stop without a gate.
     """
     root, env = _six_check_scaffold(tmp_path, monkeypatch)
+    env = _two_slots(env)
     clock = script_the_lock_clock(monkeypatch)
     probe = _probe_the_gate(monkeypatch)
     clock.on_first_sleep = probe.let_the_holder_finish
@@ -1283,6 +1394,126 @@ def test_two_judges_under_the_six_check_scaffold_take_turns(
     by_agent = {line['agent_id']: line for line in _log_lines(root)}
     assert by_agent['agent-a']['outcome'] == by_agent['agent-b']['outcome'] == 'completed'
     assert by_agent['agent-b']['counts'] == {'selected': 6, 'passed': 6, 'failed': 0}
+
+
+# --- the slot of the machine comes first ----------------------------------------------------
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> LockClock:
+    """One clock for both waits and for the hook's own plan. It moves only while one waits."""
+    scripted = script_the_lock_clock(monkeypatch)
+    monkeypatch.setattr(gate_slot, 'time', scripted)
+    monkeypatch.setattr(hook_module, 'time', scripted)
+    return scripted
+
+
+def test_a_firing_waits_for_the_slot_without_the_judge_lock_and_logs_the_wait(
+    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    locked: list[bool] = []
+    with ExitStack() as other:
+        other.enter_context(_another_gate(env))
+
+        def release() -> None:
+            locked.append((root / '.convoy' / hook_module.JUDGE_LOCK_NAME).exists())
+            other.close()
+
+        clock.on_first_sleep = release
+        code = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+    assert locked == [False], 'the firing held the judge lock while it waited for a slot'
+    assert code == HOOK_EXIT_SILENT
+    assert capsys.readouterr().err == ''
+    (line,) = _log_lines(root)
+    assert line['outcome'] == 'completed'
+    assert line['waited_s'] == pytest.approx(clock.now)
+    assert line['gate_ms'] == 0, 'the time of the gate has the wait in it'
+    assert line['advisories'] == []
+
+
+def test_a_firing_whose_slot_wait_passes_is_judged_without_a_slot(
+    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    with _another_gate(env):
+        code = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+    assert code == HOOK_EXIT_SILENT
+    assert capsys.readouterr().err == ''
+    assert clock.now == pytest.approx(_plan([300])[0])
+    (line,) = _log_lines(root)
+    assert (line['outcome'], line['waited_s'], line['gate_ms']) == ('completed', None, 0)
+    assert [advisory['kind'] for advisory in line['advisories']] == ['slot']
+
+
+def test_a_firing_waits_no_longer_than_the_machine_says(tmp_path: Path, clock: LockClock) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_WAIT_SECONDS': '3'}
+    with _another_gate(env):
+        assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    assert clock.now == pytest.approx(3)
+
+
+def test_the_judge_lock_gets_what_the_slot_wait_left(tmp_path: Path, clock: LockClock) -> None:
+    """Both are held to the end: the two waits together stay inside the plan."""
+    root = tmp_path / 'proj'
+    checks = [_check(f'c{number}', _OK) for number in range(5)]
+    _project(root, *checks)
+    env = _env_trusting(tmp_path, root)
+    lock = root / '.convoy' / hook_module.JUDGE_LOCK_NAME
+    with _another_gate(env), judge_lock(lock, wait_seconds=0, poll_seconds=0.01):
+        code = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+    assert code == HOOK_EXIT_FEEDBACK
+    slot, judge = _plan([300] * 5)
+    assert clock.now == pytest.approx(slot + judge, abs=hook_module.JUDGE_POLL_SECONDS)
+    (line,) = _log_lines(root)
+    assert (line['outcome'], line['waited_s']) == ('busy', None)
+    with _another_gate(env):
+        pass  # and the firing that gave up left the queue
+
+
+def test_a_refused_firing_waits_for_nothing(tmp_path: Path, clock: LockClock) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    transcript = _transcript(tmp_path / 'a.jsonl', '[convoy-phase: nope]', 'Edit')
+    lock = root / '.convoy' / hook_module.JUDGE_LOCK_NAME
+    with _another_gate(env), judge_lock(lock, wait_seconds=0, poll_seconds=0.01):
+        code = run_hook(json.dumps(_stop_payload(root, transcript)).encode(), env)
+    assert code == HOOK_EXIT_FEEDBACK
+    assert clock.sleeps == []
+    assert _log_lines(root)[0]['outcome'] == 'usage'
+
+
+def test_a_wrong_slot_variable_is_a_gate_that_could_not_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_SLOTS': 'two'}
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_FEEDBACK
+    assert 'CONVOY_GATE_SLOTS' in capsys.readouterr().err
+    assert _log_lines(root)[0]['outcome'] == 'usage'
+
+
+def test_a_wrong_machine_file_is_told_in_the_log_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    (Path(env['CONVOY_HOME']) / 'machine.toml').write_text('[gate]\nslots = -1\n', 'utf-8')
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    assert capsys.readouterr().err == ''
+    (line,) = _log_lines(root)
+    assert line['waited_s'] == 0
+    [advisory] = line['advisories']
+    assert advisory['kind'] == 'slot' and 'slots' in advisory['message']
 
 
 # --- a worktree-isolated subagent is judged in its own worktree (CONV-B75) -------------------
@@ -1914,12 +2145,12 @@ def test_the_hook_prints_nothing_about_a_key_it_does_not_read(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / 'proj'
-    _project(root, _check('ok', _OK) + 'timeout_seconds = 5\n')
+    _project(root, _check('ok', _OK) + 'retries = 5\n')
     result = decide(_payload(root), _env_trusting(tmp_path, root))
     assert result.exit_code == HOOK_EXIT_SILENT
     assert result.stderr == ''
     assert result.record is not None and result.record['outcome'] == 'completed'
-    assert 'timeout_seconds' not in capsys.readouterr().err
+    assert 'retries' not in capsys.readouterr().err
 
 
 # --- the environment of the checks --------------------------------------------------------
