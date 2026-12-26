@@ -710,13 +710,14 @@ offset and a `platform`. Any other is left aside and reported with its reason, a
 with `results.jsonl` and no `envelope.json`, whose gate did not end and names no tree, and a file or
 folder that cannot be opened. In an envelope that counts, an entry is evidence for the check of the
 same `name` and `definition`, unless its command did not run (`duration_s` `null`), as after a failed
-pin: such a red says nothing about the tree, so it hides no earlier result and cannot be accepted.
+pin: such a red says nothing about the tree, so it hides no earlier result and cannot be accepted. One
+envelope present twice under `DIR` counts as two results, which changes no state.
 
 An envelope lists at most 50 checks. When it cut its list and `results.jsonl` stands beside it, the
-lines are read instead; a line whose `schema_version` is not `1` leaves the envelope aside. A check
-that such an envelope does not list, that its lines do not have and that `left_out` does not name is
-a **lost result**: it is `never_run`, whatever older gates say, until a later gate on that platform
-runs it.
+lines are read instead, as its own whichever gate wrote them, so keep a saved envelope out of another
+gate's folder; a line whose `schema_version` is not `1` leaves the envelope aside. A check that such an
+envelope does not list, that its lines do not have and that `left_out` does not name is a **lost
+result**: it is `never_run`, whatever older gates say, until a later gate on that platform runs it.
 
 **The state of a check**
 

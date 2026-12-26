@@ -294,6 +294,19 @@ def test_phases_narrow_the_question_and_name_what_was_not_asked(project: Project
     assert _states(project.report(1))['late'] == 'never_run'
 
 
+def test_a_phase_only_a_pull_request_declares_is_known_as_the_gate_knows_it(
+    project: Project,
+) -> None:
+    project.write_series(project.check('a'), project.check('late', more='phases_from = "two"'))
+    text = project.series.read_text(encoding='utf-8')
+    tables = [f'[[prs]]\nid = "{phase}"\nphase = "{phase}"\n' for phase in ('one', 'two')]
+    project.series.write_text(''.join([text, *tables]), encoding='utf-8')
+    project.gate('one', '--phase', 'one')
+    report = project.report(0, '--phase', 'one')
+    assert (list(_states(report)), report['not_asked']) == (['a'], ['late'])
+    assert project.verify('--phase', 'three').exit_code == 3
+
+
 def test_one_platform_can_be_asked_about(project: Project) -> None:
     project.gate('here')
 
