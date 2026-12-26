@@ -23,6 +23,9 @@ What differs between the systems, and what is done about it:
   deleted after, and one that another has opened in between stays: the deletion is refused.
 - A file another program has open so that it cannot be shared is a ``PermissionError`` from
   :func:`open_file` on Windows. POSIX has no such case.
+- On a file system that lies elsewhere, such as a network share, a file that its owner deleted may
+  answer nothing any more to those who still have it open. A local one goes on answering. The
+  error then says that there is no such file, and :func:`is_gone` knows it.
 - A file system without locks is an ``OSError`` from :func:`try_lock` on both, and so is a
   system with neither implementation. It is never read as "somebody holds it".
 """
@@ -96,6 +99,8 @@ def system_lock(platform: str) -> _FileLock | None:
 # The one place where the implementation is chosen.
 _LOCK = system_lock(sys.platform)
 _DELETES_OPEN_FILES = sys.platform != 'win32'
+# How a file system says of an open file that it is no longer there.
+_GONE = (errno.ENOENT, errno.ESTALE)
 
 
 def open_file(path: Path, *, create: bool = False, new: bool = False) -> int:
@@ -110,10 +115,18 @@ def open_file(path: Path, *, create: bool = False, new: bool = False) -> int:
     if new:
         flags |= os.O_EXCL
     fd = os.open(path, flags)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file', str(path))
+    except OSError:
         os.close(fd)
-        raise OSError(errno.EINVAL, 'not a regular file', str(path))
+        raise
     return fd
+
+
+def is_gone(error: OSError) -> bool:
+    """Whether *error* says that the file was deleted, also of one that is open."""
+    return error.errno in _GONE
 
 
 def try_lock(fd: int) -> bool:

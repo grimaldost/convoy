@@ -48,7 +48,7 @@ from typing import Any
 
 from convoy.core.advisory import Advisory
 from convoy.core.gate import GateUsageError
-from convoy.interface.file_lock import open_file, release, remove, try_lock
+from convoy.interface.file_lock import is_gone, open_file, release, remove, try_lock
 
 # The settings of one process. They win over the machine's file.
 SLOTS_ENV = 'CONVOY_GATE_SLOTS'
@@ -249,11 +249,28 @@ def _lock_if_free(fd: int) -> bool:
 
 
 def _is_locked(fd: int) -> bool:
-    """Whether another opening of the file holds its lock; closes *fd*."""
-    if not _lock_if_free(fd):
-        return True
+    """Whether another opening of the file holds its lock; closes *fd*.
+
+    Nobody holds that of a file that is gone: a gate deletes its own when it ends.
+    """
+    try:
+        if not _lock_if_free(fd):
+            return True
+    except OSError as exc:
+        if is_gone(exc):
+            return False
+        raise
     release(fd)
     return False
+
+
+def _date_of(fd: int) -> int:
+    """When the open file was dated last. An error closes *fd*."""
+    try:
+        return os.fstat(fd).st_mtime_ns
+    except OSError:
+        os.close(fd)
+        raise
 
 
 def _has_its_name(fd: int, path: Path) -> bool:
@@ -354,20 +371,25 @@ def _still_waits(waiting: _Waiting, patience: _Patience) -> bool:
     """Whether the gate of a waiting file still looks for a slot.
 
     A file its gate left behind is removed. That of a suspended gate stays, and holds its place
-    again once the gate goes on.
+    again once the gate goes on. A gate that leaves the queue deletes its file, and may do so at
+    any moment, also when the file is open here.
     """
     try:
         fd = patience.open(waiting.path)
-    except FileNotFoundError:
-        return False
-    if fd is None:
-        return True
-    dated = os.fstat(fd).st_mtime_ns
-    if not _lock_if_free(fd):
+        if fd is None:
+            return True
+        dated = _date_of(fd)
+        free = _lock_if_free(fd)
+    except OSError as exc:
+        if is_gone(exc):
+            return False
+        raise
+    if not free:
         return abs(time.time_ns() - dated) <= SUSPENDED_AFTER_SECONDS * 1e9
     if not _is_abandoned(waiting.made, time.time_ns()):
+        about_to_be_locked = _has_its_name(fd, waiting.path)
         release(fd)
-        return True
+        return about_to_be_locked
     with contextlib.suppress(OSError):
         remove(fd, waiting.path)
     return False

@@ -8,6 +8,7 @@ reads the order in which their checks ran; nothing there is judged by how long i
 
 import asyncio
 import contextlib
+import errno
 import json
 import os
 import random
@@ -375,6 +376,107 @@ def test_a_waiting_file_just_made_is_given_the_time_to_be_locked(
     waited = _Taker(home).waited()
     assert waited is not None
     assert waited == pytest.approx(gate_slot.ABANDONED_AFTER_SECONDS - 1, abs=0.5)
+
+
+def _fail_once_open(
+    monkeypatch: pytest.MonkeyPatch, path: Path, asked: str, code: int
+) -> list[int]:
+    """Once *path* is open, what is *asked* of it is answered with an error; the descriptors."""
+    this = path.stat()
+    failed: list[int] = []
+    real_fstat, real_lock = os.fstat, gate_slot.try_lock
+    # ``open_file`` asks for the kind of the file first, and then the date is wanted.
+    answered = {'kind': 0, 'date': 1}.get(asked)
+
+    def fail(fd: int) -> None:
+        failed.append(fd)
+        raise OSError(code, os.strerror(code))
+
+    def fstat(fd: int) -> os.stat_result:
+        nonlocal answered
+        facts = real_fstat(fd)
+        if answered is not None and os.path.samestat(facts, this):
+            if answered == 0:
+                fail(fd)
+            answered -= 1
+        return facts
+
+    def try_lock(fd: int) -> bool:
+        if asked == 'lock' and os.path.samestat(real_fstat(fd), this):
+            fail(fd)
+        return real_lock(fd)
+
+    monkeypatch.setattr(os, 'fstat', fstat)
+    monkeypatch.setattr(gate_slot, 'try_lock', try_lock)
+    return failed
+
+
+def _all_closed(descriptors: list[int]) -> bool:
+    """Asked once the turn is over, when nothing of it uses the same number again."""
+    still_open = []
+    for fd in descriptors:
+        with contextlib.suppress(OSError):
+            os.lseek(fd, 0, os.SEEK_CUR)
+            still_open.append(fd)
+    return bool(descriptors) and still_open == []
+
+
+@pytest.mark.parametrize('code', [errno.ENOENT, errno.ESTALE])
+@pytest.mark.parametrize('asked', ['kind', 'date', 'lock'])
+def test_a_waiting_gate_that_leaves_while_its_file_is_looked_at_holds_nobody_back(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, asked: str, code: int
+) -> None:
+    """A network share answers nothing about an open file that its owner has deleted."""
+    path = _leave_a_waiting_file(home, time.time())
+    failed = _fail_once_open(monkeypatch, path, asked, code)
+    with _Taker(home).turn() as got:
+        assert (got.waited_s, got.advisories) == (0, ())
+    assert clock.sleeps == []
+    assert _all_closed(failed)
+
+
+@pytest.mark.parametrize('asked', ['kind', 'date', 'lock'])
+def test_a_waiting_file_that_cannot_be_asked_costs_the_gate_its_slot_alone(
+    home: Path, monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """Any other error is a fault, and told."""
+    path = _leave_a_waiting_file(home, time.time())
+    failed = _fail_once_open(monkeypatch, path, asked, errno.EIO)
+    with _Taker(home).turn() as got:
+        _runs_without_a_slot(got, os.strerror(errno.EIO))
+    assert _all_closed(failed)
+
+
+@pytest.mark.parametrize('asked', ['kind', 'lock'])
+def test_a_slot_file_that_answers_as_if_deleted_is_a_fault(
+    home: Path, monkeypatch: pytest.MonkeyPatch, asked: str
+) -> None:
+    """No gate deletes one, so this is not a gate that left."""
+    with _Taker(home).turn():
+        pass
+    path = _folder(home) / 'slot-1.lock'
+    failed = _fail_once_open(monkeypatch, path, asked, errno.ENOENT)
+    with _Taker(home).turn() as got:
+        _runs_without_a_slot(got, os.strerror(errno.ENOENT))
+    assert _all_closed(failed)
+
+
+def test_a_waiting_file_that_lost_its_name_once_open_holds_nobody_back(
+    home: Path, tmp_path: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As a local disk has it: the open file still answers, and nobody locks it any more."""
+    path = _leave_a_waiting_file(home, time.time())
+    real = gate_slot.open_file
+
+    def open_file(asked: Path, **how: bool) -> int:
+        if asked != path:
+            return real(asked, **how)
+        path.unlink()
+        return real(tmp_path / 'open-without-its-name', new=True)
+
+    monkeypatch.setattr(gate_slot, 'open_file', open_file)
+    assert _Taker(home).waited() == 0
+    assert clock.sleeps == []
 
 
 def test_what_a_dead_gate_left_is_removed_by_the_next_one(home: Path) -> None:
@@ -858,6 +960,18 @@ def test_a_run_that_ended_or_was_made_up_is_ignored(home: Path, tmp_path: Path) 
         for value in (copied, str(unlocked), slot, Path(copied).name, 'yes', '\0', str(tmp_path)):
             with _Taker(home, wait=0, run=value).turn() as got:
                 assert [advisory.kind for advisory in got.advisories] == ['slot'], value
+
+
+@pytest.mark.parametrize('code', [errno.ENOENT, errno.ESTALE])
+def test_an_outer_gate_that_ends_while_its_file_is_looked_at_is_no_outer_gate(
+    home: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    with _Taker(home).turn() as outer:
+        run = str(outer.check_env[RUN_ENV])
+        failed = _fail_once_open(monkeypatch, Path(run), 'lock', code)
+        with _Taker(home, wait=0, run=run).turn() as got:
+            _runs_without_a_slot(got, 'no slot came free')
+        assert _all_closed(failed)
 
 
 def test_the_file_of_the_outer_gate_is_tried_again(
