@@ -2381,3 +2381,34 @@ def test_gate_says_the_unread_keys_of_a_spec_it_discovers(tmp_path: Path) -> Non
     result = runner.invoke(cli.app, ['gate', '--workspace', str(tmp_path)])
     assert result.exit_code == EXIT_OK
     _says_the_unread_names(result.stderr)
+
+
+@pytest.mark.parametrize(
+    'refused',
+    [
+        'no file',
+        'broken series',
+        'broken gate file',
+        'no blocking check',
+        'unbacked isolation',
+        'pre-flight problem',
+    ],
+)
+def test_a_refused_validate_exits_3_when_nobody_reads_stderr(tmp_path: Path, refused: str) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    check = _gate_check('suite', _GATE_OK)
+    texts = {
+        'broken series': '[series]\nid = "x"\n[paths]\n',
+        'broken gate file': '[series]\nid = "x"\n',
+        'no blocking check': _gate_toml(_gate_check('suite', _GATE_OK, blocking=False)),
+        'unbacked isolation': _gate_toml(
+            check.replace('independent = false', 'independent = true')
+        ),
+        # The prompt the series names is not written.
+        'pre-flight problem': _series_toml(prompts, outputs),
+    }
+    series_file = tmp_path / 'series.toml'
+    if refused != 'no file':
+        series_file.write_text(texts[refused], encoding='utf-8')
+    result = _exit_with_stderr_unread('validate', str(series_file), '--workspace', str(workspace))
+    assert (result.returncode, result.stdout) == (EXIT_USAGE, b'')

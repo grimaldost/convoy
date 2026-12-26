@@ -115,7 +115,7 @@ def _read_or_exit(series_file: Path) -> str:
     except (OSError, UnicodeDecodeError) as exc:
         # UnicodeDecodeError: the read is pinned to UTF-8, so a legacy-encoded file is a
         # usage error like malformed TOML — never an uncaught traceback.
-        typer.echo(str(exc), err=True)
+        say(str(exc))
         raise typer.Exit(EXIT_USAGE) from exc
 
 
@@ -201,7 +201,7 @@ def _validate_gate_only_or_exit(
     to be a series should not be told it is a bad gate.
     """
     if not _is_gate_shaped(text):
-        typer.echo(str(series_error), err=True)
+        say(str(series_error))
         raise typer.Exit(EXIT_USAGE)
     try:
         # A project spec is entitled to the same environment `convoy gate` gives it,
@@ -209,14 +209,14 @@ def _validate_gate_only_or_exit(
         env = gate_spec_env(series_file, os.environ) if series_file is not None else os.environ
         spec = load_gate_spec(text, env=env)
     except SpecError as exc:
-        typer.echo(str(series_error), err=True)
+        say(str(series_error))
         raise typer.Exit(EXIT_USAGE) from exc
-    # ``say`` for what is told on the way to an ``ok``, here and in ``validate``: a stderr
-    # nobody reads must not change that answer.
+    # Every line here and in ``validate`` goes through ``say``: a stderr nobody reads must
+    # change neither the answer nor the exit code.
     if spec.advisories:
         say(format_advisories(spec.advisories))
     if not any(check.blocking for check in spec.checks):
-        typer.echo(advisory_only_detail(spec.checks), err=True)
+        say(advisory_only_detail(spec.checks))
         raise typer.Exit(EXIT_USAGE)
     target = _workspace_or_exit(workspace)
     refused = [result for check in spec.checks if (result := isolation_result(target, check))]
@@ -225,7 +225,7 @@ def _validate_gate_only_or_exit(
             Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
             for r in refused
         ]
-        typer.echo(format_problems(problems), err=True)
+        say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
     warning = _gate_budget_warning(len(spec.checks), spec.timeout_seconds)
     if warning:
@@ -351,7 +351,7 @@ def validate(
     if advisories:
         say(format_advisories(advisories))
     if not report.clean:
-        typer.echo(format_problems(report.problems), err=True)
+        say(format_problems(report.problems))
         raise typer.Exit(EXIT_USAGE)
     typer.echo('ok')
 

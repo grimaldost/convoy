@@ -24,13 +24,18 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
-a key of a `[[checks]]` table that is not, is not refused: the file loads and runs as if it
-were absent. `convoy gate`, `convoy_gate` and `convoy validate` tell each one in an advisory
+a key of a `[[checks]]` table that is not, is not refused for that: a file that is accepted
+otherwise loads and runs as if it were absent, while a required table under a mistyped name
+(`[[check]]`, or `[gouvernance]` in a series) is refused as missing, with no suggestion.
+`convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in an advisory
 of kind `spec`, with the nearest known name when one is close; for `timeout_seconds` on a
 check it says that a check has no limit of its own and that `[governance] timeout_seconds`
 sets it for all. The gate envelope lists them before its `shell` advisories, `convoy gate`
 and `convoy validate` print them on stderr, and they change no verdict and no exit code.
-The brief envelope, the hook's output and a run's report do not carry them. Keys inside
+The brief envelope, the hook's output and a run's report do not carry them, and neither does a
+refusal, whose usage envelope has no advisories. So a check that says `phase = "core"` where
+`phases` was meant, in a gate asked for that phase, is answered by the refusal of the phase
+alone: `convoy gate` has named the key on stderr, and `convoy_gate` names it nowhere. Keys inside
 `[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such
 advisory. Under `[governance]`, a full series with an unknown key is refused by `validate` and
 `run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
