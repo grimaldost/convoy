@@ -392,10 +392,10 @@ class HeadlessSpawn:
         the whole tree can be reaped, and collects its output with
         :func:`~convoy.interface.proc.wait_with_timeout`. On a timeout, which kills the process
         tree, it recovers whatever economy streamed before the kill and returns an
-        ``'infrastructure'`` result, whose ``diagnosis`` says so when a process survived
-        the timeout. Otherwise the stream is parsed and the run is classified
-        ``'infrastructure'`` on an auth / usage-limit / retry-exhausted signature, or ``'ok'`` on
-        any real task result.
+        ``'infrastructure'`` result, whose ``diagnosis`` says so when the agent, or a process
+        that holds its output, survived the timeout. Otherwise the stream is parsed and the run is
+        classified ``'infrastructure'`` on an auth / usage-limit / retry-exhausted signature, or
+        ``'ok'`` on any real task result.
         """
         layer = (
             write_isolation_settings(self._config_dir, cwd)
@@ -441,7 +441,8 @@ class HeadlessSpawn:
             if ended.survivor:
                 # No kill is named: on Windows an agent that has exited gets none.
                 diagnosis += (
-                    '; a process the agent started survived it and may still write in the workspace'
+                    '; the agent or a process it started survived it '
+                    'and may still write in the workspace'
                 )
             return SpawnResult(
                 exit_code=exit_code,
