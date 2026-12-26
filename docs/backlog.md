@@ -1571,44 +1571,38 @@ times them.
 
 **Effort** S · **Source** [triage] · **Row** T120b
 
-### CONV-B90 — Nothing answers which checks a commit has passed. (T122a, T122b, T102b; consumer-affecting)
+### CONV-B90 — Nothing says which blocking checks a commit has passed. (T122a, T122b, T102b; consumer-affecting)
 
-**Cause / evidence.** The gate envelope speaks for one run. It names the `HEAD` commit and not the
-tree or whether the tree was clean (`gate_service.head_commit` says so), it counts the checks it did
-not select without naming them, and it does not say on which system it ran. So two gates that each
-ran part of the checks, or a check whose command changed since, cannot be added up from what they
-recorded. [triage]
+**Cause / evidence.** A gate can run part of a file's checks, and different machines run different
+parts, so whether a commit had passed all of them was worked out by hand from several envelopes. An
+envelope named the commit and not whether the work was committed, nor which checks it left out, nor
+whether a check was still the one that passed. A red somebody had decided to accept had no place to
+be written. [triage: design question of the 2026-12-25 delta, answered by the owner that day]
 
 **Change.**
 
-- The full envelope gains `tree` (the git tree hash of `HEAD`), `clean` (git reported no change and
-  no untracked file that is not ignored, before the first check and after the last, on one `HEAD`;
-  `null` when git could not say) and `left_out` (the file's checks this run did not select, with
-  `name`, `blocking` and `phases`). `environment` gains `platform`. Each check entry gains
-  `definition`, a SHA-256 over what the check is as the file writes it, before `${CONVOY_*}` expands,
-  with the names of its environment and never the values. The brief envelope and the hook do not
-  change, and a probe that fails changes no verdict.
-- `convoy verify [SERIES] --results DIR` reads the recorded envelopes under a folder and says, for
-  the tree of one commit, whether each blocking check is `green`, `red`, `accepted` or `never_run`.
-  Only an envelope from a clean tree with that hash counts, and an entry only when its name and
-  definition are those of the file now. The latest result of each platform decides, and a red on one
-  is not hidden by a green on another. `--phase` and `--platform` narrow the question, and the answer
-  says what was left out.
-- `--accepted FILE` names reds a person accepted, each with check, tree, definition, platform, who and
-  why. It is no part of the series file. Exit codes: 0 every blocking check green, 1 one red or never
-  run, 5 none of these and at least one accepted, 3 usage. `--pass-accepted` turns the 5 into 0 and
-  nothing else.
-- The command runs no check and writes nothing. The decision is a pure module, `core/coverage.py`; a
-  second one, `interface/verify_service.py`, reads the files and asks git. The help text, the skill
-  and the formats document say that the answer is coverage and not proof of who ran the gate, and a
-  new ADR records why it is for a tree and why an accepted red has its own exit code.
+- The full envelope gains `tree`, `path_in_tree`, `clean` and `left_out`, `environment` gains
+  `platform`, and each check entry `definition`, a digest of what the file says the check is, its
+  pins included, before `${CONVOY_*}` expands. git is asked read-only (`interface/tree_probe.py`)
+  and never changes a verdict. The hook does not ask.
+- `convoy verify [SERIES] --results DIR` reads every envelope under a folder and gives each blocking
+  check a state for the tree of `--commit` and the folder of the workspace: `green`, `red`,
+  `accepted` or `never_run`. The latest result on each platform decides, a red on any platform
+  stands, and a result an envelope cut from its list is lost. `core/coverage.py` decides;
+  `interface/verify_service.py` reads the files.
+- `--accepted FILE` names the reds somebody signed for, each for one check, definition, tree and
+  platform. Exit codes 0 `covered`, 1 `uncovered`, 5 `accepted`, 3 `usage`; `--pass-accepted` turns
+  5 into 0.
+- Whatever is no evidence is reported with its reason, and a malformed file ends as one. The help,
+  the skill and the formats document say that the answer is coverage and not authorship.
 
-**Done when.** Two gates on one clean tree, each with part of the blocking checks, together give exit
-0, also for another commit with the same tree. Without one of them the answer is `never_run` and exit
-1. An envelope from a changed tree, or for a check changed since, does not count. A red accepted by
-name and reason gives 5.
+**Done when.** Two gates on one clean tree, each with part of the blocking checks, together give
+`covered`, also for another commit with that tree; without one of them the answer is `uncovered`; an
+envelope from a changed tree or another folder, or for a check that did not block or whose `run`
+changed, does not count; an accepted red gives exit 5, or 0 with `--pass-accepted`; no command of
+the series runs and nothing is written.
 
-**Status.** Proposed.
+**Status.** Built; unreleased.
 
 **Effort** L · **Source** [triage] · **Row** T122a, T122b, T102b
 
@@ -2266,8 +2260,8 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 
 ### Built in the 2026-12-25 round (unreleased; served by the next tag)
 
-Built from the rows the 2026-12-25 triage delta marked certain, one branch per row, and CONV-B89,
-from one of the three questions the owner answered that day.
+Built from the rows the 2026-12-25 triage delta marked certain, one branch per row, and CONV-B89
+and CONV-B90, from two of the three questions the owner answered that day.
 
 | Row | Promotion | Shipped by |
 |---|---|---|
@@ -2279,6 +2273,7 @@ from one of the three questions the owner answered that day.
 | CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused, as is a file in which a PR that follows a reached one through `depends_on` would go without that blocking check; the phases `[[prs]]` declares are then known to the gate, so a tag no check lists runs the unscoped checks as a run does; with the key, a broken graph is refused, and so is, by the gate, a tag no `[[prs]]` declares. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose tag `--phase` would refuse (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
 | CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so `timeout_seconds` on a check did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name, and for `timeout_seconds` on a check with the key that does set the limit; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
 | CONV-B89 (T120b) | A spawn's timeout always ends. Cause: after killing the process tree, `HeadlessSpawn.spawn` waited for the end of the output with no limit, as the gate did before CONV-B82. Change: both wait through one function, `proc.wait_with_timeout`, with its limits and its reading in pieces, so the turns and the tokens of the last message before the kill reach the economy on both platforms (the full token count and the cost only when the agent's last event had come). The result is the timeout's as before, and its `diagnosis` adds, when the output is still held or the agent still alive, that the agent or a process it started survived it and may still write in the workspace; a survivor that holds no output is not noticed. The driver prints no `diagnosis`, so of convoy's own output only the seat probe's problem says it. The freeze excepts this wait and nothing more ([ADR-0011](adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)). | unreleased |
+| CONV-B90 (T122a, T122b, T102b) | A command says which checks a tree has passed. Cause: the answer was worked out by hand from several envelopes, none of which said whether the work was committed, what the run left out, or whether a check was still the same. Change: the full envelope gains `tree`, `path_in_tree`, `clean` and `left_out`, `environment` gains `platform`, and each check entry a `definition`; `convoy verify` reads the envelopes under a folder and answers for the tree of a commit and the folder of the workspace, by the latest result on each platform (`core/coverage.py`, `interface/verify_service.py`, `interface/tree_probe.py`). A red somebody signed for in an acceptance file has an exit code of its own, 5, which `--pass-accepted` turns into 0. It runs nothing, writes nothing, and is no proof of who ran a gate ([ADR-0015](adr/0015-verify-answers-for-a-tree.md)). **(consumer-affecting: envelope fields, a command, an exit code)** | unreleased |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
 
@@ -2682,9 +2677,9 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T73a | CONV-B88 (built; unreleased) |
 | T104a | CONV-B88 (built; unreleased) |
 | T120b | CONV-B89 (built; unreleased) |
-| T122a | CONV-B90 (open) |
-| T122b | CONV-B90 (open) |
-| T102b | CONV-B90 (open) |
+| T122a | CONV-B90 (built; unreleased) |
+| T122b | CONV-B90 (built; unreleased) |
+| T102b | CONV-B90 (built; unreleased) |
 | T92a | CONV-B91 (open) |
 | T58c, T59c, T60b, T61b, T62b, T64a, T64b, T65a, T66b, T68a | watch table |
 

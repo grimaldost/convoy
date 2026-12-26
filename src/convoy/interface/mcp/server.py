@@ -399,7 +399,14 @@ def _gate_impl(
         return gate_usage_envelope(exc, error_kind=error_kind(exc))
     recorder = GateRecorder(None if log_dir is None else Path(log_dir))
     try:
-        outcome = run_gate(spec, tree, tuple(phases), names=tuple(checks), recorder=recorder)
+        outcome = run_gate(
+            spec,
+            tree,
+            tuple(phases),
+            names=tuple(checks),
+            recorder=recorder,
+            tree_facts=True,
+        )
     except (GateUsageError, OSError) as exc:
         return gate_usage_envelope(
             exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir
@@ -508,23 +515,28 @@ async def convoy_gate(
     failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
     pins changed, so its command did not run: a red for the operator, unless the
     implementer changed that file) and a
-    record of what ran (``command``,
+    record of what ran (``command``, ``definition``, a digest of what the file says the check is,
     ``env_names``, the sorted names the file set in its environment and never a value,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
     ``output_truncated``, true when that tail leaves output out, and ``output_path``, the file with
     all of it), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
     failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when green),
-    ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype}``: the shell the checks
-    ran under and the host's ``bash``, ``LANG``, ``LC_ALL`` and ``LC_CTYPE``), ``advisories``
+    ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype, platform}``: the shell the
+    checks ran under and the host's ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system),
+    ``advisories``
     (located ``{kind, where, message}`` items; a
     ``spec`` one for each top-level name or check key convoy does not read; on Windows ``shell``
     advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
     ``PATH``) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; and a ``record`` advisory when the run's folder is absent or lacks a
     file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
-    UTC) and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a
-    claim that the working tree was clean), the CLI-equivalent ``exit_code`` (0 green — a
-    non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.
+    UTC), ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a
+    claim that the working tree was clean), ``tree`` (its tree hash), ``path_in_tree`` (the
+    workspace's folder in it, empty for the top) and ``clean`` (whether git
+    reported no change before the first check and none after the last, ``null`` when it could not
+    say), ``left_out`` (the checks of the file this run did not select), the CLI-equivalent
+    ``exit_code`` (0 green — a non-blocking red advises without blocking — 1 blocking red), and
+    ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
     ``ok``, ``outcome``, ``repair_brief``, ``partial`` and ``convoy_version`` come back. With no
     ``series_file`` the project's ``.convoy/gate.toml`` is discovered from the workspace.

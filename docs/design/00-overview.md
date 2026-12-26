@@ -112,6 +112,7 @@ convoy/
     core/                   # pure — no I/O, fully unit-testable
       advisory.py           # the Advisory value, a leaf module (core.preflight re-exports it)
       spec.py               # C1 series model + validation + TOML round-trip
+      coverage.py           # which checks a tree has passed, from recorded envelopes (`convoy verify`)
       dag.py                # C1 depends_on ordering (stable toposort, cycle detection)
       graph.py              # that sort on bare (id, depends_on) pairs, shared with spec.py
       external_writes.py    # scan a spawn's stream for pushes and PRs it made outside the workspace
@@ -132,6 +133,8 @@ convoy/
       pin_probe.py          # C2 shell: hashes the files a check pins, just before it runs
       preflight_probe.py    # filesystem pre-flight (prompts, paths, isolation) over the pure checks
       git.py                # stage / branch / integrate (+ reset for --fresh re-runs)
+      tree_probe.py         # read-only questions to git: a tree, a folder in it, whether it is clean
+      verify_service.py     # `convoy verify`: reads the results folder and the acceptance file
       workspace_lock.py     # exclusive per-workspace lock — concurrent runs fail loud
       proc.py               # bounded-timeout subprocess runs: tree-kill, hermetic git flags, UTF-8
       streams.py            # UTF-8 std-stream hardening for the process entry points
