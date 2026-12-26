@@ -25,4 +25,6 @@ were written retroactively (2026-07-09) for founding decisions already shipped;
 | [0011](0011-the-runner-is-frozen-the-gate-is-the-product.md) | The runner is frozen; the gate is the product | Accepted |
 | [0012](0012-the-session-project-is-a-host-neutral-input.md) | The session project is a host-neutral input | Accepted |
 | [0013](0013-a-gate-run-leaves-a-folder.md) | A gate run leaves a folder | Accepted |
+| [0014](0014-held-out-files-are-pinned-per-check.md) | Held-out files are pinned per check | Accepted |
+| [0015](0015-verify-answers-for-a-tree.md) | `convoy verify` answers for a tree | Accepted |
 | [0016](0016-one-gate-at-a-time-on-a-machine.md) | One gate at a time on a machine | Accepted |

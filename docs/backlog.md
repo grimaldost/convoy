@@ -7,9 +7,10 @@ local-only in [docs/feedback/](feedback/) (see the `.gitignore` there). A row he
 written so a maintainer can build it without the source reports.
 
 **Last reconciled: 2026-12-25.** This pass entered the rows the 2026-12-25 triage delta, over
-nine reports, marked certain: CONV-B82 to CONV-B88, all proposed, at the end of **Next**. Three
-design questions stay with the owner and have no row: the runner's own unbounded wait, a command
-that says which blocking checks a commit has passed, and a machine-wide slot with a limit per
+nine reports, marked certain: CONV-B82 to CONV-B88, entered as proposed at the end of **Next**;
+each row says where it stands. The owner answered its three design questions the same day, and
+each has a row there: CONV-B89, the runner's own unbounded wait; CONV-B90, a command that says
+which blocking checks a commit has passed; and CONV-B91, a machine-wide slot with a limit per
 check. Other open triage rows are still absent from this file.
 
 **The 2026-10-06 reconciliation.** The ledger had stopped at the 0.12.0 hook round
@@ -1280,14 +1281,14 @@ on both platforms: the standard library's Windows reader hands over nothing unti
 closes, so read in pieces as it arrives, with the same decoding (UTF-8 with replacement, `\r\n`
 and `\r` read as `\n`, also across a split). `ProcResult` gains `survivor: bool = False`. In
 `gate_runner`, the `detail` still begins `timed out after <limit>s` and then says that a process
-the check started survived the kill and that the recorded output stops there; a timeout with no
+the check started survived it and that the recorded output stops there; a timeout with no
 survivor keeps today's text, and no envelope field is added. A command that exits while a
 descendant holds the pipe is still waited for until the timeout. Do not look for or kill the
 survivor, and do not let a leftover reader keep convoy from exiting. On POSIX the group kill
 must still reach the descendants of a command that has already exited (do not reap the child
 before the kill, or take its group at launch), held by a test on Linux. Correct the comment. Keep
 `tests/clocks.py`, which wraps `Popen.communicate`, working. `interface/headless_spawn.py` has
-the same wait and is not part of this row (ADR-0011).
+the same wait and is not part of this row (ADR-0011); it is CONV-B89.
 
 **Done when.** A test whose check leaves a descendant holding the pipe, with a 3 s limit,
 returns within the limit plus the kill limit, the drain time and a margin for a loaded
@@ -1323,17 +1324,21 @@ keeps its signature; without it `log_dir` and `output_path` are `null` with no a
   deletes a run folder and writes nothing in the workspace.
 - `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder the default
   folders are made in, instead of the temporary one; a value that cannot be used is the default
-  folder's case above, and the advisory names the variable.
+  folder's case above, and the advisory names the variable. `~` at the start of it, or of a named
+  folder, is the home folder.
 - `checks/<NN>-<name>.log` holds each check's whole stdout and stderr (name made safe for a path and
   bounded); `results.jsonl` gets each check's envelope entry after a `schema_version`, flushed
   before the next check starts; `envelope.json` is the full envelope, written through a temporary
   name.
-- The path goes to stderr before the first check. The envelope gains `log_dir`, and each check
+- The CLI prints the path on stderr before the first check; the MCP server prints nothing, since a
+  host may never read its stderr, and the tool description tells a caller that may lose the call to
+  pass `log_dir`. The envelope gains `log_dir`, and each check
   `output_path` and `output_truncated`; `truncated`, `detail`, `output_tail`, the brief
   envelope and telemetry are unchanged by this row.
 - A write that fails after the checks start changes no verdict or exit code. A check whose
   output file failed has `output_path` `null`, and a `record` advisory names each missing or
-  incomplete file, `results.jsonl` included; a failed `envelope.json` is said on stderr. When an
+  incomplete file, `results.jsonl` included; a failed `envelope.json` is said on stderr
+  by the CLI and in an advisory over MCP. When an
   `OSError` ends a gate whose folder exists, `results.jsonl` keeps the finished checks, there is
   no `envelope.json`, and the usage envelope carries `log_dir`.
 - An autouse fixture in `tests/conftest.py` points the default folder at the test session's
@@ -1368,8 +1373,7 @@ read `$` before a digit in skill text as an argument placeholder, and
 - `load_gate_spec` collects a `spec` advisory for each unknown key of a `[[checks]]` table and
   each unknown top-level key or table (known: `series`, `branches`, `paths`, `governance`,
   `review`, `checks`, `prs`), with the nearest known name when one is close. Keys inside
-  `[governance]`, `[series]` and
-  `[[prs]]` are out of scope. The advisories reach the envelope (before the shell ones), the
+  `[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` are out of scope. The advisories reach the envelope (before the shell ones), the
   stderr of `convoy gate` and `convoy validate`, not the brief envelope, the hook or a run's
   report; the file still loads and the verdict and exit code do not change. `validate` does not
   apply the gate loader's extra refusals to a full series: what prints `ok` today still does.
@@ -1401,12 +1405,17 @@ with the gate's own isolation. [triage: 2026-12-07 backlog build; 2026-12-22 gat
   `phases`, joined with any listed there, without repeats; the dump writes the resolved list.
   A value naming no `[[prs]].phase`, or used in a file without `[[prs]]`, is a `SpecError`
   naming the check and the declared phases (and, for a PR's `id`, that PR's phase).
-- The gate loader reads `id` and `phase` of `[[prs]]` only when some check carries
-  `phases_from`, so a file with a malformed `[[prs]]` still loads without it. The formats
-  document says that the order is the file's while a run executes `depends_on` order, so a file
-  ordered against its dependencies would gate a PR on a phase that has not landed.
+- The order is the file's while a run executes `depends_on` order, so a file is refused when a
+  PR that depends, directly or through others, on a PR `phases_from` reached carries a phase
+  the check does not gate: the message names the check, both PRs and the two ways out. A
+  reached PR that runs before the named phase stays allowed, since its red is loud.
+- With `phases_from` in a file, the phases `[[prs]]` declares are known to the gate beside
+  those the checks list (`core.gate.known_phases`, `GateSpec.pr_phases`); selecting one takes
+  the checks a run takes. Without the key `[[prs]]` is not read.
+- The gate loader reads `id`, `phase` and `depends_on` of `[[prs]]` only when some check
+  carries `phases_from`, so a file with a malformed `[[prs]]` still loads without it.
 - When a series has a scoped check, `convoy validate` gives a `gate` advisory for each PR whose
-  phase no check carries, without naming twice a PR `preflight.ungated_prs` already names.
+  tag `--phase` would refuse, without naming twice a PR `preflight.ungated_prs` already names.
   Only the `validate` command produces it, not `preflight()`, `convoy_run`, its dry run or the
   `run_start` line, because the runner is frozen (ADR-0011).
 - `--check <name>`, repeatable, and `checks` over MCP run only the named checks, in declaration
@@ -1492,7 +1501,7 @@ name, without running it, while B, which does not pin it, passes; restoring the 
 again; a pin failure alone leaves `independent_red` false, and `repair_brief` tells the
 implementer not to edit that file.
 
-**Status.** Proposed.
+**Status.** Built; unreleased.
 
 **Effort** L · **Source** [triage] · **Row** T74b
 
@@ -1514,34 +1523,110 @@ dispatch.
 **Done when.** The three rules stand in that one paragraph, `wc -w docs/authoring-series.md` is
 at most 1,200, and a test holds that budget.
 
-**Status.** Proposed.
+**Status.** Built; unreleased.
 
 **Effort** S · **Source** [triage] · **Row** T73a, T104a
 
-### CONV-B91 — Gates that run side by side slow each other until a limit decides the verdict. (T92a; consumer-affecting)
+### CONV-B89 — A spawn's timeout can fail to end the run: its wait after the kill has no limit. (T120b)
 
-**Cause / evidence.** Nothing orders the gates of one machine, so several suites at once each took
-several times their usual time and checks timed out that passed alone. The one limit of the file
-made it worse: raised for the slowest check, it let a hung quick one run as long. [triage:
-2026-12-25 gate under load]
+**Cause / evidence.** `interface/headless_spawn.py::HeadlessSpawn.spawn` kills the process tree at
+the deadline and then calls `child.communicate()` again with no limit, as the gate did before
+CONV-B82. A descendant the kill did not reach keeps the output open, so the run stands still for as
+long as that process lives, and the comment there saying the pipes are closed by the kill is false.
+The runner is frozen (ADR-0011); the owner excepted this defect on 2026-12-25, and nothing else.
+[triage]
 
-**Change.** `timeout_seconds` on a check, under the rule `[governance] timeout_seconds` has,
-replaces it for that check in both loaders; each check entry carries the limit that applied, and the
-hook's plan and the budget warning add up the limits. The gate surfaces and the hook run their
-checks inside a slot of the machine (`interface/gate_slot.py`), one at a time by default and in the
-order they came, held with a lock of the operating system (`interface/file_lock.py`) that ends with
-its process. `machine.toml` in the per-user directory, or `CONVOY_GATE_SLOTS` and
-`CONVOY_GATE_WAIT_SECONDS`, set how many may run and how long one waits; no key of a series file
-does. A gate that a check starts does not wait, and a queue that cannot be used costs a gate its
-turn and never its verdict. The hook takes its slot before the judge lock, both inside one plan that
-also counts the time to end each check that passes its limit. The settings are in
-`docs/design/02-formats.md`, and [ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md) records the
-default, the lock and why the queue fails open.
+**Change.** After the kill, `spawn` waits at most CONV-B82's drain time for the output to end and
+the child to be gone, through the same code in `interface/proc.py` and not a copy of it. The output
+read before the deadline is kept on both platforms, so the tokens and the cost that streamed before
+the kill reach the economy. The result stays the timeout's: `exit_code` -1, `infrastructure`, a
+`diagnosis` that begins `no result within the <limit>s timeout`. When a process survived it the
+diagnosis then says that a process the agent started survived and may still write in the workspace.
+No field is added to a result or to the telemetry. An agent that ends by itself gives the result it
+gives today, output decoding included, and its standard input is still closed at once. Nothing else
+in that file changes. `tests/clocks.py` still starts the spawn's timeout only when a test is ready.
+ADR-0011 gets a dated note, and `AGENTS.md`, `README.md` and `skills/convoy/SKILL.md`, which list
+what the freeze excepts, name this wait.
 
-**Done when.** Of three gates started one after the other, each runs its checks only after the one
-before it ended; killing one frees its slot; a gate inside a gate, and two firings in one tree while
-another program holds the slot, all end; a check with a limit of 2 s times out after 2 s in a file
-whose own is 60 s; and each of these runs on Windows and on Linux.
+**Done when.** The spawn returns while a process the agent started still lives and holds the output,
+whether the agent hangs or has ended by itself: `infrastructure`, with the cost that streamed before
+the limit, saying that a process survived. The test measures no time: once the spawn has returned,
+the survivor still answers. It uses a 1 s limit and a drain of 0.5 s, and runs on Windows and on
+POSIX. A second one, for Windows alone, holds that a kill command that never ends does not hold the
+spawn, with the kill limit at 0.5 s too. The shipped limits are CONV-B82's; no test of this row
+times them.
+
+**Status.** Built; unreleased.
+
+**Effort** S · **Source** [triage] · **Row** T120b
+
+### CONV-B90 — Nothing says which blocking checks a commit has passed. (T122a, T122b, T102b; consumer-affecting)
+
+**Cause / evidence.** A gate can run part of a file's checks, and different machines run different
+parts, so whether a commit had passed all of them was worked out by hand from several envelopes. An
+envelope named the commit and not whether the work was committed, nor which checks it left out, nor
+whether a check was still the one that passed. A red somebody had decided to accept had no place to
+be written. [triage: design question of the 2026-12-25 delta, answered by the owner that day]
+
+**Change.**
+
+- The full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each
+  check entry `definition`, a digest of what the file says the check is, its pins included, before
+  `${CONVOY_*}` expands.
+  git is asked read-only (`interface/tree_probe.py`) and never changes a verdict. The hook does not
+  ask.
+- `convoy verify [SERIES] --results DIR` reads every envelope under a folder and gives each blocking
+  check a state for the tree of `--commit`: `green`, `red`, `accepted` or `never_run`. The latest
+  result on each platform decides, a red on any platform stands, and a result an envelope cut from its
+  list is lost. `core/coverage.py` decides; `interface/verify_service.py` reads the files.
+- `--accepted FILE` names the reds somebody signed for, each for one check, definition, tree and
+  platform. Exit codes 0 `covered`, 1 `uncovered`, 5 `accepted`, 3 `usage`; `--pass-accepted` turns
+  5 into 0.
+- Whatever is no evidence is reported with its reason, and a malformed file ends as one. The help,
+  the skill and the formats document say that the answer is coverage and not authorship.
+
+**Done when.** Two gates on one clean tree, each with part of the blocking checks, together give
+`covered`, also for another commit with that tree; without one of them the answer is `uncovered`; an
+envelope from a changed tree or for a check whose `run` changed does not count; an accepted red gives
+exit 5, or 0 with `--pass-accepted`; no command of the series runs and nothing is written.
+
+**Status.** Built; unreleased.
+
+**Effort** L · **Source** [triage] · **Row** T122a, T122b, T102b
+
+### CONV-B91 — Gates that run side by side slow each other, and one limit bounds every check. (T92a; consumer-affecting)
+
+**Cause / evidence.** `convoy gate` and `convoy_gate` took no lock, and the hook's `judge.lock` ordered
+the firings of one tree only, so gates of several trees ran at once on one machine and a check could
+pass its limit because of its neighbours. The limit itself was one number, `[governance]
+timeout_seconds`, given to every check alike by `SubprocessGateRunner`, so the slowest check set it
+for the fastest. [triage]
+
+**Change.**
+
+- `timeout_seconds` on a check, a positive whole number, replaces the file's value for that check, in
+  `run` and `gate` alike. The check entry gains the limit that applied. The special advisory CONV-B84
+  gave that key is gone, and the hook's plan and the budget warning of `convoy validate` add up the
+  limits instead of multiplying one.
+- `convoy gate`, `convoy_gate` and the hook run their checks inside a slot of the machine, one gate at
+  a time by default, in the order they came (new module `interface/gate_slot.py`; the run driver takes
+  none). The slot is a system lock on an open file under `CONVOY_HOME` (`interface/file_lock.py`), freed when the process ends
+  however it ends, on Windows and on POSIX. `slots` and `wait_seconds` under `[gate]` in
+  `machine.toml` there set how many gates may run and how long one waits; `CONVOY_GATE_SLOTS` and
+  `CONVOY_GATE_WAIT_SECONDS` win over the file. No key of a series file sets either; the settings are
+  in `docs/design/02-formats.md`.
+- A gate that a check of another gate starts does not wait. The wait is part of no check's limit, the
+  CLI says on stderr who holds the slot, and the envelope gains `waited_s`. A call that is cancelled
+  while it waits runs no check. The hook takes its slot before its judge lock, inside one time plan,
+  which now also counts the time to end each check that passes its limit.
+- The queue never decides a verdict: a gate that gets no slot runs without one, and an advisory of the
+  new kind `slot` says why. [ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md)
+  records the default of one, the system lock and this rule.
+
+**Done when.** Of three gates started one after the other, each runs its checks after the one before it
+ended, with no check timed out because of the wait. Killing the first frees the slot. A gate started by
+a check ends without waiting. A check with `timeout_seconds = 2` times out after 2 s in a file whose
+own limit is 60 s. The tests run on Windows and on POSIX.
 
 **Status.** Built; unreleased.
 
@@ -2145,15 +2230,20 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 
 ### Built in the 2026-12-25 round (unreleased; served by the next tag)
 
-Built from the rows the 2026-12-25 triage delta marked certain, one branch per row.
+Built from the rows the 2026-12-25 triage delta marked certain and those of the three questions the
+owner answered that day, one branch per row.
 
 | Row | Promotion | Shipped by |
 |---|---|---|
-| CONV-B82 (T120a) | A check's timeout always ends. Cause: after killing the process tree, `run_with_timeout` waited for the end of the output with no limit, and a process the kill did not reach keeps the output open for as long as it lives; `taskkill` had no limit either. Change: convoy waits at most 10 s for the kill command and then 5 s for the output to end and the child to be gone (`KILL_LIMIT_SECONDS`, `DRAIN_LIMIT_SECONDS`), reads the output in pieces as it arrives so that what was printed is kept on both platforms, and reports the case in `ProcResult.survivor` and in the check's `detail`. A slow `taskkill` is left to finish, not ended, and on Windows none starts for a check that has already exited. The survivor is neither looked for nor killed, and one that holds no output is not noticed. The spawn shares the bound on the kill command and keeps its own wait (ADR-0011). | unreleased |
+| CONV-B82 (T120a) | A check's timeout always ends. Cause: after killing the process tree, `run_with_timeout` waited for the end of the output with no limit, and a process the kill did not reach keeps the output open for as long as it lives; `taskkill` had no limit either. Change: convoy waits at most 10 s for the kill command and then 5 s for the output to end and the child to be gone (`KILL_LIMIT_SECONDS`, `DRAIN_LIMIT_SECONDS`), reads the output in pieces as it arrives so that what was printed is kept on both platforms, and reports the case in `ProcResult.survivor` and in the check's `detail`. A slow `taskkill` is left to finish, not ended, and on Windows none starts for a check that has already exited. The survivor is neither looked for nor killed, and one that holds no output is not noticed. The spawn shares the bound on the kill command; its own wait is CONV-B89. | unreleased |
 | CONV-B83 (T102c, T121a, T93a) | Each gate leaves a folder. Cause: the envelope was the only record, so a red's early output was lost, and so were the finished checks of a gate that was stopped or whose MCP call was dropped. Change: `convoy gate` and `convoy_gate` write a folder outside the workspace (`interface/gate_record.py`): each check's whole output, `results.jsonl` with a line per finished check that is written before the next one starts, and `envelope.json`. Each line begins with `schema_version` 1. `--log-dir` / `log_dir` names the folder, else it is a new one in the system's temporary folder, or in the one `CONVOY_GATE_LOG_ROOT` names for every gate of an environment; a named folder that is in use, inside the workspace or cannot be made is a usage refusal, while the default one never refuses a gate. The envelope gains `log_dir`, a check entry `output_path` and `output_truncated`, and a `record` advisory says what is missing; no failed write changes a verdict. The hook and the run driver leave no folder, and nothing is cleaned up ([ADR-0013](adr/0013-a-gate-run-leaves-a-folder.md)). The declined item on MCP progress notifications now says that its reason covers `convoy_run` only. **(consumer-affecting: envelope fields, an advisory kind, an option, an environment variable)** | unreleased |
+| CONV-B88 (T73a, T104a) | The authoring guide says how to prove an independent check before dispatch. Cause: such checks refused correct builds, over wording, over a value the repository declares and over line endings in a text-mode fixture, and the guide asked for no proof of the check itself. Change: the "Judge before defendant" paragraph of `docs/authoring-series.md` is rewritten with the three rules, Step 1 of `docs/recipes/workflow-gate.md` sends the reader to it, and `tests/test_doc_claims.py` holds the guide's word budget. Documentation only. | unreleased |
+| CONV-B87 (T74b) | A check pins the files it runs. Cause: a held-out check rests on more files than the one it names; one could change under it unnoticed, and one seal over a whole series went red on unrelated files. Change: `pins` on a check, path to SHA-256, is read by both loaders (`Check.pins`) and hashed by the runner just before the command, after the isolation guard (`interface/pin_probe.py`). A file that is missing, no file, unreadable or changed makes that check a red whose command does not run; the others run. `CheckResult.pin_failed` keeps it out of `independent_red`, each check entry and `results.jsonl` line carries it, and `repair_brief` lists it for the operator, with a first line that says so when nothing is left to repair and that asks the implementer only to put back a pinned file it changed itself. `validate` and the pre-flight report a pin that fails outside the workspace as a problem of kind `pins`. The run's fix loop still reads `blocking_red`, so a file that drifts in the middle of a run costs its attempts (ADR-0011). A digest covers the files listed and no other ([ADR-0014](adr/0014-held-out-files-are-pinned-per-check.md)). **(consumer-affecting: a series key, an envelope field, a problem kind)** | unreleased |
 | CONV-B86 (T125a) | A series sets the environment of its checks, and the envelope shows the locale. Cause: a check inherited the shell that started the gate, so a locale or cache variable changed a verdict with no place to fix it, and the envelope reported `LANG` alone. Change: `[env]` and `env` on a check, string values, are merged into each check by both loaders and set by the runner over the host's environment, after the launcher variables are removed; on Windows a file's name replaces the host's in any case. A refused table is a `SpecError` that quotes no value, and `Check.env` shows its names alone. Each check entry gains `env_names` and `environment` gains `lc_all` and `lc_ctype`; no value reaches an envelope, a record file, a message or the telemetry, unless a command prints it. **(consumer-affecting: two series keys, envelope fields)** | unreleased |
-| CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose phase no check lists (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
-| CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so a misspelt one did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`, so a new key is added in one place. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
+| CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused, as is a file in which a PR that follows a reached one through `depends_on` would go ungated; the phases `[[prs]]` declares are then known to the gate, so a tag no check lists runs the unscoped checks as a run does. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose tag `--phase` would refuse (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
+| CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so a misspelt one did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
+| CONV-B89 (T120b) | A spawn's timeout always ends. Cause: after killing the process tree, `HeadlessSpawn.spawn` waited for the end of the output with no limit, as the gate did before CONV-B82. Change: both wait through one function, `proc.wait_with_timeout`, with its limits and its reading in pieces, so what the agent streamed before the kill reaches the economy on both platforms. The result is the timeout's as before, and its `diagnosis` adds that a process the agent started survived it and may still write in the workspace. The driver prints no `diagnosis`, so of convoy's own output only the seat probe's problem says it. The freeze excepts this wait and nothing more ([ADR-0011](adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)). | unreleased |
+| CONV-B90 (T122a, T122b, T102b) | A command says which checks a tree has passed. Cause: the answer was worked out by hand from several envelopes, none of which said whether the work was committed, what the run left out, or whether a check was still the same. Change: the full envelope gains `tree`, `clean` and `left_out`, `environment` gains `platform`, and each check entry a `definition`; `convoy verify` reads the envelopes under a folder and answers for the tree of a commit, by the latest result on each platform (`core/coverage.py`, `interface/verify_service.py`, `interface/tree_probe.py`). A red somebody signed for in an acceptance file has an exit code of its own, 5, which `--pass-accepted` turns into 0. It runs nothing, writes nothing, and is no proof of who ran a gate ([ADR-0015](adr/0015-verify-answers-for-a-tree.md)). **(consumer-affecting: envelope fields, a command, an exit code)** | unreleased |
 | CONV-B91 (T92a) | Gates of one machine take turns, and a check can have its own limit. Cause: gates that ran side by side slowed each other until a limit ended checks that pass alone, and the one limit of the file had to fit its slowest check. Change: `timeout_seconds` on a check replaces `[governance] timeout_seconds` for it, in both loaders; each check entry carries the limit that applied; the hook's plan and the budget warning of `convoy validate` add up the limits. `convoy gate`, `convoy_gate` and `convoy hook` run their checks inside a slot (`interface/gate_slot.py`), one gate at a time by default and first come first served, held with a lock of the operating system on an open file (`interface/file_lock.py`: `flock` on POSIX, `msvcrt.locking` on Windows), which the system frees when the process ends. `machine.toml` and two variables set the number of slots and the longest wait. The envelope gains `waited_s` and advisories of kind `slot`; the CLI says a wait on stderr, and MCP and the hook do not. A gate inside a gate knows by `CONVOY_GATE_RUN` and does not wait; a cancelled MCP call leaves the queue; when no slot can be managed the gate runs without one. The hook takes the slot before the judge lock, inside one plan that also counts the time to end each check. The run driver takes no slot ([ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md)). **(consumer-affecting: a series key, envelope fields, an advisory kind, a settings file, environment variables)** | unreleased |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
@@ -2554,9 +2644,13 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T106a | CONV-B85 (built; unreleased) |
 | T107b | CONV-B85 (built; unreleased) |
 | T125a | CONV-B86 (built; unreleased) |
-| T74b | CONV-B87 (open) |
-| T73a | CONV-B88 (open) |
-| T104a | CONV-B88 (open) |
+| T74b | CONV-B87 (built; unreleased) |
+| T73a | CONV-B88 (built; unreleased) |
+| T104a | CONV-B88 (built; unreleased) |
+| T120b | CONV-B89 (built; unreleased) |
+| T122a | CONV-B90 (built; unreleased) |
+| T122b | CONV-B90 (built; unreleased) |
+| T102b | CONV-B90 (built; unreleased) |
 | T92a | CONV-B91 (built; unreleased) |
 | T58c, T59c, T60b, T61b, T62b, T64a, T64b, T65a, T66b, T68a | watch table |
 

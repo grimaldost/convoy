@@ -25,6 +25,7 @@ from typing import Protocol
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
 from convoy.interface.fs_probe import isolation_result
+from convoy.interface.pin_probe import pin_result
 from convoy.interface.proc import ProcResult, run_with_timeout
 
 # How much of a failing command's captured output to keep in the detail. Enough
@@ -82,21 +83,6 @@ def _without(env: Mapping[str, str], names: Iterable[str], *, windows: bool) -> 
     }
 
 
-def _require_encodable(set_by_file: Mapping[str, str]) -> None:
-    """Refuse a value this system's encoding cannot write, naming the variable alone.
-
-    On POSIX under a locale that is not UTF-8, starting the command would raise an error that
-    carries a part of the value.
-    """
-    for name, value in set_by_file.items():
-        try:
-            os.fsencode(value)
-        except UnicodeError:
-            raise OSError(
-                f'the env value of {name!r} cannot be written in the encoding of this system'
-            ) from None
-
-
 class GateRunner(Protocol):
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]: ...
 
@@ -134,7 +120,9 @@ class SubprocessGateRunner:
         A blocking independent check is first guarded by
         ``isolation_result(workspace, check)``: if that returns a
         ``CheckResult``, isolation failed, so the command is **not** run and that
-        failing result is recorded (fail-closed). Otherwise the command runs via
+        failing result is recorded (fail-closed). Then the files the check pins are
+        hashed, and ``pin_result(workspace, check)`` does the same for one that is not
+        as pinned. Otherwise the command runs via
         ``run_with_timeout`` under :func:`gate_env` — the host environment minus
         the variables that would make a launcher print a mismatch warning ahead
         of the check's own output, with the check's ``env`` over it.
@@ -142,15 +130,20 @@ class SubprocessGateRunner:
         nonzero. On a red the ``detail`` is a short, useful note (the timeout, or
         the tail of stderr/stdout); on a pass it is empty. Every command that ran also
         records its wall time in ``duration_s`` and the labelled tails of its output in
-        ``output_tail``, on a pass as on a red; an isolation-refused result keeps
-        ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
+        ``output_tail``, on a pass as on a red; the result of a command that was not run
+        keeps ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
         output goes to it and every finished check is reported to it before the next one
         starts. Returns one ``CheckResult`` per check, in the given order.
         """
         results: list[CheckResult] = []
         for position, check in enumerate(checks, start=1):
-            # Fail-closed: never run a check whose independence isn't backed.
-            result = isolation_result(workspace, check) or self._run_one(workspace, check, position)
+            # Fail-closed: never run a check whose independence isn't backed, or whose own
+            # files are not the ones its author pinned.
+            result = (
+                isolation_result(workspace, check)
+                or pin_result(workspace, check)
+                or self._run_one(workspace, check, position)
+            )
             result = replace(result, timeout_seconds=self._limit_of(check))
             if self._recorder is not None:
                 self._recorder.check_finished(result)
@@ -161,9 +154,7 @@ class SubprocessGateRunner:
         return self._timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
 
     def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
-        set_by_file = dict(check.env)
-        _require_encodable(set_by_file)
-        env = gate_env(set_by_file=set_by_file, last=self._last_env)
+        env = gate_env(set_by_file=dict(check.env), last=self._last_env)
         limit = self._limit_of(check)
         started = time.monotonic()
         result = run_with_timeout(check.run, workspace, limit, env=env)
@@ -236,10 +227,11 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     """A short, useful reason a check went red.
 
     A timeout is reported as such (the command produced no verdict), with a note when the
-    kill left the check's own process alive or its output open, since what survived may still
-    be working in the workspace. Without the note a process that holds no output may still be
-    left: convoy does not notice that one. Otherwise the nonzero exit code is reported with a
-    bounded, labelled tail of **each** stream that said anything.
+    check's own process or its output outlasted it, since what survived may still be working in
+    the workspace. It names no kill, because on Windows a command that has exited gets none.
+    Without it a process that holds no output may still be left: convoy does not notice that
+    one. Otherwise the nonzero exit code is reported with a bounded, labelled tail of **each**
+    stream that said anything.
 
     Both streams, because the previous rule — stderr, falling back to stdout — chose by
     channel rather than by content, so any content at all on stderr meant stdout was never
@@ -253,10 +245,7 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     if result.timed_out:
         note = f'timed out after {timeout_seconds:g}s'
         if result.survivor:
-            note += (
-                '; a process the check started survived the kill, '
-                'and the recorded output stops there'
-            )
+            note += '; a process the check started survived it, and the recorded output stops there'
         return note
     tail, _ = _output_tail(result)
     if not tail:

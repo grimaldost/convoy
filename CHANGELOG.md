@@ -38,14 +38,46 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   the tree after the slot, and writes `waited_s` and `advisories` to its log line; its plan now
   counts the time to end each check that passes its limit, so it leaves less time to wait than
   before ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
+- **(consumer-affecting) `convoy verify` says which blocking checks a tree has passed, and an
+  envelope names the tree it judged (CONV-B90).** Whether a commit had passed every check was worked
+  out by hand from several envelopes, and none of them said whether the work was committed or the
+  check still the same. The full envelope gains `tree` (the tree hash of `HEAD`), `clean` (git
+  reported no change before the first check and none after the last) and `left_out` (the checks the
+  run did not select), `environment` gains `platform`, and each check entry `definition`, a SHA-256
+  over what the file says the check is, its pins included, before `${CONVOY_*}` expands. `convoy verify
+  [SERIES] --results DIR` reads the envelopes under a folder and answers for the tree of `--commit`. The
+  latest result on each platform decides, and a red on one platform is not hidden by a green on
+  another. Exit codes: 0 `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when the
+  only reds are ones somebody signed for in the file `--accepted` names; `--pass-accepted` makes it
+  0. Envelopes of earlier versions name no tree and do not count. The answer is coverage and not
+  authorship ([ADR-0015](docs/adr/0015-verify-answers-for-a-tree.md)).
+- **(consumer-affecting) A check can pin the files it runs (CONV-B87).** A helper or a fixture of a
+  held-out check could change while the check kept its name and its command, and the gate reported
+  the verdict of the changed check without a word. `pins` on a `[[checks]]` table maps a path to the
+  SHA-256 its bytes must have; `${CONVOY_*}` expands in a path as in `asset`, and a relative one
+  resolves against the workspace. The gate hashes the files just before the check, after its
+  isolation guard. When one is missing, unreadable or changed, the command does not run and that
+  check is red, with a `detail` that begins with `pin failed` and names each file with both digests;
+  the other checks run. The red blocks when the check does, so `blocked` can now mean that a file of
+  the gate changed and not that the work is bad: each check entry, and so each line of
+  `results.jsonl`, gains `pin_failed`, such a red does not count towards `independent_red`, and
+  `repair_brief` lists it for the operator, apart from what the implementer repairs; the one thing
+  it asks of the implementer is to put back a pinned file it changed itself. `convoy
+  validate` and the pre-flight of a run report a pin that fails on a file outside the workspace as a
+  problem of the new kind `pins`. `run` and `gate` apply pins alike. The formats document says what
+  each field means for a check that did not run, and that a pin is worth as much as the file that
+  holds it ([ADR-0014](docs/adr/0014-held-out-files-are-pinned-per-check.md)). An earlier convoy
+  ignores the key.
 - **(consumer-affecting) A series can set the environment of its checks, and the envelope shows
   the locale (CONV-B86).** A check inherited whatever shell started the gate, so a locale or a
   cache variable could change a verdict with no place in the series to fix it, and the envelope
   named `LANG` alone. A top-level `[env]` table and an `env` table on a check, string values, are
   now set over the host's environment in that order, the check's winning, by `run` and `gate`
   alike. `${CONVOY_*}` expands in a value as in `run`; a name that is not an ASCII identifier,
-  a NUL, any other `${...}`, and two names of one table that differ only in case are refused,
-  and no message quotes a value. On Windows a file's name replaces the host's in any case. Each
+  a NUL, any other `${...}`, a value the system cannot encode, and two names of one table that
+  differ only in case are refused when the file loads, and no message quotes a value. On Windows
+  a file's name replaces the host's in any case, and the WSL `bash` advisory, which speaks from
+  the host's `PATH`, is not given when every selected check sets its own. Each
   check entry gains `env_names`, the sorted names the file set, and `environment` gains `lc_all`
   and `lc_ctype`. Values appear in no envelope field or record file; what a command prints is
   its own, so keep no secret in the file. A file that already carried an `env` table, ignored until
@@ -56,23 +88,32 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   stands for that phase and the phase of every `[[prs]]` table after the first one carrying it,
   in file order (a run executes `depends_on` order), joined with any `phases` the check lists.
   Both loaders resolve it into `phases` when the file loads; a value that names no phase, or
-  stands in a file without `[[prs]]`, is refused. An earlier convoy does not read the key: it
-  runs the check after every PR.
+  stands in a file without `[[prs]]`, is refused. So is a file in which a PR that depends,
+  directly or through others, on a PR the key reaches would go without the check: a run would
+  integrate it after the check began to hold. In a file with the key the gate also knows every
+  phase `[[prs]]` declares, so `--phase` with one that no check lists runs the unscoped checks,
+  as a run does for that PR. An earlier convoy does not read the key: it
+  runs such a check after every PR, or only for the `phases` it also lists.
   `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
   checks alone, in declaration order, under the same guards. A name no check has, and a name
   together with a phase tag, are usage refusals (exit 3). The full envelope and the brief one
   gain `partial`, always present and true exactly when the checks were selected by name; in
   plain text the CLI says so on stderr. `convoy validate` also advises, with kind `gate`, a PR
-  whose phase no check lists in a series that scopes a check; a run and its dry run do not.
+  whose tag `--phase` would refuse in a series that scopes a check; a run and its dry run do
+  not.
 - **(consumer-affecting) The gate says what it does not read (CONV-B84).** A key convoy does not
   know was dropped without a word, so a misspelt key did nothing and nothing
   said so. A top-level key or table, or a key of a `[[checks]]` table, that convoy does not read now
   gets an advisory of kind `spec`, with the nearest known name when one is close. The gate envelope
   lists them in `advisories`, before the `shell` ones, `convoy gate` prints them
   on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a
-  series. The file loads and runs as before: no verdict or exit code changes, and what `validate`
-  accepted it still accepts. The brief envelope, the hook and a run's report do not carry them.
-  Keys inside `[governance]`, `[series]` and `[[prs]]` get no advisory.
+  series. A file that is accepted otherwise loads and runs as before: no verdict or exit code
+  changes, and what `validate` accepted it still accepts; a required table under a mistyped name
+  and under no right one is still refused as missing, with no suggestion, while a `[[check]]`
+  beside `[[checks]]` is not run and gets the advisory. The brief envelope, a refusal's usage
+  envelope,
+  the hook and a run's report do not carry them. Keys inside `[series]`, `[branches]`, `[paths]`,
+  `[governance]`, `[review]` and `[[prs]]` get no advisory.
 - **(consumer-affecting) Each gate leaves a folder with its record (CONV-B83).** The envelope keeps
   about 2,000 characters of a check's output, so a failure that printed early could not be read from
   it, and a gate that was stopped, or whose MCP call was dropped, left nothing. Every `convoy gate`
@@ -81,8 +122,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   (`schema_version`, now 1, then the envelope's entry), written before the next one starts, and
   `envelope.json`, the full envelope. By default it is a new `convoy-gate-…` folder in the system's
   temporary folder, or in the folder `CONVOY_GATE_LOG_ROOT` names in the environment convoy is
-  started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. Its path is printed
-  on stderr before the first check. A named folder that is not empty, that is the workspace or lies
+  started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. `~` at the start of
+  either is the home folder. The CLI prints the path on stderr before the first check; the MCP
+  server prints nothing and returns it in the full envelope. A named folder that is not empty,
+  that is the workspace or lies
   inside it, or that cannot be made is a usage refusal (exit 3, `error_kind: spec`) before any check
   runs; the default one, `CONVOY_GATE_LOG_ROOT` included, never refuses a gate. The envelope gains
   `log_dir`, and each check entry `output_path` and `output_truncated`; the usage envelope gains
@@ -97,33 +140,53 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
-  because an MCP client may drop a call that long.
+  because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,
+  passes `log_dir`, because otherwise only the full answer names the folder.
 
 ### Fixed
 
+- **An agent spawn that times out always ends (CONV-B89).** After killing a timed-out agent, a run
+  waited for the agent's output to end, with no limit. A process the kill did not reach keeps that
+  output open, so the run stood still for as long as that process lived. The spawn now waits the way
+  a check does since CONV-B82: at most 10 s for the kill command and then 5 s for the output to end.
+  What streamed by then is kept, so the tokens and the cost reach the ledger. The result is still
+  `infrastructure`, which halts the run, and its `diagnosis` still begins
+  `no result within the <limit>s timeout`. It goes on to say when a process the agent started
+  survived it and may still write in the workspace. Of convoy's own output only the seat
+  probe's problem quotes a `diagnosis`: a run's report and ledger show the halt as before. Convoy
+  does not look for the survivor and does not end it. An agent that ends by itself gives the result
+  it gave before, and no field, exit code or series key is added. The runner stays frozen; this wait
+  is excepted ([ADR-0011](docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)).
 - **The refusal of an untrusted spec no longer says how to skip it (CONV-B84).** When `convoy_gate`
   refused a discovered spec this machine does not trust, the message ended by telling the caller to
   pass `series_file` explicitly, and the caller reading it is a model. The refusal and what it tells
   the operator to do are unchanged; that sentence is gone. An explicit `series_file` still runs, as
-  the caller's own act.
+  the caller's own act. The skill listed `series_file` as required, which made a model pass it
+  every time and never meet the question; it is listed as optional.
+- **`convoy validate` answers when nobody reads its stderr (CONV-B84).** With a stderr whose
+  reader had gone, whatever `validate` itself had to print there decided how it ended: an advisory or a
+  warning on the way to `ok` left stdout empty and the exit code 120, and a refusal ended with
+  another code than 3. Each line is now said or dropped, and the answer and the exit code
+  stand.
 - **The skill writes its amounts as `0.04 USD` (CONV-B84).** A host may read a dollar sign before a
   digit in skill text as an argument placeholder, which garbles the amount.
 - **A gate's answer survives a workspace that was remade and a stderr nobody reads (CONV-B83).** A
   check that removes and makes again the directory `convoy gate -w .` was started in ended `--json`
-  with a traceback; the workspace is now made absolute before anything runs. A stderr whose reader
-  has left, or that is full, turned a green gate into exit 1 or 120; the exit code is now that of
-  the verdict.
+  with a traceback; the workspace is now made absolute before anything runs. When the reader of
+  stderr had left, or its disk was full, `convoy gate` ended with exit 1 or 120, and with a spec it
+  discovered it ended before the checks. What `convoy gate` itself prints there now changes
+  nothing: the exit code is that of the verdict, or 3 for a refusal. An error of the command-line
+  parser (an unknown option, `--series`) is not covered.
 - **A check that times out always ends (CONV-B82).** After killing a timed-out check, the gate
   waited for the check's output to end, with no limit. A process the kill did not reach keeps that
   output open, so the gate stood still for as long as that process lived. It now waits at most 10 s
   for the kill command and then 5 s for the output to end, and goes on to the next check. What the
   check had printed by then is kept, on Windows too, where it used to be out of reach until the
   output closed. The check's `detail` still begins `timed out after <limit>s`, and says when a
-  process it started survived the kill. Convoy does not look for that process and does not end it.
+  process it started survived it. Convoy does not look for that process and does not end it.
   Only a process that holds the check's output, or the check's own, is noticed; otherwise the
   `detail` reads as before, which does not show that nothing is left. No envelope field, exit code
-  or series key is added. The limit on the kill command also holds for a run's spawns; their wait
-  for the output is unchanged.
+  or series key is added. The limit on the kill command also holds for a run's spawns.
 
 ## [0.20.0] - 2026-12-22
 

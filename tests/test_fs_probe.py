@@ -7,13 +7,14 @@ exists — every other case fails closed with a failing ``CheckResult``, so the 
 verdict never runs a self-graded check as if it were independent.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
-from convoy.interface.fs_probe import isolation_result
+from convoy.interface.fs_probe import isolation_result, lies_inside
 
 
 def _check(*, blocking: bool, independent: bool, asset: str = '') -> Check:
@@ -85,3 +86,31 @@ def test_real_out_of_tree_asset_is_isolated(tmp_path: Path) -> None:
     asset.write_text('# out-of-tree oracle\n', encoding='utf-8')
     check = _check(blocking=True, independent=True, asset=str(asset))
     assert isolation_result(tmp_path, check) is None
+
+
+# --- lies_inside --------------------------------------------------------------------------
+
+
+def _link(link: Path, target: Path) -> None:
+    """A second name of the folder *target* that needs no privilege: a junction on Windows."""
+    if sys.platform == 'win32':
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target)
+
+
+def test_a_place_lies_inside_by_the_folder_it_is_in_and_not_by_the_text_alone(
+    tmp_path: Path,
+) -> None:
+    """The link is left unresolved here, to stand for a name that stays apart once resolved."""
+    workspace, other = tmp_path / 'workspace', tmp_path / 'other-name'
+    workspace.mkdir()
+    _link(other, workspace)
+    assert not (other / 'new' / 'file').is_relative_to(workspace)
+    assert lies_inside(other / 'new' / 'file', workspace) is True
+    assert lies_inside(other, workspace) is True
+    assert lies_inside(workspace / 'new' / 'file', workspace) is True
+    assert lies_inside(tmp_path / 'workspace-2' / 'file', workspace) is False
+    assert lies_inside(tmp_path, workspace) is False

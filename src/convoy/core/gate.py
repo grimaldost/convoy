@@ -5,7 +5,8 @@ Turns per-check results into a ``GateVerdict``. Two properties drive the run:
 ``independent_red`` reports whether a *trustworthy* red (a blocking check the
 implementer cannot reach) failed, which is what a fix loop may safely repair
 against. Independence never suppresses ``blocking_red``: an independent-blocking
-red is still a red. All command execution lives in the shell runner
+red is still a red. A check that did not run because a pinned file changed can be a
+``blocking_red`` and never an ``independent_red``. All command execution lives in the shell runner
 (``convoy.interface.gate_runner``); this module never touches the filesystem.
 """
 
@@ -31,7 +32,9 @@ class EmptySelectionError(GateUsageError):
 
 
 class UnknownPhaseError(GateUsageError):
-    """A requested phase tag appears on no check — the named gate cannot run.
+    """A requested phase tag is not one the gate knows — the named gate cannot run.
+
+    The known tags are :func:`known_phases`.
 
     The run-side twin is pre-flight's ``check_phases`` problem: a tag typo silently
     disabling a check is worse than a missing check, because the result still looks
@@ -66,9 +69,11 @@ class IsolationRefusedError(GateUsageError):
 
     The run reports this identical defect as a pre-flight ``usage`` problem before
     anything executes; the gate-only surface classifies it the same way rather than
-    synthesizing a failing check result, so a consumer told ``blocked`` can trust the
-    WORK is bad, never the gate spec — and an auto-repair loop keyed on
+    synthesizing a failing check result, so an auto-repair loop keyed on
     ``independent_red`` is never launched against a misconfiguration it cannot fix.
+    ``blocked`` alone does not say that the work is bad: a file a check pins may have
+    changed, which is a red of that check (``CheckResult.pin_failed``) and not a refusal,
+    so that it does not cost the verdict of the others.
     """
 
 
@@ -88,13 +93,13 @@ class CheckResult:
     detail: str
     # The structured half of ``detail``, for a consumer that branches rather than
     # parses prose: the command's process exit code (``None`` when it never ran to an
-    # exit — a timeout, or an isolation-refused synthetic result) and whether the
+    # exit — a timeout, or a check whose command a guard did not run) and whether the
     # timeout fired. Defaulted so existing constructors and telemetry are unchanged.
     exit_code: int | None = None
     timed_out: bool = False
     # The record half, for a consumer that wants what the command did rather than only
-    # whether it passed: its wall time in seconds (``None`` when it never ran, as for an
-    # isolation-refused synthetic result) and the labelled tails of its output, kept on a
+    # whether it passed: its wall time in seconds (``None`` when it never ran, as for a
+    # failed pin) and the labelled tails of its output, kept on a
     # pass as on a red. Defaulted like the two fields above, and not serialized into run
     # telemetry, which reads ``CheckResult`` field by field.
     duration_s: float | None = None
@@ -107,6 +112,10 @@ class CheckResult:
     # The seconds the check had, from its own ``timeout_seconds`` or the file's. Not in run
     # telemetry either; ``None`` for a result no gate runner made.
     timeout_seconds: float | None = None
+    # Whether a file the check pins is why its command did not run
+    # (``interface.pin_probe``). Such a red blocks like any other and is no evidence about the
+    # work. No run telemetry field carries it.
+    pin_failed: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,8 +129,14 @@ class GateVerdict:
 
     @property
     def independent_red(self) -> bool:
-        "A blocking *independent* check failed — a trustworthy signal (safe to auto-fix against)."
-        return any(not r.passed and r.check.blocking and r.check.independent for r in self.results)
+        """A blocking *independent* check failed — a trustworthy signal (safe to auto-fix against).
+
+        One that did not run for a failed pin is no evidence about the work and does not count.
+        """
+        return any(
+            not r.passed and r.check.blocking and r.check.independent and not r.pin_failed
+            for r in self.results
+        )
 
 
 def decide(results: Sequence[CheckResult]) -> GateVerdict:
@@ -138,16 +153,37 @@ def repair_brief(verdict: GateVerdict) -> str:
     of those reds is *independent* is recorded as provenance only — it never changes that
     the red blocks; the re-gate is the arbiter.
 
+    A check whose pinned file is not as pinned (``CheckResult.pin_failed``) stands apart,
+    after those: it is the operator's to settle, and gets no hint. When there is nothing
+    else, the first line says so, because the caller may put a request to repair above it.
+    A pinned file may lie where the implementer reaches it, and one it changed is the
+    exception: putting it back is then what turns the check green, so both places say it.
+
     Pure text over a verdict, so the run's own fix loop and the gate-only envelope hand
     out the same words: an orchestrator that runs the gate standalone gets the section
     convoy would have briefed its own fix spawn with, rather than reconstructing it from
     the per-check fields.
     """
     failures = [r for r in verdict.results if not r.passed and r.check.blocking]
-    if not failures:
-        return ''
+    repairable = [r for r in failures if not r.pin_failed]
+    not_run = [r for r in failures if r.pin_failed]
+    sections: list[str] = []
+    if repairable:
+        sections.append(_to_repair(repairable, trustworthy=verdict.independent_red))
+    elif not_run:
+        sections.append(
+            'Nothing here is for the implementer to repair, whatever the text above it says, '
+            'except a file named below that the implementer changed: it puts that file back as '
+            'it was, and never edits the pin.'
+        )
+    if not_run:
+        sections.append(_for_the_operator(not_run))
+    return '\n\n'.join(sections)
+
+
+def _to_repair(failures: Sequence[CheckResult], *, trustworthy: bool) -> str:
     lines = ['## Failing checks to repair', '']
-    if verdict.independent_red:
+    if trustworthy:
         lines.append(
             'At least one failing check is independent (author-supplied, unreachable '
             'by you) — its red is a trustworthy signal.'
@@ -158,6 +194,22 @@ def repair_brief(verdict: GateVerdict) -> str:
         if result.check.repair_hint:
             lines.append(f'  repair hint: {result.check.repair_hint}')
     return '\n'.join(lines)
+
+
+def _for_the_operator(failures: Sequence[CheckResult]) -> str:
+    return '\n'.join(
+        [
+            '## Checks that did not run',
+            '',
+            'For the operator: a file that each of these checks pins is not as pinned, so its '
+            'command did not run and its red says nothing about the work. The implementer '
+            'edits neither the pinned file nor the pin, with one exception: a file named here '
+            'that the implementer changed or removed. It puts that file back as it was, and '
+            'leaves the pin alone.',
+            '',
+            *(f'- {result.check.name}: {result.detail}' for result in failures),
+        ]
+    )
 
 
 def checks_for(checks: Sequence[Check], pr: PR) -> tuple[Check, ...]:
@@ -196,6 +248,16 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
         for check in checks
         if not check.phases or any(phase in check.phases for phase in phases)
     )
+
+
+def known_phases(checks: Sequence[Check], pr_phases: Sequence[str]) -> frozenset[str]:
+    """The phase tags a gate-only invocation may be asked for.
+
+    Those the checks list, and *pr_phases*: the ``[[prs]].phase`` tags of a file whose check
+    carries ``phases_from`` (``GateSpec.pr_phases``), empty otherwise. A tag only ``[[prs]]``
+    declares selects the unscoped checks, which is what a run takes for that PR.
+    """
+    return frozenset(pr_phases).union(*(check.phases for check in checks))
 
 
 def checks_for_names(checks: Sequence[Check], names: Sequence[str]) -> tuple[Check, ...]:
@@ -241,7 +303,8 @@ def shell_advisories(
       when absent) is the WSL launcher: a ``bash.exe`` in the ``Windows`` ``System32`` folder
       on any drive, or one under a ``Microsoft`` ``WindowsApps`` folder (the WSL app alias),
       compared in any case and with either slash. A check that calls ``bash`` then runs a
-      Linux shell with a different filesystem, not Git's bash;
+      Linux shell with a different filesystem, not Git's bash. It speaks from the host's PATH,
+      so it is not given when every check sets its own ``PATH``, in any spelling;
     - one advisory per check whose ``run``, with leading whitespace stripped, opens with
       ``sh ``, ``bash `` or ``env ``: ``cmd.exe`` finds ``sh`` and ``env`` only when Git's
       ``usr/bin`` is on PATH, and a ``bash`` resolved this way may be the launcher above.
@@ -250,7 +313,8 @@ def shell_advisories(
         return ()
     found: list[Advisory] = []
     folder = None if bash is None else _wsl_bash_folder(bash)
-    if folder is not None:
+    own_path = [any(name.upper() == 'PATH' for name in check.env) for check in checks]
+    if folder is not None and not (own_path and all(own_path)):
         found.append(
             Advisory(
                 kind='shell',

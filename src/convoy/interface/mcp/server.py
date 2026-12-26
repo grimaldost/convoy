@@ -255,9 +255,10 @@ async def convoy_run(
         bool,
         Field(
             description=(
-                'When true, only pre-flight the series (structure, paths, gate isolation, a '
-                'clean working tree, and the reset/resume options) and return {ok, outcome, '
-                'problems}: no git mutation, no agent spawn, no spend. Do this before a real run.'
+                'When true, only pre-flight the series (structure, paths, gate isolation, '
+                'pinned files, a clean working tree, and the reset/resume options) and return '
+                '{ok, outcome, problems}: no git mutation, no agent spawn, no spend. Do this '
+                'before a real run.'
             )
         ),
     ] = False,
@@ -410,6 +411,7 @@ def _gate_impl(
             tuple(phases),
             names=tuple(checks),
             recorder=recorder,
+            tree_facts=True,
             turn=machine_slots(os.environ, left=left).turn,
         )
     except (GateUsageError, OSError) as exc:
@@ -417,7 +419,8 @@ def _gate_impl(
             exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir
         )
     envelope = gate_envelope(spec, tree, outcome)
-    recorder.write_envelope(envelope)
+    lost = recorder.write_envelope(envelope)
+    envelope['advisories'] = [*envelope['advisories'], *map(asdict, lost)]
     return gate_brief_envelope(outcome) if brief else envelope
 
 
@@ -458,8 +461,9 @@ async def convoy_gate(
                 'Optional phase tags. Empty, with no check named, runs the whole gate; '
                 'tags run exactly the '
                 'checks a PR carrying them would be gated on (the unscoped checks plus '
-                'the ones scoped to a named tag). A tag no check declares is refused as '
-                'a usage error, not silently narrowed to a green.'
+                'the ones scoped to a named tag). A tag that no check declares, nor '
+                '[[prs]] in a file with phases_from, is refused as a usage error, not '
+                'silently narrowed to a green.'
             )
         ),
     ] = None,
@@ -470,7 +474,10 @@ async def convoy_gate(
                 'Return the compact envelope {ok, outcome, repair_brief, partial, '
                 'convoy_version} instead of the full one — for reading the verdict inside a '
                 'model turn '
-                'with nothing else in it. Usage results are unchanged.'
+                'with nothing else in it. It tells neither the phases nor the counts, so '
+                'completed there may speak for a part of the checks. Nor does it name the '
+                'run folder or carry a record advisory: pass log_dir with brief to keep the '
+                'record. Usage results are unchanged.'
             )
         ),
     ] = False,
@@ -482,7 +489,8 @@ async def convoy_gate(
                 'finished check in results.jsonl, and envelope.json. Created when absent; one '
                 'that is not empty, or that is the workspace or inside it, is a usage result. '
                 'Omitted, a new folder is made in $CONVOY_GATE_LOG_ROOT, else in the system '
-                'temporary folder; either way the envelope names it in log_dir. A relative path '
+                'temporary folder; either way the full envelope names it in log_dir, and the '
+                'brief one does not. A relative path '
                 'resolves against the server working directory, so prefer absolute.'
             )
         ),
@@ -511,26 +519,35 @@ async def convoy_gate(
     ``usage``), ``series_id``, ``workspace``, ``phases``, ``partial`` (true exactly when
     ``checks`` named what ran; ``outcome`` and ``exit_code`` then speak for those checks
     alone), per-check verdicts with a
-    failure ``detail`` a repair can be briefed with and a record of what ran (``command``,
+    failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
+    pins changed, so its command did not run: a red for the operator, unless the
+    implementer changed that file) and a
+    record of what ran (``command``, ``definition``, a digest of what the file says the check is,
     ``env_names``, the sorted names the file set in its environment and never a value,
     ``timeout_seconds``, the limit the check had,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
     ``output_truncated``, true when that tail leaves output out, and ``output_path``, the file with
     all of it), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
     failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when green),
-    ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype}``: the shell the checks
-    ran under and the host's ``bash``, ``LANG``, ``LC_ALL`` and ``LC_CTYPE``), ``advisories``
+    ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype, platform}``: the shell the
+    checks ran under and the host's ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system),
+    ``advisories``
     (located ``{kind, where, message}`` items; a
-    ``spec`` one for each key or table of the file that convoy does not read; on Windows ``shell``
-    advisories for a ``bash`` that is the WSL launcher and for a check opening with ``sh ``,
+    ``spec`` one for each top-level name or check key convoy does not read, and for a key of the
+    machine's settings it does not read; on Windows ``shell``
+    advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
+    ``PATH``) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
     file; and a ``slot`` one when the gate ran beside another or the machine's settings are wrong),
     ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
     UTC), ``waited_s`` (the seconds the call waited for another gate before its checks started, 0
-    when it did not, ``null`` when it ran without a slot)
-    and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a
-    claim that the working tree was clean), the CLI-equivalent ``exit_code`` (0 green — a
-    non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.
+    when it did not, ``null`` when it ran without a slot), ``head`` (the workspace's ``HEAD``
+    commit at gate time, ``null`` outside git; not a
+    claim that the working tree was clean), ``tree`` (its tree hash) and ``clean`` (whether git
+    reported no change before the first check and none after the last, ``null`` when it could not
+    say), ``left_out`` (the checks of the file this run did not select), the CLI-equivalent
+    ``exit_code`` (0 green — a non-blocking red advises without blocking — 1 blocking red), and
+    ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
     ``ok``, ``outcome``, ``repair_brief``, ``partial`` and ``convoy_version`` come back. With no
     ``series_file`` the project's ``.convoy/gate.toml`` is discovered from the workspace.
@@ -538,7 +555,8 @@ async def convoy_gate(
     LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30
     minutes, run ``convoy gate --log-dir <dir>`` in a background shell instead and read the
     folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
-    ``envelope.json`` appears only once the gate has ended.
+    ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
+    dropped or is ``brief``: only the full answer names the folder otherwise.
 
     WAITING: gates of one machine take turns, one at a time by default, so a call may wait for
     another gate to end before its checks start. The wait counts towards what your client allows a

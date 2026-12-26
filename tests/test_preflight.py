@@ -347,3 +347,16 @@ def test_a_pr_no_blocking_check_gates_is_not_named_a_second_time() -> None:
 
     assert [a.where for a in ungated_prs(series)] == ["[[prs]] 'pr-1'"]
     assert unlisted_phases(series) == []
+
+
+def test_a_non_blocking_check_that_lists_a_phase_counts_as_listing_it() -> None:
+    series = _series(
+        prs=(_phased('pr-1', 'docs'), _phased('pr-2', 'core')),
+        checks=(
+            Check(name='suite', run='true', blocking=True),
+            Check(name='core', run='true', blocking=True, phases=('core',)),
+            Check(name='prose', run='true', blocking=False, phases=('docs',)),
+        ),
+    )
+
+    assert unlisted_phases(series) == []

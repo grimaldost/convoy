@@ -29,21 +29,20 @@ Convoy is two capabilities with one wire format, and they are adopted separately
 The dispatch mistake this section exists to prevent: evaluating convoy as
 all-or-nothing, rejecting the runner on its merits, and discarding the gate with it.
 
-**Judge before defendant.** The spec author writes the independent checks before
-dispatching any implementer. An independent check needs an asset the implementer
-cannot reach, and in-tree is reachable by construction — fail-closed isolation refuses
-it — so the oracles live under `CONVOY_ORACLES` and the check names them through
-`${CONVOY_ORACLES}/<file>`; `convoy gate --init --independent <name>` scaffolds the
-placeholder, red until written. Where a project has none, the gate runs the project's
-own suite — `convoy gate --init` scaffolds that default from the toolchain it finds —
-and that catches regressions, not the class of defect the held-out oracle catches: an
-implementer can satisfy its own suite by self-report, and a gate made only of it is a
-regression gate wearing the independence guard's name.
-The runner's fit conditions are narrow (a settled multi-PR plan); the gate's are
-broad (any work whose verification should be independent of whoever produced it). A
-round of externally orchestrated PRs verified only by the agents that implemented
-them has judge and defendant identical on every count — exactly the arrangement the
-gate exists to break, and it costs one command to break it.
+**Judge before defendant.** Write the independent checks before dispatching any
+implementer. The asset that decides such a check, its oracle, has to be out of the
+implementer's reach, and fail-closed isolation refuses one inside the tree. Keep it under
+`CONVOY_ORACLES` and name it `${CONVOY_ORACLES}/<file>`;
+`convoy gate --init --independent <name>` scaffolds a placeholder, red until written. Then
+prove the checks. Run them on the base, where each is red or is named as an invariant
+(something that already holds and must keep holding); a red with `pin_failed` true did not
+run, and proves nothing. Run them again on a correct version written another way, where
+each is green. A clause on a value accepts the literal or the value the repository
+declares, so reading a limit from the project's settings passes like typing the number.
+Prefer behaviour to wording: count the retries, not the words of a log line. Write a
+fixture whose bytes matter with `write_bytes`, since text mode on Windows turns `\n` into
+`\r\n`. The project's own suite, which `convoy gate --init` scaffolds, is only a
+regression gate: the implementer can satisfy it by self-report.
 
 The adoption has a condition. A gate whose checks are the implementer's own suite
 goes green on work an independent oracle fails — measured, repeatedly, not
