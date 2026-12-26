@@ -339,7 +339,7 @@ when absent or unset, and its system: `linux`, `win32`), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
 `spec` for a top-level name or check key convoy does not read, or `[[prs]]` phases that differ only
 in case or end spaces, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
-launcher (not when every check sets its own `PATH`) and for a check whose command opens with
+launcher (judged by the `PATH` each check runs with) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing; `slot` for a gate that ran without a slot
 of the machine, for one that a gate started by its checks cannot recognise and so waits for, and
@@ -461,8 +461,8 @@ run` is driving (its lock exists) is refused loudly too.
 Every firing appends one JSON line to `.convoy/hook.log` — the leg (`judge` /
 `messenger`), the event, the verdict and the hook's own exit code, the subagent's id,
 type and dated model (read from its transcript on the judge leg), the phases, the retry
-flag, per-check facts (`exit_code`, `timed_out`, `detail`, and `pin_failed` when a check has
-pins), the gate's wall-clock, the
+flag, per-check facts (`exit_code`, `timed_out`, `detail`, `pin_failed` when a check has pins,
+and `env_names` where the file sets variables), the gate's wall-clock, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
 brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not
@@ -581,8 +581,8 @@ one PR with the engine owning the spawn — is doctrine, not schema:
 `convoy_init` writes a complete, labelled, runnable example — the fastest way to a
 correct series is to scaffold one and adapt it. The authoritative field reference is
 [docs/design/02-formats.md](../../docs/design/02-formats.md); the schema below is the
-whole of it. All sections are required, and `[[checks]]` and `[[prs]]` each need at
-least one entry.
+whole of it. All sections but `[env]` are required, and `[[checks]]` and `[[prs]]` each need
+at least one entry.
 
 | Section | Fields | Notes |
 |---|---|---|
@@ -593,6 +593,7 @@ least one entry.
 | `[governance.budgets]` | `implementation`, `review`, `fix` (USD numbers) | all three required; each must be **> 0** (a `0` budget is rejected — it would disable the spend cap) |
 | `[governance.tools]` | `implementation`, `review`, `fix` (arrays of tool names) | all three required; the per-role tool allow-list |
 | `[review]` | `blocking` (bool, optional, default `false`), `max_fix_attempts` (int) | `max_fix_attempts` bounds the repair loop (`0` = a blocking red halts immediately); `blocking` is reserved and optional — see "What blocks a merge" below |
+| `[env]` | any variable name (string values) | optional: set for every check, a check's own `env` winning; it sets and never removes |
 | `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`) | the PR DAG |
 
@@ -668,9 +669,10 @@ least one entry.
   path (Git's `bash.exe` by its full path on Windows), not as `sh x`, `env x` or a bare
   `bash`: `cmd.exe` finds `sh` and `env` only when Git's `usr/bin` is on PATH, and may
   resolve `bash` to the WSL launcher. The `convoy_gate` envelope's `environment` and `shell`
-  advisories say which shell ran and flag these. A check's environment is the host's, then the
-  file's `[env]`, then its own `env`; only the names reach the envelope, and no secret belongs
-  in the file (the formats document has the rules). A
+  advisories say which shell ran and flag these. A check's environment is the host's less
+  `VIRTUAL_ENV`, `VIRTUAL_ENV_PROMPT` and `UV_PROJECT`, then the file's `[env]`, then its own
+  `env`; only the names reach the envelope, and no secret belongs in the file (the formats
+  document has the rules). A
   check may declare `repair_hint = "..."` — a one-line repair recipe (e.g. the project's
   regeneration command for a generated-artifact freshness check) appended verbatim to
   the fix spawn's brief when that check runs and fails (a failed pin leaves it out), so the

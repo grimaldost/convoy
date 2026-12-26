@@ -615,8 +615,10 @@ def _verdict_record(
     verdict = outcome.verdict
     results = verdict.results
     passed = sum(1 for result in results if result.passed)
-    # Said of every check or of none: a gate that pins no file keeps the line it always had.
+    # Each of the two keys is said of every check or of none: a gate that pins no file, or sets
+    # no variable, keeps the line it always had. Of a variable the name alone, never the value.
     pinned = any(result.check.pins for result in results)
+    sets_env = any(result.check.env for result in results)
     return _record(
         payload,
         outcome='blocked' if verdict.blocking_red else 'completed',
@@ -635,6 +637,7 @@ def _verdict_record(
                 'timed_out': result.timed_out,
                 **({'pin_failed': result.pin_failed} if pinned else {}),
                 'detail': result.detail,
+                **({'env_names': sorted(result.check.env)} if sets_env else {}),
             }
             for result in results
         ],

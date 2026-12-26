@@ -128,6 +128,18 @@ def test_two_machines_with_their_own_paths_give_one_definition() -> None:
     )
 
 
+def test_a_pair_of_names_in_two_cases_gives_one_definition_whatever_its_values() -> None:
+    """Whether both spellings are kept depends on the expanded values, which differ by
+    machine."""
+    parts = {'top': '[env]\nhttp_proxy = "${CONVOY_PROXY}"', 'check': 'env = { HTTP_PROXY = "p" }'}
+    both = _loaded(**parts, env={'CONVOY_PROXY': 'p'})
+    one = _loaded(**parts, env={'CONVOY_PROXY': 'other'})
+
+    assert sorted(both.env) == ['HTTP_PROXY', 'http_proxy']
+    assert sorted(one.env) == ['HTTP_PROXY']
+    assert definition(both) == definition(one)
+
+
 def test_the_text_before_expansion_takes_no_part_in_equality() -> None:
     expanded = _loaded(run='python ${CONVOY_X}/t.py', env={'CONVOY_X': '/x'})
     written = _loaded(run='python /x/t.py')

@@ -35,6 +35,8 @@ import pytest
 import typer
 
 import convoy.interface.cli as cli
+from convoy.core.spec import _KNOWN_CHECK_KEYS
+from convoy.interface.gate_runner import _ENV_STRIP
 from convoy.interface.gate_slot import MACHINE_FILE, RUN_ENV, SLOTS_ENV, WAIT_ENV
 from convoy.interface.mcp.server import build_server
 
@@ -827,12 +829,61 @@ def test_the_gate_envelope_docs_name_the_locale_and_the_env_names(parts: tuple[s
     assert '{shell, bash, lang, lc_all, lc_ctype, platform}' in flat
 
 
-def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() -> None:
+# The rules of ``[env]`` and ``env``, each as the formats document words it.
+_ENV_RULES = (
+    'the later one winning',
+    'The table sets and never removes',
+    '`""` sets an empty variable',
+    'accepted with one value and refused with two',
+    'is refused, since nothing expands it there',
+    'except that `;`',
+    'never a name that `[env]` sets',
+    'has `CONVOY_ORACLES` filled in',
+    'need the same `${CONVOY_*}` variables',
+    'sorted by code point',
+    'Do not keep a secret in the file',
+    "The hook's log has them",
+    'the records of `convoy run` hold no `env_names`',
+    'judged by the `PATH` each check runs with',
+    'over 131072 bytes',
+    '`env -u NAME command`',
+    '`set "NAME=" && command`',
+    '`export PATH="/opt/tools/bin:$PATH" && command`',
+    '`set "PATH=C:\\tools;%PATH%" && command`',
+)
+
+
+def test_the_formats_document_holds_the_rules_of_env_as_sentences() -> None:
     flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
     assert '## The environment of the checks' in flat
     section = flat.split('## The environment of the checks', 1)[1].split(' ## ', 1)[0]
-    for said in ('`[env]`', '`env_names`', 'secret', 'Windows', '${CONVOY_*}', 'by code point'):
-        assert said in section, said
+    for rule in _ENV_RULES:
+        assert rule in section, rule
+    assert 'An `env` written inside `[series]` gets one' in flat
+
+
+@pytest.mark.parametrize(
+    'parts', [('docs', 'design', '02-formats.md'), ('skills', 'convoy', 'SKILL.md')]
+)
+def test_the_tables_of_the_series_file_name_env_and_every_key_of_a_check(
+    parts: tuple[str, ...],
+) -> None:
+    """Holds each table to the loader: a key it reads and a table does not list is a red."""
+    rows = {}
+    for line in _text(*parts).splitlines():
+        cells = [cell.strip() for cell in line.split('|')]
+        if line.startswith('| `['):
+            rows[cells[1]] = cells[2]
+    fields = re.sub(r'\([^)]*\)', '', rows['`[[checks]]`'])
+
+    assert set(re.findall(r'`(\w+)`', fields)) == _KNOWN_CHECK_KEYS
+    assert '`[env]`' in rows
+
+
+def test_the_skill_names_every_variable_convoy_takes_out_of_a_check_s_environment() -> None:
+    body = _text('skills', 'convoy', 'SKILL.md')
+    for name in sorted(_ENV_STRIP):
+        assert f'`{name}`' in body, name
 
 
 def test_no_shipped_text_says_that_no_field_records_the_state_of_the_tree() -> None:

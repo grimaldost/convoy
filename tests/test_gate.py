@@ -442,7 +442,8 @@ def _sets(name: str) -> Check:
 
 @pytest.mark.parametrize('name', ['PATH', 'Path', 'path'])
 def test_no_wsl_bash_advisory_for_a_check_that_sets_its_own_path(name: str) -> None:
-    """The advisory speaks from the host's PATH, which such a check does not use."""
+    """The host's bash says nothing of such a check, whose own PATH was not said to lead to
+    the WSL one."""
     assert shell_advisories([_sets(name)], windows=True, bash=_SYSTEM32_BASH) == ()
 
 
@@ -451,6 +452,36 @@ def test_the_wsl_bash_advisory_stays_for_a_check_on_the_host_s_path() -> None:
     for selected in (checks, checks[1:], checks[2:]):
         (found,) = shell_advisories(selected, windows=True, bash=_SYSTEM32_BASH)
         assert found.where == 'bash'
+
+
+@pytest.mark.parametrize('bash', [_SYSTEM32_BASH, _ALIAS_BASH])
+def test_the_wsl_bash_advisory_follows_the_path_each_check_runs_with(bash: str) -> None:
+    """The host's bash is Git's; the folder the file's PATH leads to is not."""
+    checks = [_sets('Path'), _run_check('plain', 'uv run pytest')]
+
+    (found,) = shell_advisories(
+        checks, windows=True, bash=_GIT_BASH, bash_on_own_path={'own': bash}
+    )
+
+    assert (found.kind, found.where) == ('shell', 'bash')
+    assert "check 'own'" in found.message
+    assert 'WSL' in found.message
+    # The folder comes from the file's PATH, so it is named by its kind and never quoted.
+    assert bash not in found.message
+    assert bash.rsplit('\\', 1)[0] not in found.message
+
+
+def test_an_own_path_that_leads_to_git_s_bash_or_to_none_is_not_advised() -> None:
+    for resolved in (_GIT_BASH, None):
+        assert (
+            shell_advisories(
+                [_sets('PATH')],
+                windows=True,
+                bash=_SYSTEM32_BASH,
+                bash_on_own_path={'own': resolved},
+            )
+            == ()
+        )
 
 
 def test_nothing_is_advised_off_windows() -> None:

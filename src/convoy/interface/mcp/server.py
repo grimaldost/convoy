@@ -536,8 +536,8 @@ async def convoy_gate(
     ``spec`` one for each top-level name or check key convoy does not read, for ``[[prs]]`` phases
     that differ only in case or end spaces, and for a key of the machine's settings it does not
     read; on Windows ``shell``
-    advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
-    ``PATH``) and for a check opening with ``sh ``,
+    advisories for a ``bash`` that is the WSL launcher (judged by the ``PATH`` each check runs
+    with) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
     file; and a ``slot`` one when the gate ran beside another or the machine's settings are wrong),
     ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,

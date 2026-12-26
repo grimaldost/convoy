@@ -40,9 +40,10 @@ refusal, whose usage envelope has no advisories. So a check that says `phase = "
 alone when nothing else makes the phase known: `convoy gate` has named the key on stderr, and
 `convoy_gate` names it nowhere. The phase is known when another check lists it, or when
 `[[prs]]` declares it in a file with `phases_from`; the gate then runs, the misspelt check with
-it since it is unscoped, and names the key in its advisories. Keys inside
-`[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such
-advisory. Under `[governance]`, a full series with an unknown key is refused by `validate` and
+it since it is unscoped, and names the key in its advisories. An `env` written inside
+`[series]` gets one, which says where it is read. Other keys inside `[series]`, `[branches]`,
+`[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such advisory. Under
+`[governance]`, a full series with an unknown key is refused by `validate` and
 `run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
 `gate` ignores it in a full series too.
 
@@ -491,25 +492,39 @@ blocking = true
 env = { PYTHONHASHSEED = "0" }
 ```
 
+The table sets and never removes, and `""` sets an empty variable. To take one away from a
+command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command` on Windows.
+
 - **Names** are ASCII letters, digits and `_`, not starting with a digit.
 - **Case.** Windows reads names without case and POSIX does not. On Windows a file's `Path`
   replaces the host's `PATH`; on POSIX they are two variables and both are set. Two names of
-  one table that differ only in case are refused on every platform, and when a check's table
-  repeats an `[env]` name in another case, the file's entry is dropped on every platform.
+  one table that differ only in case, as `http_proxy` and `HTTP_PROXY`, are accepted with one
+  value and refused with two, on every platform, and Windows is given one of the spellings. A
+  check's name that differs only in case from one of `[env]` drops that entry when its value
+  differs, and both stay when it is the same.
+- **`PATH`** is replaced whole. A `PATH` that holds `$PATH`, `${PATH}` or `%PATH%`, the name in
+  any case, is refused, since nothing expands it there. Extend it in `run`:
+  `export PATH="/opt/tools/bin:$PATH" && command` on POSIX,
+  `set "PATH=C:\tools;%PATH%" && command` on Windows.
 - **Values** are TOML strings without a NUL character. `${CONVOY_*}` expands in them as it
-  does in `run`, with the same refusals: an unset name, and a variable that carries shell
-  syntax. It reads the environment convoy was started in, never a name that `[env]` sets.
-  `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set. Any other
-  `${...}` is refused.
+  does in `run`, with the same refusals, an unset name and a variable that carries shell
+  syntax, except that `;`, which separates the folders of a list on Windows, is taken. It
+  reads the environment convoy was started in, never a name that `[env]` sets; a project spec
+  has `CONVOY_ORACLES` filled in ([03-serving.md](03-serving.md)). `verify`, `status`, `clean`,
+  `unlock` and `convoy_status` load the file too, so they need the same `${CONVOY_*}` variables.
+  `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set. Any
+  other `${...}` is refused.
 - **Messages.** A refused table is a `SpecError` that names the key and what is wrong, and
   never the value. It may name the `${CONVOY_*}` variable a value refers to, and quotes no
   other part of the value; a `${...}` that is not one is not quoted, since it may be part of a
   secret.
 - **What is recorded.** Each check entry of the envelope, and so each line of `results.jsonl`,
-  has `env_names`: the names the file set for that check, sorted by code point, empty when
-  none. The values are in no envelope field, record file, message or printed form that convoy
-  writes. The one exception is a series file convoy writes from a loaded one, which holds each
-  check's merged `env` with its values.
+  has `env_names`: the names the file set for that check, both spellings where it wrote two,
+  sorted by code point, empty when none. The hook's log has them per check for a file that
+  sets any; the records of `convoy run` hold no `env_names`. The values are in no envelope
+  field, record file, message or printed form that convoy writes. The one exception is a
+  series file convoy writes from a loaded one, which holds each check's merged `env` with its
+  values.
 - **Secrets.** Do not keep a secret in the file. What a command prints is outside the promise
   above: a check that prints its own environment puts the values in `detail`, `output_tail`,
   `repair_brief`, the logs of the run folder, the hook log and a run's telemetry.
@@ -518,13 +533,13 @@ env = { PYTHONHASHSEED = "0" }
 - **Trust.** Over `convoy_gate` and the hook, a discovered file that this machine does not
   trust runs nothing and applies nothing. `convoy gate` runs the spec it discovers, with its
   note, and applies its `env`.
-- **The WSL `bash` advisory** speaks from the host's `PATH`, so it is not given when every
-  selected check sets its own `PATH`, in any spelling. `environment.bash` stays the host's.
+- **The WSL `bash` advisory** is judged by the `PATH` each check runs with, the file's where
+  the file sets one; a folder that comes from the file is named by its kind, never quoted.
+  `environment.bash` stays the host's.
 - **What the system can hold.** A value that its encoding cannot write, which takes a POSIX
-  locale that is not UTF-8, is refused when the file loads, as a `SpecError` that names the
-  variable, so that nothing has run. Linux limits one variable, name and value together, to
-  128 KiB, and Windows does not at that size: a longer one loads, and stops the gate when its
-  check starts.
+  locale that is not UTF-8, and on Linux a variable over 131072 bytes, its name, `=` and
+  closing NUL included, are refused when the file loads, as a `SpecError` that names the
+  variable, so that nothing has run.
 
 ## Pinned files
 
@@ -714,9 +729,11 @@ envelope has these fields; the brief one has none of them, and the hook does not
 - The looks write nothing, the index included, and a git that fails or takes longer than 30 seconds
   to answer changes no verdict. They ask about the repository the workspace lies in, also when a git
   hook that started the gate names another in `GIT_DIR`.
-- **`definition`** covers `run`, `independent`, `asset`, `pins` and the names the file sets in the
-  check's environment, each as the file writes it, before `${CONVOY_*}` expands. Two machines with
-  their own paths therefore give one check one definition. Of `pins` it takes each path and digest;
+- **`definition`** covers `run`, `independent`, `asset`, `pins` and the names the file writes for
+  the check's environment, each as the file writes it, before `${CONVOY_*}` expands. Every name of
+  `[env]` and of the check's `env` counts, also one of a pair in two cases that the check is not
+  given, since which is given depends on the values. Two machines with their own paths therefore
+  give one check one definition. Of `pins` it takes each path and digest;
   their order and the case of a digest change nothing, and an empty table is none. A series file
   convoy writes from a loaded one holds expanded values, so its checks have definitions of their own.
   The values of the environment are not in it, because a digest of a short secret can be guessed: a

@@ -92,6 +92,9 @@ app = typer.Typer(
     # Help text names TOML sections (`[[checks]]`, `[series]`); Rich markup would read them as
     # style tags and drop them from the rendered help.
     rich_markup_mode=None,
+    # Said, not left to the installed default: a traceback with local values would print the
+    # environment of a check.
+    pretty_exceptions_show_locals=False,
 )
 
 
@@ -185,6 +188,19 @@ def _is_gate_shaped(text: str) -> bool:
     return not (_SERIES_ONLY_TABLES & data.keys())
 
 
+def _declares_a_gate(text: str) -> bool:
+    """Whether ``text`` has ``[[checks]]`` and neither ``[branches]`` nor ``[[prs]]``.
+
+    What a file written for the gate looks like, whatever else it carries, so the reason the
+    gate loader refuses it is the one to report.
+    """
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return False
+    return 'checks' in data and not ({'branches', 'prs'} & data.keys())
+
+
 def _validate_gate_only_or_exit(
     text: str, workspace: Path | None, series_error: SpecError, series_file: Path | None = None
 ) -> None:
@@ -208,10 +224,13 @@ def _validate_gate_only_or_exit(
     refusals that depend on a selection are left to the gate, which alone takes ``--phase`` and
     ``--check``.
 
-    When both loaders refuse, ``series_error`` is reported unchanged — a file that meant
-    to be a series should not be told it is a bad gate.
+    When both loaders refuse, the gate loader's reason is reported for a file with
+    ``[[checks]]`` and neither ``[branches]`` nor ``[[prs]]`` (:func:`_declares_a_gate`), and
+    ``series_error`` otherwise — a file that meant to be a series should not be told it is a
+    bad gate.
     """
-    if not _is_gate_shaped(text):
+    declares_a_gate = _declares_a_gate(text)
+    if not (_is_gate_shaped(text) or declares_a_gate):
         say(str(series_error))
         raise typer.Exit(EXIT_USAGE)
     try:
@@ -220,8 +239,12 @@ def _validate_gate_only_or_exit(
         env = gate_spec_env(series_file, os.environ) if series_file is not None else os.environ
         spec = load_gate_spec(text, env=env)
     except SpecError as exc:
-        say(str(series_error))
+        say(str(exc if declares_a_gate else series_error))
         raise typer.Exit(EXIT_USAGE) from exc
+    if not _is_gate_shaped(text):
+        # The gate loads it, and it still carries a table only a series has.
+        say(str(series_error))
+        raise typer.Exit(EXIT_USAGE)
     # Every line here and in ``validate`` goes through ``say``: a stderr nobody reads must
     # change neither the answer nor the exit code.
     if spec.advisories:
@@ -381,11 +404,12 @@ def validate(
     The narrower answer is only ever given to a file that is actually gate-shaped. A
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is an
     orchestration series, so a defect anywhere in it is reported as a broken series —
-    the series loader's message and exit ``3``, never a gate's pass. Without that guard
-    the gate loader, which ignores ``[branches]``, ``[paths]`` and ``[review]`` and reads
-    ``[[prs]]`` only for ``phases_from``, would validate any series that had quietly lost
-    one. So a checks-only file whose check carries ``phases_from`` needs ``[[prs]]`` and is
-    judged here as a series, although ``convoy gate`` runs it.
+    exit ``3``, never a gate's pass, in the series loader's words, or in the gate loader's when
+    that one refuses a file with ``[[checks]]`` and neither ``[branches]`` nor ``[[prs]]``.
+    Without that guard the gate loader, which ignores ``[branches]``, ``[paths]`` and
+    ``[review]`` and reads ``[[prs]]`` only for ``phases_from``, would validate any series that
+    had quietly lost one. So a checks-only file whose check carries ``phases_from`` needs
+    ``[[prs]]`` and is judged here as a series, although ``convoy gate`` runs it.
     """
     text = _read_or_exit(series_file)
     try:
