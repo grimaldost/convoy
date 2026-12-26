@@ -7,8 +7,8 @@ hands both here as data.
 
 import hashlib
 import json
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from typing import Any
 
@@ -104,6 +104,8 @@ class RecordedGate:
     finished_at: str
     ended: datetime
     clean: bool | None
+    # Whether its outcome says that a blocking check is red.
+    blocked: bool
     results: tuple[Result, ...]
     left_out: frozenset[str]
     cut: bool
@@ -165,6 +167,21 @@ class CheckCoverage:
 
 
 @dataclass(frozen=True)
+class UnaskedRed:
+    """A red of a check that was not asked about. It changes no answer, and has to be told."""
+
+    name: str
+    platform: str
+    finished_at: str
+    source: str
+    definition: str
+    # Why the question leaves the check out.
+    reason: str
+    # The check the file has now with the same definition: another name is a renamed check.
+    same_definition: str | None
+
+
+@dataclass(frozen=True)
 class Coverage:
     checks: tuple[CheckCoverage, ...]
     # Each acceptance that changed nothing, with the reason.
@@ -219,7 +236,8 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     """The gate that *data*, a parsed JSON file at *source*, records.
 
     Raises :class:`NotCountedError` with the reason when it is not a full envelope of a gate that
-    ran, for the series, the tree and the folder of *question*, or has no ``clean``.
+    ran, for the series, the tree and the folder of *question*, has no ``clean``, or contradicts
+    itself.
     """
     outcome = data.get('outcome') if isinstance(data, dict) else None
     if not isinstance(outcome, str):
@@ -272,16 +290,21 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     selected = counts.get('selected') if isinstance(counts, dict) else None
     if type(selected) is not int:
         selected = None
+    # Whatever it says of itself: a result that is not there must not go unnoticed.
+    cut = cut or selected is None or len(results) < selected
+    blocked = outcome == 'blocked'
+    if wrong := _contradiction(results, blocked=blocked, cut=cut):
+        raise NotCountedError(f'contradicts itself: {wrong}')
     return RecordedGate(
         source=source,
         platform=platform,
         finished_at=data['finished_at'],
         ended=ended,
         clean=clean,
+        blocked=blocked,
         results=results,
         left_out=_left_out(data.get('left_out')),
-        # Whatever it says of itself: a result that is not there must not go unnoticed.
-        cut=cut or selected is None or len(results) < selected,
+        cut=cut,
         listed=tuple(data['checks']),
         selected=selected,
     )
@@ -306,6 +329,24 @@ def _results(entries: Any) -> tuple[Result, ...]:
         raise NotCountedError(f"a broken entry in 'checks': {exc}") from exc
 
 
+def _contradiction(results: Sequence[Result], *, blocked: bool, cut: bool = False) -> str:
+    """What no gate records: a check twice, or an outcome its results do not give; else ``''``.
+
+    A list that is *cut* may lack the red that made the outcome.
+    """
+    seen: set[str] = set()
+    for result in results:
+        if result.name in seen:
+            return f'the check {_said(result.name)} is there more than once'
+        seen.add(result.name)
+    red = next((each.name for each in results if each.blocking and not each.passed), None)
+    if cut or blocked == (red is not None):
+        return ''
+    if red is None:
+        return "its outcome is 'blocked', and no blocking check is red"
+    return f"its outcome is 'completed', and the blocking check {_said(red)} is red"
+
+
 def _left_out(entries: Any) -> frozenset[str]:
     names: set[str] = set()
     for entry in entries if isinstance(entries, list) else [None]:
@@ -321,7 +362,8 @@ def with_lines(gate: RecordedGate, lines: Sequence[Any]) -> RecordedGate:
 
     Raises :class:`BrokenLinesError` for a line of another ``schema_version``, whose meaning is
     unknown, for one that is not a result, and for lines that are another gate's: its own are as
-    many as the checks that ran, and hold each entry of the envelope unchanged.
+    many as the checks that ran, hold each entry of the envelope unchanged, name no check twice
+    and fit its outcome. With them the list is whole.
     """
     found: list[Result] = []
     for number, line in enumerate(lines, start=1):
@@ -346,7 +388,9 @@ def with_lines(gate: RecordedGate, lines: Sequence[Any]) -> RecordedGate:
                 f'not the lines of {gate.source}: what it lists of the check '
                 f'{_said(entry["name"])} is not among them'
             )
-    return replace(gate, results=tuple(found))
+    if wrong := _contradiction(found, blocked=gate.blocked):
+        raise BrokenLinesError(f'not the lines of {gate.source}: {wrong}')
+    return replace(gate, results=tuple(found), cut=False)
 
 
 # --- the decision -------------------------------------------------------------------------------
@@ -384,6 +428,64 @@ def cover(
     )
 
 
+# One result, with the gate that recorded it.
+type _Recorded = tuple[RecordedGate, Result]
+
+
+@dataclass(frozen=True)
+class _Found:
+    """What the gates say of one check: the results that count, and what does not and why."""
+
+    counted: list[_Recorded] = field(default_factory=list)
+    redefined: list[_Recorded] = field(default_factory=list)
+    unrun: list[_Recorded] = field(default_factory=list)
+    advisory: list[_Recorded] = field(default_factory=list)
+    # The latest gate of each platform that lost its result.
+    lost: dict[str, RecordedGate] = field(default_factory=dict)
+    # The gates on a tree not known to be clean where it was a red that would have counted.
+    unclean: list[RecordedGate] = field(default_factory=list)
+
+
+def _find(check: Check, now: str, gates: Sequence[RecordedGate]) -> _Found:
+    """What *gates* say of *check*, whose definition is *now*."""
+    found = _Found()
+    for gate in gates:
+        mine = next((result for result in gate.results if result.name == check.name), None)
+        if mine is None:
+            if gate.clean and gate.cut and check.name not in gate.left_out:
+                before = found.lost.get(gate.platform)
+                if before is None or gate.ended > before.ended:
+                    found.lost[gate.platform] = gate
+        elif not gate.clean:
+            if mine.definition == now and mine.ran and mine.blocking and not mine.passed:
+                found.unclean.append(gate)
+        elif mine.definition != now:
+            found.redefined.append((gate, mine))
+        elif not mine.ran:
+            found.unrun.append((gate, mine))
+        elif not mine.blocking:
+            found.advisory.append((gate, mine))
+        else:
+            found.counted.append((gate, mine))
+    return found
+
+
+def _order(recorded: _Recorded) -> tuple[datetime, bool, str]:
+    """What the latest result is the greatest by: its end, and the red one of two together."""
+    gate, result = recorded
+    return gate.ended, not result.passed, gate.source
+
+
+def _latest(results: Iterable[_Recorded]) -> dict[str, _Recorded]:
+    """The latest of *results* on each platform."""
+    latest: dict[str, _Recorded] = {}
+    for each in results:
+        before = latest.get(each[0].platform)
+        if before is None or _order(each) > _order(before):
+            latest[each[0].platform] = each
+    return latest
+
+
 def _cover_one(
     check: Check,
     gates: Sequence[RecordedGate],
@@ -391,39 +493,10 @@ def _cover_one(
     left_aside: Sequence[LeftAside],
 ) -> CheckCoverage:
     now = definition(check)
-    evidence: list[tuple[RecordedGate, Result]] = []
-    lost: dict[str, RecordedGate] = {}
-    unclean: list[RecordedGate] = []
-    redefined = unrun = advisory = 0
-    for gate in gates:
-        mine = [result for result in gate.results if result.name == check.name]
-        if not gate.clean:
-            if any(
-                each.definition == now and each.blocking and each.ran and not each.passed
-                for each in mine
-            ):
-                unclean.append(gate)
-            continue
-        if not mine and gate.cut and check.name not in gate.left_out:
-            before = lost.get(gate.platform)
-            if before is None or gate.ended > before.ended:
-                lost[gate.platform] = gate
-        for result in mine:
-            if result.definition != now:
-                redefined += 1
-            elif not result.ran:
-                unrun += 1
-            elif not result.blocking:
-                advisory += 1
-            else:
-                evidence.append((gate, result))
-
+    found = _find(check, now, gates)
+    lost = dict(found.lost)
     platforms: list[PlatformResult] = []
-    for platform in sorted({gate.platform for gate, _ in evidence}):
-        gate, result = max(
-            (each for each in evidence if each[0].platform == platform),
-            key=lambda each: (each[0].ended, not each[1].passed, each[0].source),
-        )
+    for platform, (gate, result) in sorted(_latest(found.counted).items()):
         if platform in lost and gate.ended > lost[platform].ended:
             del lost[platform]
         acceptance = None
@@ -445,16 +518,13 @@ def _cover_one(
         'does not say how this one ended'
         for _, gate in sorted(lost.items())
     ]
-    if redefined:
-        notes.append(f'{redefined} result(s) of another definition of the check do not count')
-    if unrun:
-        notes.append(f'{unrun} result(s) do not count, since the command did not run')
-    if advisory:
-        notes.append(
-            f'{advisory} result(s) from when the check did not block do not count, since its '
-            'isolation was not enforced'
-        )
-    if decided is not None and (told := _told_unclean(unclean, platforms, decided)):
+    notes += _uncounted(found.redefined, 'of another definition of the check do not count')
+    notes += _uncounted(found.unrun, 'do not count, since the command did not run')
+    notes += _uncounted(
+        found.advisory,
+        'from when the check did not block do not count, since its isolation was not enforced',
+    )
+    if decided is not None and (told := _told_unclean(found.unclean, platforms, decided)):
         notes.append(told)
     if state == NEVER_RUN and left_aside:
         notes.append(_told_aside(left_aside))
@@ -471,10 +541,19 @@ def _cover_one(
         definition=now,
         platforms=tuple(platforms),
         decided=decided,
-        results=len(evidence),
-        red_results=sum(1 for _, result in evidence if not result.passed),
+        results=len(found.counted),
+        red_results=sum(1 for _, result in found.counted if not result.passed),
         note='; '.join(notes) or None,
     )
+
+
+def _uncounted(results: Sequence[_Recorded], why: str) -> list[str]:
+    """How many results do not count and *why*, and how many were red, and where; if any."""
+    if not results:
+        return []
+    reds = [gate.platform for gate, result in results if not result.passed]
+    told = f' ({len(reds)} red, on {", ".join(sorted(set(reds)))})' if reds else ''
+    return [f'{len(results)} result(s) {why}{told}']
 
 
 def _state(states: Collection[str], lost: bool) -> str:
@@ -519,6 +598,52 @@ def _told_aside(left_aside: Sequence[LeftAside]) -> str:
     first = ', '.join(f'{each.path} ({each.reason})' for each in left_aside[:_TOLD_ASIDE])
     more = len(left_aside) - _TOLD_ASIDE
     return f'left aside: {first}' + (f', and {more} more' if more > 0 else '')
+
+
+def unasked_reds(
+    declared: Sequence[Check], asked: Sequence[Check], gates: Sequence[RecordedGate]
+) -> tuple[UnaskedRed, ...]:
+    """The reds in *gates* of checks that are not among *asked*, by name and platform.
+
+    *declared* are the checks the series file has. A red stands as in :func:`cover`: it is the
+    latest result of that name on that platform, of those on a clean tree whose command ran and
+    that blocked. Its definition may be any, since nobody asked for one.
+    """
+    left = {check.name for check in asked}
+    recorded: dict[str, list[_Recorded]] = {}
+    for gate in gates:
+        for result in gate.results if gate.clean else ():
+            if result.name not in left and result.ran and result.blocking:
+                recorded.setdefault(result.name, []).append((gate, result))
+    now = {check.name: check for check in declared}
+    return tuple(
+        UnaskedRed(
+            name=name,
+            platform=platform,
+            finished_at=gate.finished_at,
+            source=gate.source,
+            definition=result.definition,
+            reason=_why_unasked(now.get(name)),
+            same_definition=_named_now(name, result.definition, declared),
+        )
+        for name, results in sorted(recorded.items())
+        for platform, (gate, result) in sorted(_latest(results).items())
+        if not result.passed
+    )
+
+
+def _why_unasked(check: Check | None) -> str:
+    if check is None:
+        return 'the series file has no check of that name'
+    if not check.blocking:
+        return 'the check does not block now'
+    return 'the check belongs to another phase than those asked about'
+
+
+def _named_now(name: str, wanted: str, declared: Sequence[Check]) -> str | None:
+    """The check of *declared* with the definition *wanted*, the one called *name* first."""
+    same = [check.name for check in declared if definition(check) == wanted]
+    return name if name in same else next(iter(same), None)
 
 
 def _why_unused(acceptance: Acceptance, tree: str, check: CheckCoverage | None) -> str:

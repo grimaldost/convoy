@@ -30,15 +30,23 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import typer
 
 import convoy.interface.cli as cli
+from convoy.core import coverage
+from convoy.core.spec import Check, GateSpec
 from convoy.interface.gate_slot import MACHINE_FILE, RUN_ENV, SLOTS_ENV, WAIT_ENV
 from convoy.interface.mcp.server import build_server
+from convoy.interface.verify_service import Answer, SeriesFile, verify_report
 
 _ROOT = Path(__file__).resolve().parent.parent
+
+# As pytest was started, for the two programs that need the user's own home folder, which no test
+# has (conftest): uv keeps its packages there, and git what it trusts.
+_HOST_ENV = dict(os.environ)
 
 # The number words a count claim is written with. Any of them followed by "tools" is a
 # stated tool count, and exactly one of them is allowed to appear.
@@ -181,6 +189,7 @@ def _inside_repository() -> bool:
         done = subprocess.run(
             ['git', 'rev-parse', '--show-toplevel'],
             cwd=_ROOT,
+            env=_HOST_ENV,
             capture_output=True,
             text=True,
             encoding='utf-8',
@@ -192,7 +201,7 @@ def _inside_repository() -> bool:
     return done.returncode == 0 and Path(done.stdout.strip()).resolve() == _ROOT.resolve()
 
 
-def _run_railform(*args: str, env: dict[str, str] | None = None) -> str:
+def _run_railform(*args: str, **env: str) -> str:
     """Run ``railform <args>`` at the pinned commit, through an interpreter launch (never a
     console-script shim), and return its output without the closing verdict line.
 
@@ -215,7 +224,7 @@ def _run_railform(*args: str, env: dict[str, str] | None = None) -> str:
             *args,
         ],
         cwd=_ROOT,
-        env=env,
+        env={**_HOST_ENV, **env},
         capture_output=True,
         text=True,
         encoding='utf-8',
@@ -289,7 +298,7 @@ def test_the_commands_read_from_the_frame_are_the_pipeline_ci_runs(tmp_path: Pat
     """
     output = tmp_path / 'github-output'
     output.write_text('', encoding='utf-8')
-    _run_railform('frame', '--github-output', env={**os.environ, 'GITHUB_OUTPUT': str(output)})
+    _run_railform('frame', '--github-output', GITHUB_OUTPUT=str(output))
     text = output.read_text(encoding='utf-8')
     block = re.search(r'^pipeline<<(\S+)\n(.*?)\n\1$', text, re.M | re.S)
     assert block is not None, f'no multi-line `pipeline` output in {text!r}'
@@ -727,12 +736,15 @@ def test_the_brief_and_log_dir_arguments_say_the_brief_answer_names_no_folder() 
     tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
     properties = tools['convoy_gate'].input_schema['properties']
     assert 'pass log_dir with brief to keep the record' in properties['brief']['description']
+    for left_out in ('waited_s', 'slot advisory'):
+        assert left_out in properties['brief']['description']
     assert 'the brief one does not' in properties['log_dir']['description']
 
 
 def _gate_descriptions() -> dict[str, str]:
     tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
     pages = {
+        'README': _text('README.md').split('**`convoy_gate(', 1)[1].split('\n- **`', 1)[0],
         'skill': _text('skills', 'convoy', 'SKILL.md'),
         'serving design': _text('docs', 'design', '03-serving.md'),
         'formats': _text('docs', 'design', '02-formats.md'),
@@ -745,6 +757,13 @@ def test_every_description_of_the_gate_says_that_it_may_wait() -> None:
     for name, text in _gate_descriptions().items():
         for word in ('waited_s', 'timeout_seconds', 'another gate'):
             assert word in text, f'{name}: {word}'
+
+
+def test_the_tool_and_the_readme_say_that_the_wait_has_no_limit_and_what_sets_one() -> None:
+    descriptions = _gate_descriptions()
+    for name in ('README', 'tool description'):
+        assert 'without a limit unless' in descriptions[name], name
+        assert 'wait_seconds' in descriptions[name], name
 
 
 def test_the_formats_document_has_the_settings_of_the_machine() -> None:
@@ -767,6 +786,9 @@ def test_no_page_says_that_a_gate_takes_no_lock_or_that_a_check_has_no_limit_of_
         'sets the limit for all',
         'sets it for all',
         'checks x `timeout_seconds`',
+        'queue never decides a verdict',
+        '**It never decides a verdict',
+        "or of a check's limit",
     )
     offenders = [
         f'{name}: {claim}'
@@ -850,15 +872,47 @@ def _verify_section() -> str:
     return flat.split('## Which checks a tree has passed', 1)[1].split(' ## ', 1)[0]
 
 
+def _report_with_every_part() -> dict[str, Any]:
+    """A report as ``verify`` prints it, with something in each of its lists."""
+    tree, on = 'a' * 40, 'linux'
+    asked, other = Check(name='a', run='a', blocking=True), Check(name='b', run='b', blocking=True)
+    recorded = {
+        **{'outcome': 'blocked', 'series_id': 's', 'tree': tree, 'path_in_tree': '', 'clean': True},
+        **{'finished_at': '2026-12-25T10:00:00+00:00', 'environment': {'platform': on}},
+        **{'left_out': [], 'truncated': {'any': False}, 'counts': {'selected': 2}},
+        'checks': [
+            {
+                **{'name': check.name, 'definition': coverage.definition(check)},
+                **{'passed': False, 'blocking': True, 'duration_s': 1.0},
+            }
+            for check in (asked, other)
+        ],
+    }
+    question = coverage.Question(series_id='s', tree=tree)
+    gates = [coverage.read_envelope(recorded, 'one/envelope.json', question)]
+    unused = coverage.Acceptance('a', tree, 'another', on, by='ana', reason='known')
+    answer = Answer(
+        series=SeriesFile(Path('s.toml'), '0' * 64, GateSpec('s', (asked, other), 60)),
+        commit='b' * 40,
+        tree=tree,
+        phases=(),
+        platform=None,
+        not_asked=('b',),
+        unasked_reds=coverage.unasked_reds((asked, other), (asked,), gates),
+        left_aside=(coverage.LeftAside('x.json', 'not JSON'),),
+        coverage=coverage.cover((asked,), gates, tree, (unused,)),
+    )
+    return verify_report(answer)
+
+
 def test_the_formats_document_lists_every_key_of_the_verify_report() -> None:
     section = _verify_section()
-    for key in (
-        *('ok', 'outcome', 'exit_code', 'series_file', 'spec_sha256', 'series_id', 'commit'),
-        *('tree', 'phases', 'checks', 'not_asked', 'left_aside', 'unused_acceptances'),
-        *('platform_asked', 'convoy_version', 'state', 'definition', 'source', 'red_results'),
-        *('accepted_by', 'accepted_reason', 'platforms', 'note'),
-    ):
+    report = _report_with_every_part()
+    for key in (*report, *report['checks'][0], *report['checks'][0]['platforms'][0]):
         assert f'`{key}`' in section, key
+    for part in ('unasked_reds', 'left_aside', 'unused_acceptances'):
+        keys = ', '.join(report[part][0])
+        assert f'`{part}`, each `{{{keys}}}`' in section, part
     for word in ('covered', 'uncovered', 'accepted', 'usage'):
         assert re.search(rf'\| `[0135]` \| `{word}` \|', section), word
     assert 'exits with 2 and prints no word' in section
@@ -877,6 +931,8 @@ def test_the_formats_document_says_what_verify_does_not_notice() -> None:
     for said in ('environment', 'ignored file', 'submodule', 'version of convoy', '`asset`'):
         assert said in unnoticed, said
     for said in ('timeout_seconds', 'the commit', 'the history', 'a remote', 'version of a tool'):
+        assert said in unnoticed, said
+    for said in ("each machine's own clock", '`--platform NAME` asks for it', 'cut from the list'):
         assert said in unnoticed, said
     assert '${CONVOY_*}' in unnoticed
     assert 'assume unchanged' not in unnoticed
@@ -919,6 +975,21 @@ def test_the_short_texts_on_verify_do_not_deny_what_the_formats_document_says(wh
     assert 'formats' in text
     for wider in ('defined as it was', 'start to end', 'Runs nothing and'):
         assert wider not in text, wider
+
+
+@pytest.mark.parametrize(
+    'where',
+    ['formats document', 'help text', 'skill', 'decision record', 'docs/design/03-serving.md'],
+)
+def test_whoever_merges_is_told_that_the_series_file_is_an_input_too(where: str) -> None:
+    """Omitted, it is the file of the branch that is judged, which can leave a check out."""
+    if where == 'formats document':
+        text = _verify_section().split('**Coverage, not authorship.**', 1)[1]
+    else:
+        text = _verify_in_short(where)
+    assert 'spec_sha256' in text
+    assert 'SERIES' in text or 'series file asks the question' in text
+    assert 'implementer cannot write' in text
 
 
 @pytest.mark.parametrize('where', ['skill', 'docs/design/03-serving.md', 'tool docstring'])

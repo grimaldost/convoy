@@ -361,6 +361,26 @@ def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_t
 
 
 @pytest.mark.parametrize(
+    ('checks', 'timeout', 'killed'),
+    [
+        (6, 300, True),  # 1800 s of limits, 90 s to end the checks, 30 s for the hook
+        (40, 30, True),  # 1830 s, inside the budget
+        (1, 1756, True),  # 1801 s
+        (1, 1755, False),  # 1800 s
+        (47, 22, False),  # 1769 s
+        (7, 300, True),  # the limits alone are too much
+    ],
+)
+def test_the_budget_warning_says_when_claude_code_may_kill_the_hook(
+    checks: int, timeout: int, killed: bool
+) -> None:
+    """The limits may fit the hook timeout, and not fit once each check has to be ended."""
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert warning
+    assert ('Claude Code kills a hook' in warning) == killed, warning
+
+
+@pytest.mark.parametrize(
     ('checks', 'timeout', 'says'),
     [
         (40, 30, ['1200 s', 'within the 1500 s', '600 s to end', 'does not wait']),

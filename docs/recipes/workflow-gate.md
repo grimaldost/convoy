@@ -278,10 +278,12 @@ Each firing appends one JSON line to `.convoy/hook.log` in the project root; an 
 worktree of the project is logged there too, not in the worktree. Count the lines with
 `"leg": "judge"`; the `messenger` leg does not fire for Workflow agents. Below, fields that do not
 help in reading the verdict (`session_id`, `tool_name`, `tool_use_id`, `model`, `cwd`,
-`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, and `anchor`,
-`agent_tree` and `tree_mismatch`, which [Worktree-isolated agents](#worktree-isolated-agents)
-describes) are left out. Timestamps
-and ids are from the run that produced them.
+`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, `waited_s`,
+`advisories`, and `anchor`, `agent_tree` and `tree_mismatch`, which
+[Worktree-isolated agents](#worktree-isolated-agents) describes) are left out. Timestamps
+and ids are from the run that produced them. When a check timed out, look at two of them: `waited_s`
+`null` with an advisory of kind `slot` says that the gate ran beside another one, so run it again
+before you raise a limit.
 
 **Pass.** `outcome` `completed`, no red, hook exit code 0:
 

@@ -13,6 +13,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -1204,12 +1205,17 @@ def test_a_scaffolded_tree_stays_clean_while_a_judge_holds_its_lock(
     assert git('status', '--porcelain', '--untracked-files=all') == ''
 
 
-# Red when two run at once. It stays a moment, so that a second one would meet it.
-_ALONE = """\
+# Red when two run at once. The first stays until the test lets it go, and then for a moment, so
+# that a second one would meet it.
+_ALONE = f"""\
 import os, sys, time
-os.close(os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+inside, go = sys.argv[1:]
+os.close(os.open(inside, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+guard = time.monotonic() + {HANG_GUARD_SECONDS}
+while not os.path.exists(go) and time.monotonic() < guard:
+    time.sleep(0.02)
 time.sleep(0.5)
-os.unlink(sys.argv[1])
+os.unlink(inside)
 """
 
 
@@ -1219,8 +1225,15 @@ def test_two_hook_processes_in_one_tree_are_both_judged_while_another_gate_has_t
     """The tests above fire from threads and on a scripted clock; these are the real thing."""
     root, script = tmp_path / 'proj', tmp_path / 'alone.py'
     script.write_text(_ALONE, encoding='utf-8')
-    _project(root, _check('alone', f'"{sys.executable}" "{script}" "{tmp_path / "inside"}"'))
+    inside, go = tmp_path / 'inside', tmp_path / 'go'
+    _project(root, _check('alone', f'"{sys.executable}" "{script}" "{inside}" "{go}"'))
     env = _env_trusting(tmp_path, root)
+
+    def both_are_past_the_slot() -> bool:
+        """Each gate has a file from the end of its wait for a slot to its own end."""
+        runs = Path(env['CONVOY_HOME']).glob('gate-slots/*/run-*')
+        return len(list(runs)) == 3 and inside.exists()
+
     firings: list[subprocess.Popen[bytes]] = []
     with _another_gate(env):
         try:
@@ -1236,8 +1249,16 @@ def test_two_hook_processes_in_one_tree_are_both_judged_while_another_gate_has_t
                         env={**os.environ, **env, 'CONVOY_GATE_WAIT_SECONDS': '1'},
                     )
                 firings.append(firing)
+            # So one is in its check, which stays, and the other has only the tree to wait for.
+            guard = time.monotonic() + HANG_GUARD_SECONDS
+            while not both_are_past_the_slot():
+                assert [firing.poll() for firing in firings] == [None, None], 'one ended early'
+                assert time.monotonic() < guard, 'they never met'
+                time.sleep(0.02)
+            go.touch()
             said = [firing.communicate(timeout=HANG_GUARD_SECONDS)[1] for firing in firings]
         finally:
+            go.touch()  # a check whose hook was killed ends by itself
             for firing in firings:
                 firing.kill()
                 firing.communicate()
@@ -1436,6 +1457,33 @@ def test_a_firing_waits_for_the_slot_without_the_judge_lock_and_logs_the_wait(
     assert line['advisories'] == []
 
 
+# What the queue holds while a check runs, and what the check was told of its gate.
+_LOOK = """\
+import json, os, sys
+from pathlib import Path
+queue = list(Path(sys.argv[1]).glob('gate-slots/*/*'))
+holders = [path.read_text('utf-8') for path in queue if path.name.startswith('slot-')]
+runs = [str(path) for path in queue if path.name.startswith('run-')]
+facts = [holders, runs, os.environ.get('CONVOY_GATE_RUN')]
+Path(sys.argv[2]).write_text(json.dumps(facts), 'utf-8')
+"""
+
+
+def test_a_firing_holds_its_slot_while_its_checks_run(tmp_path: Path) -> None:
+    root, script, seen = tmp_path / 'proj', tmp_path / 'look.py', tmp_path / 'seen.json'
+    script.write_text(_LOOK, encoding='utf-8')
+    env = _home(tmp_path)
+    look = f'"{sys.executable}" "{script}" "{env["CONVOY_HOME"]}" "{seen}"'
+    _project(root, _check('look', look))
+    trust_project(root, env)
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    [holder], runs, told = json.loads(seen.read_text(encoding='utf-8'))
+    # A slot's file names its holder until the slot is given back, which empties it.
+    assert holder, 'the slot was given back before the check ran'
+    assert json.loads(holder)['series'] == 'hooked'
+    assert runs == [told], 'a gate the check starts could not know the one around it'
+
+
 def test_a_firing_whose_slot_wait_passes_is_judged_without_a_slot(
     tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1491,6 +1539,7 @@ def test_the_judge_lock_gets_what_the_slot_wait_left(tmp_path: Path, clock: Lock
     assert clock.now == pytest.approx(slot + judge, abs=hook_module.JUDGE_POLL_SECONDS)
     (line,) = _log_lines(root)
     assert (line['outcome'], line['waited_s']) == ('busy', None)
+    assert line['gate_ms'] == 0, 'no gate ran, so the wait for the tree is not its time'
     with _another_gate(env):
         pass  # and the firing that gave up left the queue
 

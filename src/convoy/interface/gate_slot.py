@@ -9,8 +9,9 @@ Everything here is a file in one folder of convoy's per-user directory, named af
 and its system, and every question is answered by the lock of a file
 (``convoy.interface.file_lock``), never by its content or a recorded pid:
 
-- ``slot-<n>.lock``: slot *n* is taken while this is locked. Once made it is never deleted or
-  replaced. Its content names the holder, for the line another gate prints, and nothing else.
+- ``slot-<n>.lock``: slot *n* is taken while this is locked. convoy never deletes or replaces it.
+  Others may, so a gate that has locked one makes sure that it still has its name. Its content
+  names the holder, for the line another gate prints, and nothing else.
 - ``wait-<order>-<made>-<slots>-<token>.lock``: a gate waits while this is locked. *order* sorts
   the queue, *made* is the clock when the file was made, *slots* is how many slots that gate
   may choose from. The gate dates the file anew every few seconds. One that is locked and has an
@@ -23,8 +24,8 @@ A gate that dies in any way leaves files that nobody locks. The next one ignores
 except for a few seconds in which such a file may belong to a gate that has made it and not locked
 it yet.
 
-The queue never decides a verdict. Whatever goes wrong with a file of it, the gate runs without a
-slot and an advisory says why (ADR-0016).
+A fault of the queue decides no verdict. Whatever goes wrong with a file of it, the gate runs
+without a slot and an advisory says why (ADR-0016).
 """
 
 import contextlib
@@ -47,7 +48,7 @@ from typing import Any
 
 from convoy.core.advisory import Advisory
 from convoy.core.gate import GateUsageError
-from convoy.interface.file_lock import open_file, release, try_lock
+from convoy.interface.file_lock import is_gone, open_file, release, remove, try_lock
 
 # The settings of one process. They win over the machine's file.
 SLOTS_ENV = 'CONVOY_GATE_SLOTS'
@@ -73,6 +74,9 @@ SUSPENDED_AFTER_SECONDS = 30.0
 # How long a file that another program holds, so that it cannot be opened, is tried again.
 OPEN_RETRY_SECONDS = 3.0
 _SHORT_PAUSE_SECONDS = 0.01
+
+# How often a slot is locked whose file loses its name in that moment, before that is a fault.
+_SLOT_TRIES = 5
 
 # More slots than any machine has gates; it keeps the number short in a file name.
 _MOST_SLOTS = 1_000_000
@@ -245,11 +249,36 @@ def _lock_if_free(fd: int) -> bool:
 
 
 def _is_locked(fd: int) -> bool:
-    """Whether another opening of the file holds its lock; closes *fd*."""
-    if not _lock_if_free(fd):
-        return True
+    """Whether another opening of the file holds its lock; closes *fd*.
+
+    Nobody holds that of a file that is gone: a gate deletes its own when it ends.
+    """
+    try:
+        if not _lock_if_free(fd):
+            return True
+    except OSError as exc:
+        if is_gone(exc):
+            return False
+        raise
     release(fd)
     return False
+
+
+def _date_of(fd: int) -> int:
+    """When the open file was dated last. An error closes *fd*."""
+    try:
+        return os.fstat(fd).st_mtime_ns
+    except OSError:
+        os.close(fd)
+        raise
+
+
+def _has_its_name(fd: int, path: Path) -> bool:
+    """Whether *path* still names the file open as *fd*, and not another one or none."""
+    try:
+        return os.path.samestat(os.fstat(fd), os.stat(path))
+    except OSError:
+        return False
 
 
 def _make_locked(path: Path) -> int:
@@ -266,8 +295,8 @@ def _make_locked(path: Path) -> int:
             if time.monotonic() - since >= OPEN_RETRY_SECONDS:
                 raise OSError(f'{path} could not be locked')
             time.sleep(_SHORT_PAUSE_SECONDS)
-        if not os.path.samestat(os.fstat(fd), os.stat(path)):
-            raise OSError(f'{path} was replaced')
+        if not _has_its_name(fd, path):
+            raise OSError(f'{path} was removed or replaced')
     except BaseException:
         _leave(fd, path)
         raise
@@ -295,8 +324,9 @@ def _remove_if_abandoned(path: Path, made: int) -> None:
     if not _is_abandoned(made, time.time_ns()):
         return
     with contextlib.suppress(OSError):
-        if not _is_locked(open_file(path)):
-            path.unlink()
+        fd = open_file(path)
+        if _lock_if_free(fd):
+            remove(fd, path)
 
 
 def _queue(folder: Path) -> list[_Waiting]:
@@ -341,26 +371,48 @@ def _still_waits(waiting: _Waiting, patience: _Patience) -> bool:
     """Whether the gate of a waiting file still looks for a slot.
 
     A file its gate left behind is removed. That of a suspended gate stays, and holds its place
-    again once the gate goes on.
+    again once the gate goes on. A gate that leaves the queue deletes its file, and may do so at
+    any moment, also when the file is open here.
     """
     try:
         fd = patience.open(waiting.path)
-    except FileNotFoundError:
-        return False
-    if fd is None:
-        return True
-    dated = os.fstat(fd).st_mtime_ns
-    if _is_locked(fd):
+        if fd is None:
+            return True
+        dated = _date_of(fd)
+        free = _lock_if_free(fd)
+    except OSError as exc:
+        if is_gone(exc):
+            return False
+        raise
+    if not free:
         return abs(time.time_ns() - dated) <= SUSPENDED_AFTER_SECONDS * 1e9
     if not _is_abandoned(waiting.made, time.time_ns()):
-        return True
+        about_to_be_locked = _has_its_name(fd, waiting.path)
+        release(fd)
+        return about_to_be_locked
     with contextlib.suppress(OSError):
-        waiting.path.unlink()
+        remove(fd, waiting.path)
     return False
 
 
 def _slot_path(folder: Path, number: int) -> Path:
     return folder / f'slot-{number}.lock'
+
+
+def _lock_slot(path: Path, patience: _Patience) -> int | None:
+    """Lock the file of a slot; ``None`` when it is taken or cannot be opened now.
+
+    A file that lost its name between the opening and the lock is no slot: the next gate would
+    make a new one and hold that. So this one opens it again, and an ``OSError`` ends the trying.
+    """
+    for _ in range(_SLOT_TRIES):
+        fd = patience.open(path, create=True)
+        if fd is None or not _lock_if_free(fd):
+            return None
+        if _has_its_name(fd, path):
+            return fd
+        release(fd)
+    raise OSError(f'{path} is removed or replaced each time it is locked')
 
 
 def _try_slots(folder: Path, mine: _Waiting, patience: _Patience) -> int | None:
@@ -376,8 +428,8 @@ def _try_slots(folder: Path, mine: _Waiting, patience: _Patience) -> int | None:
         if earlier.slots > held_back and _still_waits(earlier, patience):
             held_back = earlier.slots
     for number in range(held_back + 1, mine.slots + 1):
-        fd = patience.open(_slot_path(folder, number), create=True)
-        if fd is not None and _lock_if_free(fd):
+        fd = _lock_slot(_slot_path(folder, number), patience)
+        if fd is not None:
             return fd
     return None
 

@@ -4,8 +4,8 @@
 
 **Accepted** (2026-12-25). It rests on the envelopes of
 [ADR-0013](0013-a-gate-run-leaves-a-folder.md) and extends the gate half of
-[ADR-0011](0011-the-runner-is-frozen-the-gate-is-the-product.md). That the gate alone decides a merge
-([ADR-0002](0002-deterministic-gate-is-the-sole-merge-arbiter.md)) does not change.
+[ADR-0011](0011-the-runner-is-frozen-the-gate-is-the-product.md). That the gate alone decides the merges
+the run driver makes ([ADR-0002](0002-deterministic-gate-is-the-sole-merge-arbiter.md)) does not change.
 
 ## Context
 
@@ -45,15 +45,18 @@ by reading 5 or with `--pass-accepted`, which no file can turn on. An acceptance
 definition, the tree and the platform, so it stops applying when one of the last three changes. One for
 a check the series file no longer has is refused, and so is the question.
 
-**It is no proof of authorship.** The envelopes and the acceptance file are plain files, and any program
-of the same user can write one. The command says what was recorded, and the documents say that whoever
-merges runs the gate on the merged tree or takes only envelopes a judge wrote where the implementer
-cannot.
+**It is no proof of authorship.** The envelopes, the acceptance file and the series file are plain files,
+and any program of the same user can write one. The command says what was recorded, and the documents say
+that whoever merges runs the gate on the merged tree or takes only envelopes a judge wrote where the
+implementer cannot. The series file asks the question, and by default it is the one of the branch, which
+can leave a check out. So whoever merges passes a copy the implementer cannot write, or compares the
+`spec_sha256` of the report with the one expected.
 
 **What does not count is reported.** Each `.json` file that is no evidence, a folder with a
 `results.jsonl` and no envelope, a folder that cannot be opened and an acceptance that changed nothing
-are reported with a reason; no other kind of file is looked at. The command runs nothing of the series
-and writes nothing, so it needs no trust.
+are reported with a reason; no other kind of file is looked at. A red of a check nobody asked about,
+because it left the file, stopped blocking or belongs to another phase, changes no answer and is listed
+beside it. The command runs nothing of the series and writes nothing, so it needs no trust.
 
 ## Consequences
 

@@ -1,10 +1,11 @@
 """An exclusive lock on an open file, with one behaviour on Windows and on POSIX (shell).
 
 :func:`try_lock` takes the lock without waiting and says whether it did; :func:`release` gives
-it back and closes the file. The lock belongs to the opening of the file and not to the
-process: two openings in one process exclude each other, as two processes do. The system gives
-it back when the process that holds it ends, however it ends, and a child process does not
-inherit the descriptor. So a lock needs no pid to be judged by and is never stale.
+it back and closes the file, and :func:`remove` deletes the file as well. The lock belongs to
+the opening of the file and not to the process: two openings in one process exclude each other,
+as two processes do. The system gives it back when the process that holds it ends, however it
+ends, and a child process does not inherit the descriptor. So a lock needs no pid to be judged
+by and is never stale.
 
 What differs between the systems, and what is done about it:
 
@@ -15,9 +16,16 @@ What differs between the systems, and what is done about it:
   leave the unlocking to the close.
 - Windows has a lock on a range of bytes, and nobody else can read or write that range. The one
   byte locked lies far past any content, so the content stays readable. A file that is open
-  cannot be deleted or replaced, so a file is closed first and deleted after.
+  cannot be deleted or replaced.
+- So on POSIX :func:`remove` deletes the file with the lock in hand, and whoever gets the lock
+  next can see that the name is gone. Were the lock given back first, another could take it, find
+  the name still there, and lose it a moment later. On Windows the file is closed first and
+  deleted after, and one that another has opened in between stays: the deletion is refused.
 - A file another program has open so that it cannot be shared is a ``PermissionError`` from
   :func:`open_file` on Windows. POSIX has no such case.
+- On a file system that lies elsewhere, such as a network share, a file that its owner deleted may
+  answer nothing any more to those who still have it open. A local one goes on answering. The
+  error then says that there is no such file, and :func:`is_gone` knows it.
 - A file system without locks is an ``OSError`` from :func:`try_lock` on both, and so is a
   system with neither implementation. It is never read as "somebody holds it".
 """
@@ -90,6 +98,9 @@ def system_lock(platform: str) -> _FileLock | None:
 
 # The one place where the implementation is chosen.
 _LOCK = system_lock(sys.platform)
+_DELETES_OPEN_FILES = sys.platform != 'win32'
+# How a file system says of an open file that it is no longer there.
+_GONE = (errno.ENOENT, errno.ESTALE)
 
 
 def open_file(path: Path, *, create: bool = False, new: bool = False) -> int:
@@ -104,10 +115,18 @@ def open_file(path: Path, *, create: bool = False, new: bool = False) -> int:
     if new:
         flags |= os.O_EXCL
     fd = os.open(path, flags)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, 'not a regular file', str(path))
+    except OSError:
         os.close(fd)
-        raise OSError(errno.EINVAL, 'not a regular file', str(path))
+        raise
     return fd
+
+
+def is_gone(error: OSError) -> bool:
+    """Whether *error* says that the file was deleted, also of one that is open."""
+    return error.errno in _GONE
 
 
 def try_lock(fd: int) -> bool:
@@ -124,3 +143,19 @@ def release(fd: int) -> None:
             _LOCK.unlock(fd)
     with contextlib.suppress(OSError):
         os.close(fd)
+
+
+def remove(fd: int, path: Path) -> None:
+    """Delete *path*, the file whose lock *fd* holds, give the lock back and close the file.
+
+    In the order the system needs (see the top of the module). The ``OSError`` of a deletion that
+    fails is raised, and the lock is given back all the same.
+    """
+    if not _DELETES_OPEN_FILES:
+        release(fd)
+        path.unlink()
+        return
+    try:
+        path.unlink()
+    finally:
+        release(fd)

@@ -1137,6 +1137,19 @@ def test_convoy_gate_unknown_phase_is_a_usage_result(tmp_path: Path) -> None:
     assert "'nope'" in result['error']
 
 
+@pytest.mark.parametrize('name', ['CONVOY_GATE_SLOTS', 'CONVOY_GATE_WAIT_SECONDS'])
+def test_convoy_gate_wrong_slot_variable_is_a_usage_result_not_an_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_only_toml(), encoding='utf-8')
+    monkeypatch.setenv(name, 'two')
+    result = asyncio.run(srv.convoy_gate(workspace=str(tmp_path), series_file=str(series_file)))
+    assert (result['outcome'], result['error_kind'], result['exit_code']) == ('usage', 'spec', 3)
+    assert name in result['error']
+    assert result['log_dir'] is None, 'it came as far as the checks'
+
+
 def test_convoy_gate_bad_workspace_is_a_usage_result_not_an_exception(tmp_path: Path) -> None:
     """A missing workspace (or one that is a file) surfaces from Popen as OSError.
 

@@ -133,13 +133,14 @@ with the `run_id` it returns.
   outside the workspace, or the gate is refused.
 
 Each check is bounded by its own `timeout_seconds`, else by the file's
-`[governance] timeout_seconds`; one that reads `timed out after <n>s` ran past it, and an operator
-raises that key. When it adds that a process survived and the
-command had already ended, a longer limit does not help: the command must end what it starts, or
-send that process's output elsewhere. A call may first wait for another gate of the machine: gates
+`[governance] timeout_seconds`; one that reads `timed out after <n>s` ran past it. With `waited_s`
+`null` or a `slot` advisory the gate may have shared the machine: run it again before an operator
+raises that key. When it adds that a process survived and the command had already ended, a longer
+limit does not help: the command must end what it starts, or send that process's output elsewhere. A
+call may first wait for another gate of the machine: gates
 run one at a time by default, and `waited_s` says how long it was
 ([docs/design/02-formats.md](../../docs/design/02-formats.md), "One gate at a time", has the
-settings, for a machine that runs many gates or a server nobody watches).
+settings).
 The hook's 1800 s timeout does not bound a file given only to
 `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
 minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
@@ -349,9 +350,9 @@ for another gate, 0 when it did not, `null` when it ran without a slot),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution), `head`
 (the workspace's `HEAD` commit at gate time, not a claim that the working tree was clean), `tree`
 (its tree hash), `path_in_tree` (the workspace's folder in it, empty for the top) and `clean`
-(git reported no change before the first check and none after the last), all `null` when git
-cannot say, `left_out` (the file's checks this run did not select), the CLI-equivalent
-`exit_code` (0 green — a non-blocking red advises without blocking — 1
+(no change before the first check or after the last, `HEAD` unmoved), all `null` when git cannot
+say or, for `clean`, was told not to look at a file, `left_out` (the file's checks this run did not
+select), the CLI-equivalent `exit_code` (0 green — a non-blocking red advises without blocking — 1
 blocking red), and `convoy_version` (the engine that produced the envelope). A refused
 invocation returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind,
 error, exit_code: 3, log_dir, series_id?}`. The CLI twin `convoy gate --json` prints these same
@@ -463,7 +464,7 @@ Every firing appends one JSON line to `.convoy/hook.log` — the leg (`judge` /
 `messenger`), the event, the verdict and the hook's own exit code, the subagent's id,
 type and dated model (read from its transcript on the judge leg), the phases, the retry
 flag, per-check facts (`exit_code`, `timed_out`, `detail`, and `pin_failed` when a check has
-pins), the gate's wall-clock, the
+pins), the gate's wall-clock, its `waited_s` and `slot` `advisories`, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
 brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not
@@ -487,12 +488,13 @@ refusal above is what keeps it from gating a driven tree.
 A firing takes two turns, a slot of the machine as any gate and then the tree. The two waits share
 what the 1800 s leave after the margin, the limits of all the file's checks, whatever a marker
 selects, and those 15 s a check; the tree is left
-270 s of it, or half when there is not twice as much. So a gate of five checks at the full budget
-waits only about a minute and a half for a slot, and one whose file fills the timeout does not
-wait. When no slot comes free the gate runs beside the others. For the tree, a firing holds
-`.convoy/judge.lock` from just before its gate until its log line is written, and one that waits out
-its bound, at most 600 s, exits 2 like a gate that could not run, recorded as `busy`. On the judge's
-retry a lock still held lets the subagent stop without a verdict,
+270 s of it, or half when there is not twice as much. So a gate of one 300 s check waits almost
+twenty minutes for a slot, or `wait_seconds` when that is less, one of five checks about a minute
+and a half, and one whose file fills the timeout not at all. When no slot comes free the gate runs
+beside the others. For the tree, a firing holds `.convoy/judge.lock` from just before its gate until
+its log line is written, and one that waits out its bound, at most 600 s, exits 2 like a gate that
+could not run, recorded as `busy`. On the judge's retry a lock still held lets the subagent stop
+without a verdict,
 recorded as `busy` with its own reason; count those lines to see how often a busy tree let a
 subagent through ungated. A lock left by a killed firing is taken over once the
 process it names is gone, or, when it names none, once it is ten seconds old. The lock orders judges. It does not make
@@ -542,14 +544,15 @@ engine that judged, which is what makes a stored verdict still interpretable onc
 **Which checks a tree has passed.** `convoy verify [SERIES] --results DIR` (CLI) says from the
 envelopes under a folder which blocking checks the tree of a commit (`--commit`, default `HEAD`)
 passed: exit 0 `covered`, 1 `uncovered` (one is `red` or `never_run`), 5 `accepted` (no red but
-those signed for in `--accepted FILE`; `--pass-accepted` makes it 0), 3 `usage`. So gate committed
+those signed for in `--accepted FILE`; `--pass-accepted` makes it 0), 3 `usage`. Gate committed
 work, with `--log-dir` under one folder, and ask from the folder that was gated: a result on a
-changed tree, of another folder, of a check whose `run` changed since, or whose command did not run
-(a failed pin) does not count, red or green. A changed timeout, environment value or tool goes
-unnoticed. It is coverage, not authorship: any program of the same user can write such a file, the
-acceptance file too, so whoever merges gates the merged tree or takes only envelopes a judge wrote
-where the implementer cannot. Rules and report:
-[docs/design/02-formats.md](../../docs/design/02-formats.md).
+changed tree, of another folder, of a check whose `run` changed, or whose command did not run (a
+failed pin) does not count. A red on another platform stands; a platform without results is not told
+(`--platform` asks for it), nor is a changed timeout, environment value or tool. `unasked_reds`
+lists reds of checks the file does not ask about. It is coverage, not authorship: any program of the
+same user can write such a file, the acceptance file too. Whoever merges gates the merged tree, or
+takes a judge's envelopes and `SERIES` from where the implementer cannot write (or checks
+`spec_sha256`). Rules and report: [docs/design/02-formats.md](../../docs/design/02-formats.md).
 
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
 asked a question, and an invocation that cannot produce a meaningful answer is refused
@@ -564,13 +567,12 @@ check whose isolation is not backed (the run reports that identical defect at
 pre-flight — calling it a red would point a repair loop keyed on `independent_red` at
 a spec misconfiguration no repair can fix).
 
-A gate that a check starts does not wait for the gate it runs in, which it knows by a variable of
-its environment: a check that clears its environment loses it, and a gate inside it waits until
-`wait_seconds` or the check's limit.
+A gate that a check starts knows the gate around it by a variable, and does not wait for it. In a
+check that clears its environment, and in one of `convoy run`, it waits, until `wait_seconds` or the
+check's limit; `CONVOY_GATE_SLOTS = "0"` in the `env` of the latter prevents that.
 
-And no workspace lock is taken: a slot orders gates, and nothing else. Convoy itself writes nothing
-to the tree, unless `CONVOY_HOME` lies in it — but the
-check commands run in it and routinely do (caches, build output), so never gate a
+No workspace lock is taken. Convoy itself writes nothing to the tree, unless `CONVOY_HOME` lies in
+it — but the check commands run in it and routinely do (caches, build output), so never gate a
 workspace a `convoy_run` is actively driving: beyond gating whatever that driver has
 checked out at that instant, the run's commit step stages the whole tree and can
 commit a concurrent gate's artifacts into a scored branch.

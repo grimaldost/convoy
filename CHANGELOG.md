@@ -27,38 +27,45 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   by default one gate at a time for each user, in the order they came. **A gate that starts while
   another runs now waits**, the hook for part of what its timeout leaves and the other two without a
   limit. The wait of an MCP call counts towards what its client allows it. `[gate] slots` and
-  `[gate] wait_seconds` in `machine.toml`, in convoy's per-user directory, or `CONVOY_GATE_SLOTS` and
-  `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` lets gates run side by side as
-  before. A wrong value in a variable is a usage refusal, and one in the file an advisory. The
-  envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and `null` when the
-  gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on stderr when a
-  wait begins and ends. The system frees a slot when its gate ends, however it ends; a waiting gate
-  that was suspended is passed over until it goes on; a gate that a check starts does not wait for
-  the one around it, which it knows by the variable `CONVOY_GATE_RUN`; and when no slot can be
-  managed the gate runs without one. A fault of the queue changes no verdict and no exit code. The
-  hook takes the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to
-  its log line. Its plan now counts the time to end each check that passes its limit, so a firing
-  may have less time to wait than before, and `convoy validate` warns when a gate-only file leaves
-  it under 60 s ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
+  `[gate] wait_seconds` in `~/.convoy/machine.toml` (in `CONVOY_HOME` when that is set), or
+  `CONVOY_GATE_SLOTS` and `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` lets gates
+  run side by side as before. A wrong value in a variable is a usage refusal, and one in the file an
+  advisory. The envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and
+  `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on
+  stderr when a wait begins and ends. The system frees a slot when its gate ends, however it ends; a
+  waiting gate that was suspended is passed over until it goes on; a gate that a check starts does
+  not wait for the one around it, which it knows by the variable `CONVOY_GATE_RUN`, but one that a
+  check of `convoy run` starts does, inside that check's limit; and when no slot can be managed the
+  gate runs without one. A fault of the queue changes no verdict and no exit code. The hook takes
+  the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to its log line,
+  whose `gate_ms` leaves the waits out and is 0 for a gate that never started. Its plan now counts
+  the time to end each check that passes its limit, so a firing may have less time to wait than
+  before, and `convoy validate` warns when a gate-only file leaves it under 60 s
+  ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
 - **(consumer-affecting) `convoy verify` says which blocking checks a tree has passed, and an
   envelope names the tree it judged (CONV-B90).** Whether a commit had passed every check was worked
   out by hand from several envelopes, and none of them said whether the work was committed or the
   check still the same. The full envelope gains `tree` (the tree hash of `HEAD`), `path_in_tree`
   (the judged folder in it), `clean` (git reported no change before the first check and none after
-  the last) and `left_out` (the checks the run did not select), `environment` gains `platform`, and
-  each check entry `definition`, a SHA-256 over the check's `run`, `independent`, `asset`, `pins`
-  and environment names, before `${CONVOY_*}` expands. `convoy verify [SERIES] --results DIR` reads
-  the envelopes under a folder and answers for the tree of `--commit` and the folder of the
+  the last, with `HEAD` unmoved; `null` when it could not say or was told not to look at some file)
+  and `left_out` (the checks the run did not select), `environment` gains `platform`, and each check
+  entry, and so each line of `results.jsonl`, `definition`, a SHA-256 over the check's `run`,
+  `independent`, `asset`, `pins` and environment names, before `${CONVOY_*}` expands. `head` is now
+  that of the repository the workspace lies in, also with `GIT_DIR` set, and is `null` where only
+  such variables name one; the checks still inherit them. `convoy verify [SERIES] --results DIR`
+  reads the envelopes under a folder and answers for the tree of `--commit` and the folder of the
   workspace. A result counts when `clean` was true, the `definition` is still the same, the check
   blocked then and its command ran. The latest one on each platform decides, and a red on one is not
   hidden by a green on another; a red whose command did not run, as after a failed pin, does not
-  count and hides none. What else a verdict depends on is not compared: `[governance]
-  timeout_seconds`, an environment value, what a check reads from the commit or a remote, the
-  version of a tool. [02-formats](docs/design/02-formats.md) has the list. Exit codes: 0
-  `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when every check that is not green
-  is a red somebody signed for in the file `--accepted` names; `--pass-accepted` makes it 0.
-  Envelopes of earlier versions name no tree and do not count. The answer is coverage and not
-  authorship ([ADR-0015](docs/adr/0015-verify-answers-for-a-tree.md)).
+  count and hides none. A red of a check the file no longer asks about is listed in `unasked_reds`
+  and changes no answer. An envelope that contradicts itself does not count. What else a verdict
+  depends on is not compared: `[governance] timeout_seconds`, an environment value, what a check
+  reads from the commit or a remote, the version of a tool. [02-formats](docs/design/02-formats.md)
+  has the list. Exit codes: 0 `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when
+  every check that is not green is a red somebody signed for in the file `--accepted` names;
+  `--pass-accepted` makes it 0. Envelopes of earlier versions name no tree and do not count. The
+  answer is coverage and not authorship: whoever merges takes envelopes and a series file the
+  implementer cannot write ([ADR-0015](docs/adr/0015-verify-answers-for-a-tree.md)).
 - **(consumer-affecting) A check can pin the files it runs (CONV-B87).** A helper or a fixture of a
   held-out check could change while the check kept its name and its command, and the gate reported
   the verdict of the changed check without a word. `pins` on a `[[checks]]` table maps a path to the
