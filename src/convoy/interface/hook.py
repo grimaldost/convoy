@@ -491,7 +491,7 @@ def _gate(
     try:
         # Loaded before the lock is taken: how long a firing may wait depends on its gate.
         spec = load_gate_spec_file(spec_path, env, root=tree.oracles_root)
-        hold(tree.lock, len(spec.checks) * spec.timeout_seconds)
+        hold(tree.lock, spec.worst_case_seconds)
         started = time.monotonic()
         outcome = run_gate(spec, workspace, phases)
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError, JudgeBusyError) as exc:

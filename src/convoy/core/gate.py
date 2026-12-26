@@ -104,6 +104,9 @@ class CheckResult:
     # telemetry either.
     output_truncated: bool = False
     output_path: str | None = None
+    # The seconds the check had, from its own ``timeout_seconds`` or the file's. Not in run
+    # telemetry either; ``None`` for a result no gate runner made.
+    timeout_seconds: float | None = None
 
 
 @dataclass(frozen=True)

@@ -26,7 +26,7 @@ from typer.testing import CliRunner, Result
 import convoy.interface.cli as cli
 from convoy import __version__
 from convoy.core.governance import GovernanceError
-from convoy.core.spec import load_series
+from convoy.core.spec import load_gate_spec, load_series
 from convoy.interface.drivers.headless import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
@@ -296,10 +296,24 @@ def test_validate_warns_when_a_gate_leaves_a_waiting_firing_no_room(
 def test_the_budget_warning_scopes_the_hook_consequence_to_the_hook_spec() -> None:
     """A file only ever given to ``convoy_gate`` never runs under the hook timeout."""
     for checks, timeout in ((6, 300), (7, 300)):  # between the budget and the timeout; past it
-        assert "if this file is the project's hook spec" in cli._gate_budget_warning(
-            checks, timeout
-        )
-    assert cli._gate_budget_warning(1, 300) == ''
+        spec = load_gate_spec(_wide_gate_toml(checks, timeout))
+        assert "if this file is the project's hook spec" in cli._gate_budget_warning(spec)
+    assert cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(1, 300))) == ''
+
+
+def test_the_budget_warning_adds_up_the_limits_of_the_checks() -> None:
+    """Three checks at 300 s are 900 s, and 1610 s when one of them has 1010 s of its own."""
+    text = _wide_gate_toml(3, 300)
+    assert cli._gate_budget_warning(load_gate_spec(text)) == ''
+    own = text.replace('blocking = true', 'blocking = true\ntimeout_seconds = 1010', 1)
+    assert '1610 s' in cli._gate_budget_warning(load_gate_spec(own))
+    # And a check with less of its own takes a file back under the budget.
+    short = _wide_gate_toml(6, 300).replace(
+        'blocking = true', 'blocking = true\ntimeout_seconds = 1', 1
+    )
+    assert '1501 s' in cli._gate_budget_warning(load_gate_spec(short))
+    shorter = short.replace('timeout_seconds = 300', 'timeout_seconds = 299')
+    assert cli._gate_budget_warning(load_gate_spec(shorter)) == ''
 
 
 def test_validate_stays_quiet_when_a_gate_fits_the_budget(
@@ -2242,13 +2256,13 @@ def test_root_help_keeps_the_bracketed_toml_section_names() -> None:
 def _unread_gate_file(tmp_path: Path, run: str = _GATE_OK, *, phases: str = '') -> Path:
     """A gate file with a key on its check and a table that nothing reads."""
     series_file = tmp_path / 'gate.toml'
-    check = _gate_check('suite', run, phases=phases) + '\ntimeout_seconds = 5'
+    check = _gate_check('suite', run, phases=phases) + '\nretries = 5'
     series_file.write_text(_gate_toml(check) + '\n[notes]\nowner = "me"\n', encoding='utf-8')
     return series_file
 
 
 def _says_the_unread_names(text: str) -> None:
-    assert "'timeout_seconds'" in text
+    assert "'retries'" in text
     assert "'notes'" in text
 
 
@@ -2273,7 +2287,7 @@ def test_gate_brief_says_the_unread_keys_on_stderr_alone(tmp_path: Path) -> None
     )
     assert result.exit_code == EXIT_OK
     _says_the_unread_names(result.stderr)
-    assert 'timeout_seconds' not in result.stdout
+    assert 'retries' not in result.stdout
     assert 'notes' not in result.stdout
 
 
@@ -2301,7 +2315,7 @@ def test_validate_says_the_unread_keys_of_a_series_and_still_accepts_it(
     """A series is not held to the gate loader's own refusals: what was ``ok`` stays ``ok``."""
     workspace, prompts, outputs = _layout(tmp_path)
     (prompts / 'pr1.md').write_text('do it')
-    extra = 'blocking = true\ntimeout_seconds = 5'
+    extra = 'blocking = true\nretries = 5'
     if second_check:
         extra += f'\n[[checks]]\nname = "{second_check}"\nrun = "x"\nblocking = true'
     series_file = tmp_path / 'series.toml'

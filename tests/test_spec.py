@@ -463,6 +463,7 @@ def _series(draw: st.DrawFn) -> Series:
             repair_hint=draw(st.just('') | _TEXT),
             phases=draw(st.just(()) | st.lists(_TEXT, max_size=3).map(tuple)),
             env=draw(_ENV),
+            timeout_seconds=draw(st.none() | st.integers(min_value=1, max_value=86_400)),
         )
         for _ in draw(st.lists(st.booleans(), max_size=4))
     )
@@ -727,6 +728,42 @@ def test_load_series_rejects_a_non_positive_timeout() -> None:
         load_series(VALID_TOML.replace('timeout_seconds = 1800', 'timeout_seconds = 0'))
 
 
+# --- a limit of its own on a check ---------------------------------------------------------
+
+
+def _series_and_gate_checks(extra: str) -> tuple[Check, Check]:
+    """The first check of the valid series with *extra* on it, as each loader reads it."""
+    text = VALID_TOML.replace('[[checks]]\n', f'[[checks]]\n{extra}\n', 1)
+    return load_series(text).checks[0], load_gate_spec(text).checks[0]
+
+
+def test_both_loaders_read_the_limit_of_a_check() -> None:
+    from_series, from_gate = _series_and_gate_checks('timeout_seconds = 7')
+    assert from_series.timeout_seconds == from_gate.timeout_seconds == 7
+    assert from_series == from_gate
+
+
+def test_a_check_without_a_limit_of_its_own_has_none() -> None:
+    assert [check.timeout_seconds for check in load_gate_spec(GATE_ONLY_TOML).checks] == [None] * 2
+
+
+@pytest.mark.parametrize('value', ['0', '-5', '1.5', 'true', '"60"'])
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_check_limit_that_is_no_positive_whole_number_is_refused(
+    load: Callable[[str], object], value: str
+) -> None:
+    text = VALID_TOML.replace('[[checks]]\n', f'[[checks]]\ntimeout_seconds = {value}\n', 1)
+    with pytest.raises(SpecError, match=r"\[\[checks\]\]\[0\]: 'timeout_seconds' must be"):
+        load(text)
+
+
+def test_the_worst_case_adds_up_the_limit_of_each_check() -> None:
+    plain = GATE_ONLY_TOML + '\n[governance]\ntimeout_seconds = 100\n'
+    assert load_gate_spec(plain).worst_case_seconds == 200
+    own = plain.replace('blocking = true', 'blocking = true\ntimeout_seconds = 7', 1)
+    assert load_gate_spec(own).worst_case_seconds == 107
+
+
 # --- ``${NAME}`` expansion in ``[[checks]]`` ``run`` and ``asset`` (both loaders) ---
 
 
@@ -879,15 +916,6 @@ def test_a_check_key_convoy_does_not_read_is_told_with_the_nearest_name() -> Non
     [line] = _told(_gate_file(check='blockng = true'), 'blockng')
     assert line.startswith("[[checks]] 'suite': ")
     assert "did you mean 'blocking'?" in line
-
-
-def test_timeout_seconds_on_a_check_is_told_with_the_key_that_sets_the_limit() -> None:
-    text = _gate_file(check='timeout_seconds = 5')
-    [line] = _told(text, 'timeout_seconds')
-    assert line.startswith("[[checks]] 'suite': ")
-    assert 'no limit of its own' in line
-    assert '[governance] timeout_seconds' in line
-    assert load_gate_spec(text).timeout_seconds == DEFAULT_GATE_TIMEOUT_SECONDS
 
 
 @pytest.mark.parametrize(

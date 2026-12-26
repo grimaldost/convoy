@@ -16,6 +16,7 @@ from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
+    GateSpec,
     Series,
     SpecError,
     load_gate_spec,
@@ -225,13 +226,13 @@ def _validate_gate_only_or_exit(
         ]
         typer.echo(format_problems(problems), err=True)
         raise typer.Exit(EXIT_USAGE)
-    warning = _gate_budget_warning(len(spec.checks), spec.timeout_seconds)
+    warning = _gate_budget_warning(spec)
     if warning:
         typer.echo(warning, err=True)
     typer.echo('ok (gate-only)')
 
 
-def _gate_budget_warning(checks: int, timeout_seconds: int) -> str:
+def _gate_budget_warning(spec: GateSpec) -> str:
     """The advisory for a gate whose worst case passes the budget, or ``''``.
 
     The threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into
@@ -242,11 +243,11 @@ def _gate_budget_warning(checks: int, timeout_seconds: int) -> str:
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
     argument, is bounded by its checks' own timeouts alone.
     """
-    worst_case = checks * timeout_seconds
+    worst_case = spec.worst_case_seconds
     if worst_case <= GATE_BUDGET_SECONDS:
         return ''
     found = (
-        f'warning: {checks} checks x timeout_seconds = {timeout_seconds} is {worst_case} s, '
+        f'warning: the limits of the {len(spec.checks)} check(s) add up to {worst_case} s, '
         f'over the {GATE_BUDGET_SECONDS} s a gate may use of the {HOOK_TIMEOUT_SECONDS} s '
         'hook timeout'
     )

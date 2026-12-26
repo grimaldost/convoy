@@ -17,6 +17,7 @@ series file sets for the check (``Check.env``).
 import os
 import time
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
@@ -117,6 +118,7 @@ class SubprocessGateRunner:
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]:
         """Run each check's ``run`` command in ``workspace``, in order.
 
+        A check runs under its own ``timeout_seconds``, else under the runner's.
         A blocking independent check is first guarded by
         ``isolation_result(workspace, check)``: if that returns a
         ``CheckResult``, isolation failed, so the command is **not** run and that
@@ -137,17 +139,22 @@ class SubprocessGateRunner:
         for position, check in enumerate(checks, start=1):
             # Fail-closed: never run a check whose independence isn't backed.
             result = isolation_result(workspace, check) or self._run_one(workspace, check, position)
+            result = replace(result, timeout_seconds=self._limit_of(check))
             if self._recorder is not None:
                 self._recorder.check_finished(result)
             results.append(result)
         return tuple(results)
 
+    def _limit_of(self, check: Check) -> float:
+        return self._timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
+
     def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
         set_by_file = dict(check.env)
         _require_encodable(set_by_file)
         env = gate_env(set_by_file=set_by_file)
+        limit = self._limit_of(check)
         started = time.monotonic()
-        result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=env)
+        result = run_with_timeout(check.run, workspace, limit, env=env)
         duration_s = time.monotonic() - started
         output_path = None
         if self._recorder is not None:
@@ -159,7 +166,7 @@ class SubprocessGateRunner:
         return CheckResult(
             check=check,
             passed=passed,
-            detail='' if passed else _red_detail(result, self._timeout_seconds),
+            detail='' if passed else _red_detail(result, limit),
             # The structured half of the prose: a timed-out command has no exit
             # of its own, so the code is None exactly when ``timed_out`` says why.
             exit_code=None if result.timed_out else result.exit_code,

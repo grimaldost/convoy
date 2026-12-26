@@ -81,14 +81,9 @@ _KNOWN_CHECK_KEYS = frozenset(
         'phases',
         'phases_from',
         'env',
+        'timeout_seconds',
     }
 )
-# Said of an unread check key instead of the nearest name, when there is more to say.
-_UNREAD_CHECK_KEY_NOTES = {
-    'timeout_seconds': (
-        'a check has no limit of its own, and [governance] timeout_seconds sets it for all checks'
-    ),
-}
 
 
 class SpecError(ValueError):
@@ -225,6 +220,9 @@ class Check:
     # merged at load. Always a :class:`CheckEnv`, whose text shows no value: a plain
     # mapping given here is copied into one.
     env: CheckEnv = field(default_factory=CheckEnv)
+    # The seconds this check may take, in place of ``[governance] timeout_seconds``; ``None``
+    # for a check that sets none.
+    timeout_seconds: int | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'env', CheckEnv(dict(self.env)))
@@ -251,6 +249,14 @@ class GateSpec:
     # What the file holds that convoy does not read (``unread_key_advisories``). A remark
     # about the text, not part of the gate, so two specs that gate alike are equal.
     advisories: tuple[Advisory, ...] = field(default=(), compare=False)
+
+    @property
+    def worst_case_seconds(self) -> int:
+        """How long all the checks take when each one uses the whole of its limit."""
+        return sum(
+            self.timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
+            for check in self.checks
+        )
 
 
 @dataclass(frozen=True)
@@ -717,6 +723,11 @@ def _parse_check(
         repair_hint='' if repair_hint is None else repair_hint,
         phases=phases,
         env=CheckEnv(_merged_env(shared, _parse_env(data, env, where, f'{where}.env'))),
+        timeout_seconds=(
+            _require_positive_int(data, 'timeout_seconds', where)
+            if 'timeout_seconds' in data
+            else None
+        ),
     )
 
 
@@ -911,22 +922,18 @@ def _unread_keys(data: Mapping[str, Any]) -> tuple[Advisory, ...]:
     for table in data.get('checks', ()):
         where = f'[[checks]] {table["name"]!r}'
         found.extend(
-            _unread(where, 'key', name, _KNOWN_CHECK_KEYS, _UNREAD_CHECK_KEY_NOTES.get(name))
+            _unread(where, 'key', name, _KNOWN_CHECK_KEYS)
             for name in table
             if name not in _KNOWN_CHECK_KEYS
         )
     return tuple(found)
 
 
-def _unread(
-    where: str, what: str, name: str, known: frozenset[str], note: str | None = None
-) -> Advisory:
-    """The advisory for one unread *name*: *note* when there is one, else the nearest name."""
+def _unread(where: str, what: str, name: str, known: frozenset[str]) -> Advisory:
+    """The advisory for one unread *name*, with the nearest known name when one is close."""
     message = f'convoy does not read the {what} {name!r}'
     near = _nearest(name, known)
-    if note is not None:
-        message += f': {note}'
-    elif near is not None:
+    if near is not None:
         message += f'; did you mean {near!r}?'
     return Advisory(kind='spec', where=where, message=message)
 
@@ -1004,11 +1011,11 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
 def _check_table(check: Check) -> dict[str, Any]:
     """One ``[[checks]]`` table for ``dump_series``.
 
-    ``asset``, ``repair_hint``, ``phases`` and ``env`` are omitted when empty (each
-    re-parses as its own empty default), so a check that never used them round-trips to the
-    same minimal table. ``phases`` is the resolved list, so no ``phases_from`` is written.
-    ``env`` is the merged one, values included, so no ``[env]`` is written: the dump is a
-    series file, not a record.
+    ``asset``, ``repair_hint``, ``phases`` and ``env`` are omitted when empty, and
+    ``timeout_seconds`` when unset (each re-parses as its own default), so a check that never
+    used them round-trips to the same minimal table. ``phases`` is the resolved list, so no
+    ``phases_from`` is written. ``env`` is the merged one, values included, so no ``[env]`` is
+    written: the dump is a series file, not a record.
     """
     table: dict[str, Any] = {
         'name': check.name,
@@ -1024,6 +1031,8 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['phases'] = list(check.phases)
     if check.env:
         table['env'] = dict(check.env)
+    if check.timeout_seconds is not None:
+        table['timeout_seconds'] = check.timeout_seconds
     return table
 
 
