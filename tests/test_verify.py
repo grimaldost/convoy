@@ -333,10 +333,10 @@ def test_the_note_of_a_check_that_never_ran_has_the_reason_of_what_was_left_asid
 
 
 def test_a_file_the_environment_names_is_read_as_the_gate_reads_it(
-    project: Project, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Its ``${CONVOY_ORACLES}`` is the project's folder of held-out files, set by nobody."""
-    held = tmp_path / '.convoy-home' / 'oracles' / project.repo.name
+    held = Path(os.environ['CONVOY_HOME']) / 'oracles' / project.repo.name
     held.mkdir(parents=True)
     (held / 'ok.py').write_text('pass\n', encoding='utf-8')
     run = f'"{_PY}" "${{CONVOY_ORACLES}}/ok.py"'
