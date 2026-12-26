@@ -503,7 +503,7 @@ def _cannot_look_up(
         return fd
 
     def stat(path: Any, *args: Any, **how: Any) -> os.stat_result:
-        if isinstance(path, Path) and path.name.startswith(kind) and now():
+        if isinstance(path, Path) and path.name.startswith(f'{kind}-') and now():
             raise OSError(code, os.strerror(code))
         return real_stat(path, *args, **how)
 
