@@ -608,9 +608,9 @@ folder. The hook and `convoy run` write none.
 - `results.jsonl` has a line for every finished check, also past the number at which the envelope
   cuts its `checks` list.
 - A folder with `results.jsonl` and no `envelope.json` belongs to a gate that is still running, was
-  stopped, or was ended by an error. Its lines are the checks that finished. The last one may be
-  partial when the gate was ended while it was being written: a last line without its line break is
-  to be ignored.
+  stopped, was ended by an error, or could not write it. Its lines are the checks that finished. The
+  last one may be partial when the gate was ended while it was being written: a last line without
+  its line break is to be ignored.
 - What was written survives the end of the convoy process, however it ends. It is not made to survive
   a loss of power: convoy does not wait for the disk.
 
@@ -686,26 +686,27 @@ envelope has these fields; the brief one has none of them, and the hook does not
 |---|---|
 | `tree` | The git tree hash of `HEAD` for the whole repository the workspace belongs to; `null` where `head` is |
 | `path_in_tree` | The workspace's folder in that repository, with forward slashes; empty for the top one, `null` where `tree` is |
-| `clean` | `true` when git reported no change before the first check and none after the last, with `HEAD` still the same commit; `false` when either look showed one, and when the workspace is no folder of that tree, as an ignored copy is not; `null` when git could not say, as where there is no commit yet, and when a tracked file is marked "assume unchanged" or "skip worktree" (a sparse checkout), since git then does not look at it |
+| `clean` | `true` when git reported no change before the first check and none after the last, with `HEAD` still the same commit; `false` when either look showed one, when `HEAD` had moved, and when the workspace is no folder of that tree, as an ignored copy is not; otherwise `null`: when git could not say, as where there is no commit yet, and when a tracked file is marked "assume unchanged" or "skip worktree" (a sparse checkout), since git then does not look at it |
 | `left_out` | The checks of the file this run did not select, in file order, each `{name, blocking, phases}`; empty when all were selected, and never cut |
 | `environment.platform` | Python's name for the system the gate ran on, `sys.platform`: `linux`, `win32` |
-| `definition`, on a check entry and so on each line of `results.jsonl` | A SHA-256, in hexadecimal, over what the check is |
+| `definition`, on a check entry and so on each line of `results.jsonl` | A SHA-256, in hexadecimal, over the five things below that the file says of the check |
 
 - **A change** is one to a tracked file, staged or not, or an untracked file that is not ignored,
   anywhere in the repository, submodules included. A setting that hides untracked files, such as
   `status.showUntrackedFiles`, does not apply. **Ignored files are not looked at**, whichever rule
-  ignores them, the user's own ignore file included. A record folder inside the repository is such an
-  untracked file, so name one outside it.
+  ignores them, the user's own ignore file included. A record folder inside the repository, or a
+  file there that takes the `--json` output, is such an untracked file: put it outside, or where git
+  ignores it.
 - The looks write nothing, the index included, and a git that fails or takes longer than 30 seconds
   to answer changes no verdict. They ask about the repository the workspace lies in, also when a git
   hook that started the gate names another in `GIT_DIR`.
 - **`definition`** covers `run`, `independent`, `asset`, `pins` and the names the file sets in the
-  check's environment, each as the file writes it, before `${CONVOY_*}` expands. Two machines with
-  their own paths therefore give one check one definition. Of `pins` it takes each path and digest;
-  their order and the case of a digest change nothing, and an empty table is none. A series file
-  convoy writes from a loaded one holds expanded values, so its checks have definitions of their own.
-  The values of the environment are not in it, because a digest of a short secret can be guessed: a
-  changed value is not noticed.
+  check's environment, each as the file writes it, before `${CONVOY_*}` expands, and nothing else.
+  Two machines that write their paths as such variables therefore give one check one definition. Of
+  `pins` it takes each path and digest; their order and the case of a digest change nothing, and an
+  empty table is none. A series file convoy writes from a loaded one holds expanded values, so a
+  check with a variable in its `run`, `asset` or `pins` has another definition there. The values of
+  the environment are not in it, because a digest of a short secret can be guessed.
 
 ## Which checks a tree has passed — `convoy verify`
 
@@ -730,43 +731,47 @@ folder of run folders is read as it is. One counts when it is a full envelope wi
 `completed` or `blocked`, the `series_id` of the file, the `tree` asked about, the `path_in_tree` of the
 workspace `verify` is asked in, since the commands of a check run there, `clean` true, a `finished_at`
 with an offset and a `platform`. Any other is left aside and reported with its reason, and so are a
-folder with `results.jsonl` and no `envelope.json`, whose gate did not end and names no tree, and a file
-or folder that cannot be opened. In an envelope that counts, an entry is evidence for the check of the
-same `name` and `definition`, with two exceptions, which hide no earlier result and cannot be accepted.
-Its command did not run (`duration_s` `null`), as after a failed pin. Or the check did not block then
-(`blocking` false), so that its isolation was not enforced. One envelope present twice under `DIR`
-counts as two results, which changes no state.
+folder with `results.jsonl` and no `envelope.json`, whose lines name no tree, and a folder or link that
+cannot be opened. Apart from `results.jsonl`, a file of another name is neither read nor reported. In an
+envelope that counts, an entry is evidence for the check of the same `name` and `definition`, with two
+exceptions. Its command did not run (`duration_s` `null`), as after a failed pin. Or the check did not
+block then (`blocking` false), so that its isolation was not enforced. Neither counts, red or not: it
+hides no earlier result and none of another platform, it cannot be accepted, and the check's `note`
+tells it. One envelope present twice under `DIR` counts as two results. That changes no state, unless
+its list was cut and one copy lacks the `results.jsonl`: what that copy cut is then a lost result, as
+follows.
 
 An envelope lists at most 50 checks. It cut its list when `truncated` says so, and also when it lists
 fewer than `counts.selected` or has no such number. The lines of a `results.jsonl` beside it are then
 read instead, if each has the `schema_version` `1` and they are its own: as many as `counts.selected`,
 and each entry it lists equal to one of them. Others are reported and not used, and the envelope still
-counts. A check that such an envelope does not list, that its lines, when used, do
-not have and that `left_out` does not name is a **lost result**: it is `never_run`, whatever older gates
-say, until a later gate on that platform runs it.
+counts. A check that such an envelope does not list, that its lines, when used, do not have and that
+`left_out` does not name is a **lost result**. On that platform no older result, red or green, stands in
+for it until a later gate there gives one that counts.
 
 **The state of a check**
 
 | State | When |
 |---|---|
-| `green` | On every platform that gave evidence, the latest result, by `finished_at`, passed |
-| `red` | On one of them it did not. Of two that ended at the same time the red one decides |
-| `accepted` | It is red, and each platform whose latest result is red has an acceptance of its own |
-| `never_run` | There is no evidence, or a result is lost |
+| `green` | On every platform that gave evidence, the latest result, by `finished_at`, passed, and none is lost |
+| `red` | On one of them it is a red nobody accepted, or an accepted one while the result of another platform is lost. Of two that ended at the same time the red one decides |
+| `accepted` | On one of them it is a red, each platform where it is has an acceptance of its own, and no result is lost |
+| `never_run` | There is no evidence, or a result is lost and no other platform is red. Its command may have run all the same, in a gate that does not count |
 
-A later green on Linux does not hide a red on Windows. A timeout is a red like any other, and a later
-result on the same platform takes its place. `--platform NAME` lets only the results of that platform
-count. A red left aside because `clean` was not true changes no state either; when it ended after the
-result that decided, for the check or on its platform, the check's `note` says so, and when. Any other
-file left aside is listed in `left_aside` and changes no state, however new it is.
+A later green on Linux does not hide a red on Windows that counts. A timeout is a red like any other,
+and a later result on the same platform takes its place. `--platform NAME` lets only the results of that
+platform count. Every file left aside is listed in `left_aside` and changes no state, however new it is.
+When it was left aside only because `clean` was not true, the check's `note` tells a red in it, and when
+that ended, if the red would have counted on a clean tree and ended after the result that decided, for
+the check or on its own platform.
 
 **Exit codes**, with the word plain mode prints alone on stdout:
 
 | Code | Word | Meaning |
 |---|---|---|
 | `0` | `covered` | Every blocking check asked about is green |
-| `1` | `uncovered` | At least one is red or never ran |
-| `5` | `accepted` | None is red or never ran, and at least one is accepted |
+| `1` | `uncovered` | At least one is `red` or `never_run` |
+| `5` | `accepted` | None is `red` or `never_run`, and at least one is `accepted` |
 | `3` | `usage` | The question has no answer: no `--results`, a `DIR` that is no folder, a commit git does not know, a workspace that is no folder of its tree, an unknown phase, no blocking check, a series or acceptance file that cannot be used. `--json` prints the usage envelope of `convoy gate` |
 
 A command line that cannot be read, such as an option without its value, never becomes a question: it
@@ -792,7 +797,7 @@ reason = "why the red may stand"
 
 Each value is a non-empty string. A missing key, an unknown one, a check the series file does not
 declare, or two tables for one check, tree, definition and platform is a usage refusal. An acceptance
-that changed nothing is reported as unused. A check that never ran cannot be accepted.
+that changed nothing is reported as unused. A check that is `never_run` cannot be accepted.
 
 **The report.** In plain mode stderr has a line for each check, with its state and platforms; for a
 red one also the `tree`, `definition` and `platform` an acceptance would need. `--json` prints one
@@ -814,15 +819,24 @@ object:
 - `unused_acceptances`, each `{check, tree, definition, platform, reason}`, where `reason` says why it
   changed nothing.
 
-**What it does not notice:**
+**What it does not notice.** An answer rests on the tree, the folder, the `definition` and the name of
+the platform. A verdict can depend on more, and none of this is noticed:
 
-- a changed value of the environment, the file's or the host's;
-- a changed ignored file, and a submodule that is not checked out, or a file git does not look at
-  inside one;
-- another version of convoy than the one that asks;
-- the content of an `asset`, or of any other file outside the repository that a check runs, unless
-  `pins` lists it: other bytes need another digest there, which is another definition. The `note` of a
-  check says so of an `asset` whose path, once expanded, is not that of a pin;
+- a changed `[governance] timeout_seconds`, and a changed value of the environment, the file's or the
+  host's;
+- what a check reads from git and not from the files: the commit and its message, the history, a branch,
+  a tag. The result of one commit counts for every other with its tree;
+- what a check reads from a remote, a service, the network or the clock;
+- another version of a tool, an interpreter or a package that a check uses, another machine with the
+  same `platform`, and another version of convoy than the one that asks;
+- which other checks ran in that gate, and what one of them left for the next, as in an ignored file;
+- a tracked file that one check changed and a later one put back, since git is asked before the first
+  check and after the last, and not between;
+- a changed ignored file, a submodule that is not checked out, a file git does not look at inside one,
+  and a difference git does not call a change, such as line endings it was set to convert;
+- the content of a file outside the repository that a check uses, an `asset` included, unless `pins`
+  lists it: other bytes need another digest there, which is another definition. The `note` of a check
+  says so of an `asset` whose path, once expanded, is not that of a pin;
 - a pinned file that has changed since the gate while its pin has not. No file of a check is opened, and
   the result stands for the bytes that were pinned;
 - a changed value of a `${CONVOY_*}` variable, since `run` is compared as written.

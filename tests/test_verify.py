@@ -250,6 +250,20 @@ def test_a_gate_on_a_changed_tree_does_not_count(project: Project) -> None:
     assert 'clean' in _aside(report)['one/envelope.json']
 
 
+def test_a_commit_made_during_the_gate_is_told_though_the_tree_is_the_same(
+    project: Project,
+) -> None:
+    git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com']
+    commit = [*git, '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'more']
+    (project.top / 'ok.py').write_text(
+        f'import subprocess\nsubprocess.run({commit!r}, check=True)\n', encoding='utf-8'
+    )
+    envelope = project.gate('one')
+    assert (envelope['outcome'], envelope['clean']) == ('completed', False)
+    assert envelope['tree'] == project.tree
+    assert 'HEAD had moved' in _aside(project.report(1))['one/envelope.json']
+
+
 def _add_docs(project: Project) -> str:
     docs = project.repo / 'docs'
     docs.mkdir()
@@ -477,7 +491,7 @@ def test_a_failed_pin_is_no_evidence_and_cannot_be_accepted(project: Project) ->
     report = project.report(1, '--accepted', accepted, '--pass-accepted')
     assert _states(report) == {'a': 'never_run', 'b': 'green'}
     (unused,) = report['unused_acceptances']
-    assert 'never ran' in unused['reason']
+    assert 'no result of the check counts' in unused['reason']
 
 
 def test_a_changed_definition_ends_an_acceptance_and_says_so(red: Project) -> None:
@@ -557,7 +571,17 @@ def test_the_folder_of_an_unfinished_gate_is_told_and_also_the_results_folder_it
     (project.results / 'results.jsonl').write_bytes(b'')
     aside = _aside(project.report(1))
     assert sorted(aside) == ['.', 'one']
-    assert 'did not end' in aside['one']
+    # An envelope that could not be written leaves the same folder as a gate that did not end.
+    assert 'did not end or could not write one' in aside['one']
+
+
+def test_output_saved_under_another_name_is_neither_read_nor_reported(project: Project) -> None:
+    saved = json.dumps(project.gate('one'))
+    (project.results / 'one').rename(project.top / 'elsewhere')
+    (project.results / 'gate.out').write_text(saved, encoding='utf-8')
+    report = project.report(1)
+    assert (_states(report)['a'], report['left_aside']) == ('never_run', [])
+    assert 'no .json file in the results folder has a result of it' in project.verify().stderr
 
 
 def test_a_folder_and_a_file_that_cannot_be_opened_are_told(
@@ -652,6 +676,23 @@ def test_without_the_lines_the_result_is_lost(cut: Project) -> None:
     assert _states(report) == {'a': 'green', 'b': 'never_run'}
     assert 'one/envelope.json' in _checks(report)['b']['note']
     assert report['left_aside'] == []
+
+
+def test_a_copy_of_an_envelope_changes_no_state_unless_it_lacks_the_lines_it_needs(
+    project: Project,
+) -> None:
+    project.gate('one')
+    project.edit('one', lambda data: None, to='copy/envelope.json')
+    report = project.report(0)
+    assert _checks(report)['b']['results'] == 2
+
+    project.edit('one', _cut)
+    (project.results / 'copy' / 'envelope.json').unlink()
+    assert _states(project.report(0))['b'] == 'green'
+    project.edit('one', lambda data: None, to='copy/envelope.json')
+    report = project.report(1)
+    assert _states(report) == {'a': 'green', 'b': 'never_run'}
+    assert 'copy/envelope.json' in _checks(report)['b']['note']
 
 
 @pytest.mark.parametrize(

@@ -195,7 +195,11 @@ class _Reader:
                 if _is_json(name):
                     self._read_envelope(folder, name, beside=_RESULTS in files)
             if _RESULTS in files and _ENVELOPE not in map(str.lower, files):
-                self._leave(folder or '.', f'a gate that did not end: {_RESULTS}, no {_ENVELOPE}')
+                self._leave(
+                    folder or '.',
+                    f'{_RESULTS} has no {_ENVELOPE} beside it, as when the gate did not end or '
+                    'could not write one',
+                )
 
     def _leave(self, path: str, reason: str) -> None:
         self.aside.append(LeftAside(path, reason))
@@ -268,8 +272,9 @@ def read_results(
 
     A gate on a tree not known to be clean is in both: no evidence, but its red may be told.
 
-    Nothing is passed over in silence: a ``.json`` file that is no evidence, the folder of a gate
-    that did not end, and whatever cannot be opened are each left aside with a reason.
+    Each ``.json`` file that is no evidence, each folder with a ``results.jsonl`` and no envelope,
+    and each folder or link that cannot be opened is left aside with a reason. No other kind of
+    file is looked at.
     """
     reader = _Reader(folder, question)
     reader.read()
@@ -385,7 +390,7 @@ def _check_line(check: CheckCoverage, tree: str) -> str:
     if check.note is not None:
         parts.append(check.note)
     elif check.state == NEVER_RUN:
-        parts.append('no gate in the results folder ran it')
+        parts.append('no .json file in the results folder has a result of it')
     return ' - '.join(parts)
 
 

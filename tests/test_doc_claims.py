@@ -827,8 +827,62 @@ def test_the_formats_document_says_what_verify_does_not_notice() -> None:
     unnoticed = _verify_section().split('What it does not notice', 1)[1]
     for said in ('environment', 'ignored file', 'submodule', 'version of convoy', '`asset`'):
         assert said in unnoticed, said
+    for said in ('timeout_seconds', 'the commit', 'the history', 'a remote', 'version of a tool'):
+        assert said in unnoticed, said
     assert '${CONVOY_*}' in unnoticed
     assert 'assume unchanged' not in unnoticed
+
+
+def test_the_formats_document_says_which_state_a_lost_result_gives() -> None:
+    table = _verify_section().split('**The state of a check**', 1)[1].split('**Exit codes**', 1)[0]
+    rows = dict(re.findall(r'\| `(\w+)` \| ([^|]+) \|', table))
+    assert 'an accepted one while the result of another platform is lost' in rows['red']
+    assert 'no result is lost' in rows['accepted']
+    assert 'a result is lost and no other platform is red' in rows['never_run']
+
+
+def _verify_in_short(where: str) -> str:
+    if where == 'help text':
+        text = cli.verify.__doc__ or ''
+    elif where == 'skill':
+        text = _text('skills', 'convoy', 'SKILL.md').split('**Which checks a tree has passed.**')[1]
+        text = text.split('\n\n')[0]
+    elif where == 'decision record':
+        text = _text('docs', 'adr', '0015-verify-answers-for-a-tree.md')
+    else:
+        (text,) = [
+            line
+            for line in _text(*where.split('/')).splitlines()
+            if line.startswith('| `convoy verify ')
+        ]
+    return ' '.join(text.split())
+
+
+@pytest.mark.parametrize(
+    'where',
+    ['help text', 'skill', 'decision record', 'README.md', 'docs/design/03-serving.md'],
+)
+def test_the_short_texts_on_verify_do_not_deny_what_the_formats_document_says(where: str) -> None:
+    text = _verify_in_short(where)
+    # A red whose command did not run hides no green, and more can change than is compared.
+    assert 'failed pin' in text
+    assert re.search('timeout|time limit', text)
+    assert 'formats' in text
+    for wider in ('defined as it was', 'start to end', 'Runs nothing and'):
+        assert wider not in text, wider
+
+
+@pytest.mark.parametrize('where', ['skill', 'docs/design/03-serving.md', 'tool docstring'])
+def test_the_gate_docs_say_what_a_definition_is_a_digest_of(where: str) -> None:
+    if where == 'tool docstring':
+        tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+        text = tools['convoy_gate'].description or ''
+    elif where == 'skill':
+        text = _text('skills', 'convoy', 'SKILL.md')
+    else:
+        text = _text(*where.split('/'))
+    flat = ' '.join(text.replace('`', '').split())
+    assert 'a digest of its run, independent, asset, pins and environment names' in flat
 
 
 @pytest.mark.parametrize('where', ['formats document', 'skill', 'help text'])
@@ -845,6 +899,19 @@ def test_verify_is_described_as_coverage_and_not_authorship(where: str) -> None:
     assert 'not authorship' in flat
     assert 'any program of the same user can write such a file' in flat.lower()
     assert 'acceptance file' in flat
+
+
+def test_the_guardrail_on_subprocesses_names_every_module_that_starts_one() -> None:
+    rule = _text('docs', 'GUARDRAILS.md').split('### Every subprocess is hermetic', 1)[1]
+    enforced = rule.split('\n### ', 1)[0].split('*Enforced by:*', 1)[1]
+    source = _ROOT / 'src' / 'convoy'
+    launching = {
+        path.relative_to(source).as_posix()
+        for path in source.rglob('*.py')
+        if re.search(r'subprocess\.(run|Popen)\(', path.read_text(encoding='utf-8'))
+    }
+    assert 'interface/proc.py' in launching
+    assert {name for name in launching if f'`{name}`' not in enforced} == set()
 
 
 def test_the_manual_marks_as_required_what_the_tools_require() -> None:
