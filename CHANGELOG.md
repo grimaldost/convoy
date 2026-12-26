@@ -20,20 +20,25 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   out by hand from several envelopes, and none of them said whether the work was committed or the
   check still the same. The full envelope gains `tree` (the tree hash of `HEAD`), `path_in_tree`
   (the judged folder in it), `clean` (git reported no change before the first check and none after
-  the last) and `left_out` (the checks the run did not select), `environment` gains `platform`, and
-  each check entry `definition`, a SHA-256 over the check's `run`, `independent`, `asset`, `pins`
-  and environment names, before `${CONVOY_*}` expands. `convoy verify [SERIES] --results DIR` reads
-  the envelopes under a folder and answers for the tree of `--commit` and the folder of the
+  the last, with `HEAD` unmoved; `null` when it could not say or was told not to look at some file)
+  and `left_out` (the checks the run did not select), `environment` gains `platform`, and each check
+  entry, and so each line of `results.jsonl`, `definition`, a SHA-256 over the check's `run`,
+  `independent`, `asset`, `pins` and environment names, before `${CONVOY_*}` expands. `head` is now
+  that of the repository the workspace lies in, also with `GIT_DIR` set, and is `null` where only
+  such variables name one; the checks still inherit them. `convoy verify [SERIES] --results DIR`
+  reads the envelopes under a folder and answers for the tree of `--commit` and the folder of the
   workspace. A result counts when `clean` was true, the `definition` is still the same, the check
   blocked then and its command ran. The latest one on each platform decides, and a red on one is not
   hidden by a green on another; a red whose command did not run, as after a failed pin, does not
-  count and hides none. What else a verdict depends on is not compared: `[governance]
-  timeout_seconds`, an environment value, what a check reads from the commit or a remote, the
-  version of a tool. [02-formats](docs/design/02-formats.md) has the list. Exit codes: 0
-  `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when every check that is not green
-  is a red somebody signed for in the file `--accepted` names; `--pass-accepted` makes it 0.
-  Envelopes of earlier versions name no tree and do not count. The answer is coverage and not
-  authorship ([ADR-0015](docs/adr/0015-verify-answers-for-a-tree.md)).
+  count and hides none. A red of a check the file no longer asks about is listed in `unasked_reds`
+  and changes no answer. An envelope that contradicts itself does not count. What else a verdict
+  depends on is not compared: `[governance] timeout_seconds`, an environment value, what a check
+  reads from the commit or a remote, the version of a tool. [02-formats](docs/design/02-formats.md)
+  has the list. Exit codes: 0 `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when
+  every check that is not green is a red somebody signed for in the file `--accepted` names;
+  `--pass-accepted` makes it 0. Envelopes of earlier versions name no tree and do not count. The
+  answer is coverage and not authorship: whoever merges takes envelopes and a series file the
+  implementer cannot write ([ADR-0015](docs/adr/0015-verify-answers-for-a-tree.md)).
 - **(consumer-affecting) A check can pin the files it runs (CONV-B87).** A helper or a fixture of a
   held-out check could change while the check kept its name and its command, and the gate reported
   the verdict of the changed check without a word. `pins` on a `[[checks]]` table maps a path to the

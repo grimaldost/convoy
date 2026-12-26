@@ -814,7 +814,8 @@ def verify(
 
     Nothing else is compared, so a changed time limit or environment value, another version of
     a tool, and what a check reads from the commit or a remote go unnoticed. The formats
-    document has the list.
+    document has the list. A red of a check that is not asked about, since it left the series
+    file, stopped blocking or belongs to another phase, is told and changes no answer.
 
     Stdout carries one word, or one JSON object under --json, and the exit code says the same:
     0 covered, every blocking check asked about green; 1 uncovered, at least one red or
@@ -822,7 +823,9 @@ def verify(
 
     The answer is coverage and not authorship: any program of the same user can write such a
     file. Whoever merges runs the gate on the merged tree, or takes only envelopes a judge
-    wrote where the implementer cannot. The same holds for the acceptance file.
+    wrote where the implementer cannot. The same holds for the acceptance file, and for the
+    series file, which can leave a check out: pass as SERIES a copy the implementer cannot
+    write, or compare spec_sha256 with the one expected.
 
     No command of the series is run and nothing is written.
     """

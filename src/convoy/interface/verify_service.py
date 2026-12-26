@@ -15,7 +15,7 @@ import json
 import os
 import tomllib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -36,9 +36,11 @@ from convoy.core.coverage import (
     PlatformResult,
     Question,
     RecordedGate,
+    UnaskedRed,
     cover,
     read_acceptances,
     read_envelope,
+    unasked_reds,
     with_lines,
 )
 from convoy.core.spec import GateSpec, SpecError, load_gate_spec
@@ -78,6 +80,8 @@ class Answer:
     phases: tuple[str, ...]
     platform: str | None
     not_asked: tuple[str, ...]
+    # Reds of checks the question leaves out. They change neither the outcome nor its code.
+    unasked_reds: tuple[UnaskedRed, ...]
     left_aside: tuple[LeftAside, ...]
     coverage: Coverage
 
@@ -118,8 +122,8 @@ def verify(
     """Which blocking checks of *series* the tree of *commit* has passed, by the gates in *results*.
 
     Raises for a question that has no answer: a selection without a blocking check, a *results*
-    that is no folder, a *commit* git does not know, a *workspace* that is no folder of its tree,
-    an acceptance file that is not one.
+    that is no folder, a *commit* git does not know or whose tree it cannot read, a *workspace* that
+    is no folder of its tree, an acceptance file that is not one.
     """
     spec = series.spec
     asked = [check for check in select_checks(spec, phases) if check.blocking]
@@ -143,6 +147,7 @@ def verify(
         not_asked=tuple(
             check.name for check in spec.checks if check.blocking and check.name not in names
         ),
+        unasked_reds=unasked_reds(spec.checks, asked, gates),
         left_aside=left_aside,
         coverage=cover(asked, gates, tree, acceptances, left_aside),
     )
@@ -153,8 +158,13 @@ def _commit_and_tree(workspace: Path, name: str) -> tuple[str, str]:
     found = resolve_object(workspace, name)
     commit = None if found is None else resolve_object(workspace, f'{found}^{{commit}}')
     tree = None if commit is None else resolve_object(workspace, f'{commit}^{{tree}}')
-    if commit is None or tree is None:
-        raise GitError(f'git cannot name the commit {name!r} and its tree in {workspace}')
+    if commit is None:
+        raise GitError(f'git cannot name the commit {name!r} in {workspace}')
+    if tree is None:
+        raise GitError(
+            f'git has the commit {name!r} in {workspace} and cannot read its tree. A partial clone '
+            'may lack it, and verify fetches nothing'
+        )
     return commit, tree
 
 
@@ -311,6 +321,7 @@ def verify_report(answer: Answer, *, pass_accepted: bool = False) -> dict[str, A
         'phases': list(answer.phases),
         'checks': [_check_report(check) for check in answer.coverage.checks],
         'not_asked': list(answer.not_asked),
+        'unasked_reds': [asdict(each) for each in answer.unasked_reds],
         'left_aside': [{'path': each.path, 'reason': each.reason} for each in answer.left_aside],
         'unused_acceptances': [
             {
@@ -359,6 +370,7 @@ def verify_lines(answer: Answer) -> Sequence[str]:
     if answer.platform is not None:
         lines.append(f'only results of the platform {answer.platform} count')
     lines += [_check_line(check, answer.tree) for check in answer.coverage.checks]
+    lines += [_unasked_line(red) for red in answer.unasked_reds]
     if answer.not_asked:
         lines.append(
             f'{len(answer.not_asked)} blocking check(s) of other phases not asked about: '
@@ -392,6 +404,16 @@ def _check_line(check: CheckCoverage, tree: str) -> str:
     elif check.state == NEVER_RUN:
         parts.append('no .json file in the results folder has a result of it')
     return ' - '.join(parts)
+
+
+def _unasked_line(red: UnaskedRed) -> str:
+    line = (
+        f'red and not asked about: {red.name!r} on {red.platform}, ended at {red.finished_at} '
+        f'({red.source}): {red.reason}'
+    )
+    if red.same_definition not in (None, red.name):
+        line += f', and {red.same_definition!r} has the same definition'
+    return line
 
 
 def _one_line(text: str) -> str:

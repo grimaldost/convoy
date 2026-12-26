@@ -805,7 +805,8 @@ def head_commit(workspace: Path) -> str | None:
     ``None`` outside a git work tree, in a repository with no commit, when ``git`` is not
     on ``PATH``, and when git fails to answer in time. The probe never raises: both
     surfaces build the envelope outside any handler, and a record field must not turn a
-    finished gate into an exception. It names the commit the work stands on, not whether
+    finished gate into an exception. It is asked of the repository *workspace* lies in,
+    whatever ``GIT_DIR`` says. It names the commit the work stands on, not whether
     the tree is clean, which :class:`~convoy.interface.tree_probe.TreeWatch` answers.
     """
     return resolve_object(workspace, 'HEAD')
@@ -1017,7 +1018,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     git work tree or when git is absent): the commit the work stands on, not a claim that the
     working tree was clean, since a gate usually judges uncommitted work. ``clean`` says whether
     it was, before the first check and after the last, ``tree`` is the tree hash of ``head`` and
-    ``path_in_tree`` the workspace's place in it; each is ``null`` when git could not say.
+    ``path_in_tree`` the workspace's place in it; each is ``null`` when git could not say, and
+    ``clean`` also when git was told not to look at some file.
     ``left_out`` lists the checks of the file this run did not select, uncapped, and each check
     entry has its :func:`~convoy.core.coverage.definition`: what ``convoy verify`` reads.
     ``workspace`` is

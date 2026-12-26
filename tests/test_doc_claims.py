@@ -30,11 +30,15 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import convoy.interface.cli as cli
+from convoy.core import coverage
+from convoy.core.spec import Check, GateSpec
 from convoy.interface.mcp.server import build_server
+from convoy.interface.verify_service import Answer, SeriesFile, verify_report
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -801,15 +805,47 @@ def _verify_section() -> str:
     return flat.split('## Which checks a tree has passed', 1)[1].split(' ## ', 1)[0]
 
 
+def _report_with_every_part() -> dict[str, Any]:
+    """A report as ``verify`` prints it, with something in each of its lists."""
+    tree, on = 'a' * 40, 'linux'
+    asked, other = Check(name='a', run='a', blocking=True), Check(name='b', run='b', blocking=True)
+    recorded = {
+        **{'outcome': 'blocked', 'series_id': 's', 'tree': tree, 'path_in_tree': '', 'clean': True},
+        **{'finished_at': '2026-12-25T10:00:00+00:00', 'environment': {'platform': on}},
+        **{'left_out': [], 'truncated': {'any': False}, 'counts': {'selected': 2}},
+        'checks': [
+            {
+                **{'name': check.name, 'definition': coverage.definition(check)},
+                **{'passed': False, 'blocking': True, 'duration_s': 1.0},
+            }
+            for check in (asked, other)
+        ],
+    }
+    question = coverage.Question(series_id='s', tree=tree)
+    gates = [coverage.read_envelope(recorded, 'one/envelope.json', question)]
+    unused = coverage.Acceptance('a', tree, 'another', on, by='ana', reason='known')
+    answer = Answer(
+        series=SeriesFile(Path('s.toml'), '0' * 64, GateSpec('s', (asked, other), 60)),
+        commit='b' * 40,
+        tree=tree,
+        phases=(),
+        platform=None,
+        not_asked=('b',),
+        unasked_reds=coverage.unasked_reds((asked, other), (asked,), gates),
+        left_aside=(coverage.LeftAside('x.json', 'not JSON'),),
+        coverage=coverage.cover((asked,), gates, tree, (unused,)),
+    )
+    return verify_report(answer)
+
+
 def test_the_formats_document_lists_every_key_of_the_verify_report() -> None:
     section = _verify_section()
-    for key in (
-        *('ok', 'outcome', 'exit_code', 'series_file', 'spec_sha256', 'series_id', 'commit'),
-        *('tree', 'phases', 'checks', 'not_asked', 'left_aside', 'unused_acceptances'),
-        *('platform_asked', 'convoy_version', 'state', 'definition', 'source', 'red_results'),
-        *('accepted_by', 'accepted_reason', 'platforms', 'note'),
-    ):
+    report = _report_with_every_part()
+    for key in (*report, *report['checks'][0], *report['checks'][0]['platforms'][0]):
         assert f'`{key}`' in section, key
+    for part in ('unasked_reds', 'left_aside', 'unused_acceptances'):
+        keys = ', '.join(report[part][0])
+        assert f'`{part}`, each `{{{keys}}}`' in section, part
     for word in ('covered', 'uncovered', 'accepted', 'usage'):
         assert re.search(rf'\| `[0135]` \| `{word}` \|', section), word
     assert 'exits with 2 and prints no word' in section
@@ -828,6 +864,8 @@ def test_the_formats_document_says_what_verify_does_not_notice() -> None:
     for said in ('environment', 'ignored file', 'submodule', 'version of convoy', '`asset`'):
         assert said in unnoticed, said
     for said in ('timeout_seconds', 'the commit', 'the history', 'a remote', 'version of a tool'):
+        assert said in unnoticed, said
+    for said in ("each machine's own clock", '`--platform NAME` asks for it', 'cut from the list'):
         assert said in unnoticed, said
     assert '${CONVOY_*}' in unnoticed
     assert 'assume unchanged' not in unnoticed
@@ -870,6 +908,21 @@ def test_the_short_texts_on_verify_do_not_deny_what_the_formats_document_says(wh
     assert 'formats' in text
     for wider in ('defined as it was', 'start to end', 'Runs nothing and'):
         assert wider not in text, wider
+
+
+@pytest.mark.parametrize(
+    'where',
+    ['formats document', 'help text', 'skill', 'decision record', 'docs/design/03-serving.md'],
+)
+def test_whoever_merges_is_told_that_the_series_file_is_an_input_too(where: str) -> None:
+    """Omitted, it is the file of the branch that is judged, which can leave a check out."""
+    if where == 'formats document':
+        text = _verify_section().split('**Coverage, not authorship.**', 1)[1]
+    else:
+        text = _verify_in_short(where)
+    assert 'spec_sha256' in text
+    assert 'SERIES' in text or 'series file asks the question' in text
+    assert 'implementer cannot write' in text
 
 
 @pytest.mark.parametrize('where', ['skill', 'docs/design/03-serving.md', 'tool docstring'])

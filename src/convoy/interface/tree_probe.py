@@ -32,6 +32,9 @@ _NOT_FOR_GIT = frozenset(
         *('GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'),
     }
 )
+# Answers in English, from what is on disk: git fetches no object that a partial clone lacks
+# (one that knows ``--no-lazy-fetch``), and asks for no password on the terminal.
+_FOR_GIT = {'LC_ALL': 'C', 'GIT_NO_LAZY_FETCH': '1', 'GIT_TERMINAL_PROMPT': '0'}
 # No setting may hide an untracked file, in a submodule neither, and no look may write the index.
 _STATUS = (
     '--no-optional-locks',
@@ -60,7 +63,7 @@ def _ask(workspace: Path, *args: str) -> tuple[str, str] | None:
             encoding=TEXT_ENCODING,
             # A folder whose name is no UTF-8 can be asked about by the name git gave.
             errors='surrogateescape',
-            env={**env, 'LC_ALL': 'C'},
+            env={**env, **_FOR_GIT},
             # The group kill needs a group of its own.
             start_new_session=sys.platform != 'win32',
         )
@@ -69,7 +72,12 @@ def _ask(workspace: Path, *args: str) -> tuple[str, str] | None:
     try:
         stdout, stderr = child.communicate(timeout=GIT_LIMIT_SECONDS)
     except subprocess.TimeoutExpired:
-        kill_process_tree(child.pid)
+        try:
+            kill_process_tree(child.pid)
+        except OSError:
+            # The kill is a program of its own on Windows, and may not start.
+            with contextlib.suppress(OSError):
+                child.kill()
         # A process git started may hold the output open; it is not waited for without a limit.
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.communicate(timeout=DRAIN_LIMIT_SECONDS)
@@ -160,7 +168,8 @@ class TreeWatch:
         """Look again: true when nothing had changed at either look and ``HEAD`` has not moved.
 
         False when either look showed a change, ``HEAD`` moved or the judged folder is not in the
-        tree; else ``None`` when git could not say, or was told not to look at some file.
+        tree; else ``None`` when git could not say, or was told at either look not to look at some
+        file: a check may have marked one and then changed it.
         """
         if self._head is None or self._before is False:
             return self._before
@@ -168,4 +177,6 @@ class TreeWatch:
         after = is_clean(self._workspace)
         if after is False or (head is not None and head != self._head):
             return False
-        return None if head is None or None in (self._before, after) else True
+        if head is None or None in (self._before, after):
+            return None
+        return True if looks_away(self._workspace) is False else None

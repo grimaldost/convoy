@@ -338,9 +338,9 @@ the run has no folder or which of its files are missing),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution), `head`
 (the workspace's `HEAD` commit at gate time, not a claim that the working tree was clean), `tree`
 (its tree hash), `path_in_tree` (the workspace's folder in it, empty for the top) and `clean`
-(git reported no change before the first check and none after the last), all `null` when git
-cannot say, `left_out` (the file's checks this run did not select), the CLI-equivalent
-`exit_code` (0 green — a non-blocking red advises without blocking — 1
+(no change before the first check or after the last, `HEAD` unmoved), all `null` when git cannot
+say or, for `clean`, was told not to look at a file, `left_out` (the file's checks this run did not
+select), the CLI-equivalent `exit_code` (0 green — a non-blocking red advises without blocking — 1
 blocking red), and `convoy_version` (the engine that produced the envelope). A refused
 invocation returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind,
 error, exit_code: 3, log_dir, series_id?}`. The CLI twin `convoy gate --json` prints these same
@@ -528,14 +528,15 @@ engine that judged, which is what makes a stored verdict still interpretable onc
 **Which checks a tree has passed.** `convoy verify [SERIES] --results DIR` (CLI) says from the
 envelopes under a folder which blocking checks the tree of a commit (`--commit`, default `HEAD`)
 passed: exit 0 `covered`, 1 `uncovered` (one is `red` or `never_run`), 5 `accepted` (no red but
-those signed for in `--accepted FILE`; `--pass-accepted` makes it 0), 3 `usage`. So gate committed
+those signed for in `--accepted FILE`; `--pass-accepted` makes it 0), 3 `usage`. Gate committed
 work, with `--log-dir` under one folder, and ask from the folder that was gated: a result on a
-changed tree, of another folder, of a check whose `run` changed since, or whose command did not run
-(a failed pin) does not count, red or green. A changed timeout, environment value or tool goes
-unnoticed. It is coverage, not authorship: any program of the same user can write such a file, the
-acceptance file too, so whoever merges gates the merged tree or takes only envelopes a judge wrote
-where the implementer cannot. Rules and report:
-[docs/design/02-formats.md](../../docs/design/02-formats.md).
+changed tree, of another folder, of a check whose `run` changed, or whose command did not run (a
+failed pin) does not count. A red on another platform stands; a platform without results is not told
+(`--platform` asks for it), nor is a changed timeout, environment value or tool. `unasked_reds`
+lists reds of checks the file does not ask about. It is coverage, not authorship: any program of the
+same user can write such a file, the acceptance file too. Whoever merges gates the merged tree, or
+takes a judge's envelopes and `SERIES` from where the implementer cannot write (or checks
+`spec_sha256`). Rules and report: [docs/design/02-formats.md](../../docs/design/02-formats.md).
 
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
 asked a question, and an invocation that cannot produce a meaningful answer is refused
