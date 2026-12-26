@@ -13,6 +13,7 @@ from convoy.core.preflight import (
     lineup_origin,
     structural_problems,
     ungated_prs,
+    unlisted_phases,
 )
 from convoy.core.spec import (
     PR,
@@ -302,3 +303,60 @@ def test_one_advisory_per_distinct_model_not_per_pr() -> None:
     """Several PRs inheriting one stale tier is one fact, not one line each."""
     assert len(_ACYCLIC) > 1, 'the fixture needs more than one PR for this to mean anything'
     assert len(lineup_origin(_series(governance=_gov(tier='weak'), prs=_ACYCLIC))) == 1
+
+
+# --- phases no check lists ----------------------------------------------------------------
+
+
+def test_a_phase_no_check_lists_is_advised_for_each_pr_carrying_it() -> None:
+    series = _series(
+        prs=(_phased('pr-1', 'docs'), _phased('pr-2', 'core'), _phased('pr-3', 'docs')),
+        checks=(
+            Check(name='suite', run='true', blocking=True),
+            Check(name='core', run='true', blocking=True, phases=('core',)),
+        ),
+    )
+
+    found = unlisted_phases(series)
+
+    assert [(a.kind, a.where) for a in found] == [
+        ('gate', "[[prs]] 'pr-1'"),
+        ('gate', "[[prs]] 'pr-3'"),
+    ]
+    assert "'docs'" in found[0].message
+    assert '--phase' in found[0].message
+
+
+def test_a_series_that_scopes_no_check_has_no_unlisted_phase() -> None:
+    series = _series(
+        prs=(_phased('pr-1', 'docs'),),
+        checks=(Check(name='suite', run='true', blocking=True),),
+    )
+
+    assert unlisted_phases(series) == []
+
+
+def test_a_pr_no_blocking_check_gates_is_not_named_a_second_time() -> None:
+    series = _series(
+        prs=(_phased('pr-1', 'docs'), _phased('pr-2', 'core')),
+        checks=(
+            Check(name='advice', run='true', blocking=False),
+            Check(name='core', run='true', blocking=True, phases=('core',)),
+        ),
+    )
+
+    assert [a.where for a in ungated_prs(series)] == ["[[prs]] 'pr-1'"]
+    assert unlisted_phases(series) == []
+
+
+def test_a_non_blocking_check_that_lists_a_phase_counts_as_listing_it() -> None:
+    series = _series(
+        prs=(_phased('pr-1', 'docs'), _phased('pr-2', 'core')),
+        checks=(
+            Check(name='suite', run='true', blocking=True),
+            Check(name='core', run='true', blocking=True, phases=('core',)),
+            Check(name='prose', run='true', blocking=False, phases=('docs',)),
+        ),
+    )
+
+    assert unlisted_phases(series) == []

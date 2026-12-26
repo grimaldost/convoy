@@ -19,13 +19,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import typer
 from clocks import HANG_GUARD_SECONDS
 from survivors import PRINTED, surviving_process
-from typer.testing import CliRunner
+from typer.testing import CliRunner, Result
 
 import convoy.interface.cli as cli
 from convoy import __version__
 from convoy.core.governance import GovernanceError
+from convoy.core.spec import load_series
 from convoy.interface.drivers.headless import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
@@ -37,6 +39,7 @@ from convoy.interface.drivers.headless import (
 from convoy.interface.gate_service import GATE_BUDGET_SECONDS
 from convoy.interface.git import Git, GitError
 from convoy.interface.headless_spawn import HeadlessSpawn
+from convoy.interface.preflight_probe import preflight
 from convoy.interface.reporter import NullReporter, StderrReporter
 from convoy.interface.run_summary import TREE_ONLY_CLEANUP, summarize_run
 from convoy.interface.workspace_lock import lock_path
@@ -2159,7 +2162,7 @@ def test_gate_brief_prints_the_compact_envelope(tmp_path: Path) -> None:
     )
     assert result.exit_code == EXIT_BLOCKED
     payload = json.loads(result.stdout)
-    assert set(payload) == {'ok', 'outcome', 'repair_brief', 'convoy_version'}
+    assert set(payload) == {'ok', 'outcome', 'repair_brief', 'partial', 'convoy_version'}
     assert payload['outcome'] == 'blocked'
     assert 'bad' in payload['repair_brief']
 
@@ -2412,3 +2415,205 @@ def test_a_refused_validate_exits_3_when_nobody_reads_stderr(tmp_path: Path, ref
         series_file.write_text(texts[refused], encoding='utf-8')
     result = _exit_with_stderr_unread('validate', str(series_file), '--workspace', str(workspace))
     assert (result.returncode, result.stdout) == (EXIT_USAGE, b'')
+
+
+# --- validate: a phase no check lists -----------------------------------------------------
+
+
+def _series_with_an_unlisted_phase(tmp_path: Path) -> tuple[Path, Path]:
+    """A valid series whose PR 'pr-2' is gated, by a phase that no check lists."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    (prompts / 'pr2.md').write_text('docs only')
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(
+        _series_toml(prompts, outputs)
+        + """
+[[checks]]
+name = "core-only"
+run = "python -c pass"
+blocking = true
+phases = ["core"]
+[[prs]]
+id = "pr-2"
+branch = "pr-2"
+prompt = "pr2.md"
+phase = "docs"
+""",
+        encoding='utf-8',
+    )
+    return series_file, workspace
+
+
+def test_validate_advises_a_pr_whose_phase_no_check_lists(tmp_path: Path) -> None:
+    series_file, workspace = _series_with_an_unlisted_phase(tmp_path)
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_OK
+    assert result.stdout.strip() == 'ok'
+    [line] = [line for line in result.stderr.splitlines() if "[[prs]] 'pr-2'" in line]
+    assert '[gate]' in line
+    assert "'docs'" in line
+
+
+def test_the_preflight_of_a_run_does_not_carry_the_unlisted_phase(tmp_path: Path) -> None:
+    series_file, workspace = _series_with_an_unlisted_phase(tmp_path)
+    series = load_series(series_file.read_text(encoding='utf-8'))
+
+    report = preflight(series, workspace)
+
+    assert report.clean
+    assert [a for a in report.advisories if 'pr-2' in a.where] == []
+
+
+# --- gate: checks chosen by name, and phases_from ------------------------------------------
+
+
+def _named_gate_file(tmp_path: Path) -> Path:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        _gate_toml(
+            _gate_check('x', _GATE_OK),
+            _gate_check('red', _GATE_RED),
+            _gate_check('y', _GATE_OK, phases='"core"'),
+        ),
+        encoding='utf-8',
+    )
+    return series_file
+
+
+def _gate(tmp_path: Path, series_file: Path, *arguments: str) -> Result:
+    return runner.invoke(
+        cli.app, ['gate', str(series_file), '--workspace', str(tmp_path), *arguments]
+    )
+
+
+@pytest.mark.parametrize('form', ['--json', '--brief'])
+def test_gate_check_runs_the_named_checks_and_says_partial(tmp_path: Path, form: str) -> None:
+    result = _gate(tmp_path, _named_gate_file(tmp_path), '--check', 'y', '--check', 'x', form)
+
+    assert result.exit_code == EXIT_OK
+    payload = json.loads(result.stdout)
+    assert payload['partial'] is True
+    if form == '--json':
+        assert [check['name'] for check in payload['checks']] == ['x', 'y']
+    assert 'partial run' not in result.stderr
+
+
+@pytest.mark.parametrize('form', ['--json', '--brief'])
+def test_gate_without_check_is_not_partial(tmp_path: Path, form: str) -> None:
+    result = _gate(tmp_path, _named_gate_file(tmp_path), form)
+
+    assert json.loads(result.stdout)['partial'] is False
+
+
+def test_gate_in_plain_text_says_that_a_run_by_name_was_partial(tmp_path: Path) -> None:
+    result = _gate(tmp_path, _named_gate_file(tmp_path), '--check', 'x', '--check', 'y')
+
+    assert result.exit_code == EXIT_OK
+    assert result.stdout.strip() == 'completed'
+    assert "partial run: 2 of the file's 3 check(s) ran, chosen by name" in result.stderr
+
+
+def test_gate_in_plain_text_says_nothing_of_a_whole_run(tmp_path: Path) -> None:
+    result = _gate(tmp_path, _named_gate_file(tmp_path))
+
+    assert 'partial' not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'said'),
+    [
+        (('--check', 'x', '--check', 'nope'), "'nope'"),
+        (('--check', 'y', '--phase', 'core'), 'phase'),
+    ],
+)
+def test_gate_refuses_a_selection_by_name_it_cannot_answer(
+    tmp_path: Path, arguments: tuple[str, ...], said: str
+) -> None:
+    # The named folder is outside the workspace, so an accepted gate would make it.
+    workspace, folder = tmp_path / 'ws', tmp_path / 'record'
+    workspace.mkdir()
+    result = _gate(
+        workspace, _named_gate_file(tmp_path), *arguments, '--json', '--log-dir', str(folder)
+    )
+
+    assert result.exit_code == EXIT_USAGE
+    envelope = json.loads(result.stdout)
+    assert envelope['error_kind'] == 'spec'
+    assert said in envelope['error']
+    assert not folder.exists()
+    assert '[ok ]' not in result.stderr
+
+
+@pytest.mark.parametrize('names', [('',), (' x ',), ('x', ''), ('x', 'y ')], ids=repr)
+def test_gate_takes_an_empty_or_padded_name_as_it_is_written(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    arguments = [argument for name in names for argument in ('--check', name)]
+
+    result = _gate(tmp_path, _named_gate_file(tmp_path), *arguments, '--json')
+
+    assert result.exit_code == EXIT_USAGE
+    assert f'check name(s) {names[-1]!r} match no check' in json.loads(result.stdout)['error']
+
+
+@pytest.mark.parametrize(('phase', 'selected'), [('a', False), ('b', True), ('c', True)])
+def test_gate_phase_selects_a_check_from_the_phase_its_phases_from_names(
+    tmp_path: Path, phase: str, selected: bool
+) -> None:
+    tables = ''.join(
+        f'\n[[prs]]\nid = "pr-{name}"\nbranch = "{name}"\nprompt = "p.md"\nphase = "{name}"\n'
+        for name in ('a', 'b', 'c')
+    )
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        _gate_toml(
+            # No check lists 'a': only [[prs]] declares it.
+            _gate_check('always', _GATE_OK),
+            _gate_check('later', _GATE_OK) + '\nphases_from = "b"',
+        )
+        + tables,
+        encoding='utf-8',
+    )
+
+    result = _gate(tmp_path, series_file, '--phase', phase, '--json')
+
+    assert result.exit_code == EXIT_OK
+    ran = [check['name'] for check in json.loads(result.stdout)['checks']]
+    assert ('later' in ran) is selected
+
+
+def test_validate_says_nothing_of_a_phase_the_gate_knows_from_prs(tmp_path: Path) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    (prompts / 'pr0.md').write_text('docs only')
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(
+        _series_toml(prompts, outputs).replace(
+            '[[prs]]',
+            '[[checks]]\nname = "later"\nrun = "python -c pass"\nblocking = true\n'
+            'phases_from = "core"\n'
+            '[[prs]]\nid = "pr-0"\nbranch = "pr-0"\nprompt = "pr0.md"\nphase = "docs"\n'
+            '[[prs]]',
+        ),
+        encoding='utf-8',
+    )
+
+    validated = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+    gated = runner.invoke(
+        cli.app, ['gate', str(series_file), '-w', str(workspace), '--phase', 'docs', '--json']
+    )
+
+    assert (validated.exit_code, validated.stdout.strip()) == (EXIT_OK, 'ok')
+    assert 'pr-0' not in validated.stderr
+    assert gated.exit_code == EXIT_OK
+    assert [check['name'] for check in json.loads(gated.stdout)['checks']] == ['noop']
+
+
+def test_the_help_of_brief_says_what_the_brief_envelope_leaves_out() -> None:
+    gate_command = typer.main.get_command(cli.app).commands['gate']
+    [brief] = [option for option in gate_command.params if option.name == 'brief']
+
+    assert 'neither the phases nor the counts' in brief.help

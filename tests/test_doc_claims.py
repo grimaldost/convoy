@@ -595,6 +595,14 @@ def test_the_convoy_gate_tool_docstring_names_the_run_record_fields() -> None:
 @pytest.mark.parametrize('where', ['skill', 'serving design', 'tool description'])
 def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
     """A client may drop a long call, and ``convoy_gate`` has no ``detach`` to answer that."""
+    flat = _long_gate_text(where)
+    assert '30 minutes' in flat
+    assert 'convoy gate --log-dir <dir>' in flat
+    assert 'results.jsonl' in flat
+
+
+def _long_gate_text(where: str) -> str:
+    """What *where* says of ``convoy_gate``, on one line."""
     if where == 'tool description':
         tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
         text = tools['convoy_gate'].description or ''
@@ -603,10 +611,29 @@ def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
         text = body.split('### `convoy_gate`', 1)[1].split('### `convoy_status`', 1)[0]
     else:
         text = _text('docs', 'design', '03-serving.md')
-    flat = ' '.join(text.split())
-    assert '30 minutes' in flat
-    assert 'convoy gate --log-dir <dir>' in flat
-    assert 'results.jsonl' in flat
+    return ' '.join(text.split())
+
+
+@pytest.mark.parametrize(
+    ('where', 'sentence'),
+    [
+        ('tool description', 'Pass ``log_dir`` to a call that may be dropped or is ``brief``'),
+        ('skill', 'pass `log_dir` to a call that may be dropped or is `brief`'),
+        ('serving design', 'learns only from a full answer, never from a brief one'),
+    ],
+)
+def test_a_caller_that_wants_the_record_is_told_to_name_the_folder(
+    where: str, sentence: str
+) -> None:
+    """The brief answer names neither the folder nor a record advisory."""
+    assert sentence in _long_gate_text(where)
+
+
+def test_the_brief_and_log_dir_arguments_say_the_brief_answer_names_no_folder() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    properties = tools['convoy_gate'].input_schema['properties']
+    assert 'pass log_dir with brief to keep the record' in properties['brief']['description']
+    assert 'the brief one does not' in properties['log_dir']['description']
 
 
 def test_no_skill_text_puts_a_dollar_sign_before_a_digit() -> None:

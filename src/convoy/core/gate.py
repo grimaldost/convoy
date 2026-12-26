@@ -31,13 +31,27 @@ class EmptySelectionError(GateUsageError):
 
 
 class UnknownPhaseError(GateUsageError):
-    """A requested phase tag appears on no check — the named gate cannot run.
+    """A requested phase tag is not one the gate knows — the named gate cannot run.
+
+    The known tags are :func:`known_phases`.
 
     The run-side twin is pre-flight's ``check_phases`` problem: a tag typo silently
     disabling a check is worse than a missing check, because the result still looks
     gated. Without this, a typo'd tag selects only the unscoped checks and reports
     green while the check the caller named the phase FOR never ran.
     """
+
+
+class UnknownCheckError(GateUsageError):
+    """A requested check name is the name of no check — the named gate cannot run.
+
+    Running the names that do exist would answer a narrower question than the one asked,
+    and report it green.
+    """
+
+
+class MixedSelectionError(GateUsageError):
+    """Checks were named together with a phase tag: two selections, and no rule between them."""
 
 
 class AdvisoryOnlySelectionError(GateUsageError):
@@ -181,6 +195,28 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
         for check in checks
         if not check.phases or any(phase in check.phases for phase in phases)
     )
+
+
+def known_phases(checks: Sequence[Check], pr_phases: Sequence[str]) -> frozenset[str]:
+    """The phase tags a gate-only invocation may be asked for.
+
+    Those the checks list, and *pr_phases*: the ``[[prs]].phase`` tags of a file whose check
+    carries ``phases_from`` (``GateSpec.pr_phases``), empty otherwise. A tag only ``[[prs]]``
+    declares selects the unscoped checks, which is what a run takes for that PR.
+    """
+    return frozenset(pr_phases).union(*(check.phases for check in checks))
+
+
+def checks_for_names(checks: Sequence[Check], names: Sequence[str]) -> tuple[Check, ...]:
+    """The checks named, in declaration order; no name selects the whole tuple.
+
+    A name given twice selects its check once. A name no check has selects nothing here;
+    the gate-only service refuses it before asking.
+    """
+    if not names:
+        return tuple(checks)
+    wanted = set(names)
+    return tuple(check for check in checks if check.name in wanted)
 
 
 # The launchers whose use under ``cmd.exe`` can fail in a way that costs a whole gate run: ``sh``

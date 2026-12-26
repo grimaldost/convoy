@@ -117,7 +117,7 @@ def test_every_tool_schema_documents_every_parameter() -> None:
             'resume',
             'detach',
         },
-        'convoy_gate': {'series_file', 'workspace', 'phases', 'brief', 'log_dir'},
+        'convoy_gate': {'series_file', 'workspace', 'phases', 'checks', 'brief', 'log_dir'},
         'convoy_init': {'directory'},
         'convoy_status': {'series_file', 'run_id', 'workspace'},
     }
@@ -1175,7 +1175,7 @@ def test_convoy_gate_brief_returns_the_compact_envelope(tmp_path: Path) -> None:
     result = asyncio.run(
         srv.convoy_gate(workspace=str(tmp_path), series_file=str(series_file), brief=True)
     )
-    assert set(result) == {'ok', 'outcome', 'repair_brief', 'convoy_version'}
+    assert set(result) == {'ok', 'outcome', 'repair_brief', 'partial', 'convoy_version'}
     assert result['outcome'] == 'blocked'
     assert 'second' in result['repair_brief']
 
@@ -1446,3 +1446,72 @@ def test_a_dry_run_says_nothing_about_keys_nobody_reads(tmp_path: Path) -> None:
     said = ' '.join(a['message'] for a in result['advisories'])
     assert 'timeout_seconds' not in said
     assert 'notes' not in said
+
+
+def test_convoy_gate_checks_runs_the_named_checks_and_says_partial(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_only_toml(red=True), encoding='utf-8')
+
+    def call(**arguments: Any) -> dict[str, Any]:
+        return asyncio.run(
+            srv.convoy_gate(str(tmp_path), series_file=str(series_file), **arguments)
+        )
+
+    named = call(checks=['first', 'first'])
+    assert [check['name'] for check in named['checks']] == ['first']
+    assert (named['ok'], named['partial']) == (True, True)
+    assert call(checks=['first'], brief=True)['partial'] is True
+    # An empty list chooses nothing, as an empty list of phases does.
+    whole = call(checks=[], phases=[])
+    assert [check['name'] for check in whole['checks']] == ['first', 'second']
+    assert whole['partial'] is False
+
+
+@pytest.mark.parametrize(
+    'arguments', [{'checks': ['nope']}, {'checks': ['first'], 'phases': ['core']}]
+)
+def test_convoy_gate_refuses_a_selection_by_name_it_cannot_answer(
+    tmp_path: Path, arguments: dict[str, Any]
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_only_toml(), encoding='utf-8')
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file), **arguments))
+
+    assert (result['outcome'], result['error_kind'], result['exit_code']) == ('usage', 'spec', 3)
+
+
+@pytest.mark.parametrize(
+    'names', [[''], [' first '], ['first', ''], ['first', 'second ']], ids=repr
+)
+def test_convoy_gate_takes_an_empty_or_padded_name_as_it_is_written(
+    tmp_path: Path, names: list[str]
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_only_toml(), encoding='utf-8')
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file), checks=names))
+
+    assert result['outcome'] == 'usage'
+    assert f'check name(s) {names[-1]!r} match no check' in result['error']
+
+
+def test_the_brief_argument_says_what_the_brief_envelope_leaves_out() -> None:
+    described = _tools()['convoy_gate'].input_schema['properties']['brief']['description']
+
+    assert 'neither the phases nor the counts' in described
+
+
+def test_convoy_gate_takes_a_phase_only_prs_declares(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        _gate_only_toml()
+        + 'phases_from = "b"\n'
+        + '[[prs]]\nid = "pr-a"\nphase = "a"\n[[prs]]\nid = "pr-b"\nphase = "b"\n',
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a']))
+
+    assert result['outcome'] == 'completed'
+    assert [check['name'] for check in result['checks']] == ['first']

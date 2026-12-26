@@ -15,6 +15,25 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) A check can hold from one phase on, and a gate can run chosen checks
+  (CONV-B85).** A check that should hold from one PR onward had to list every later phase, a
+  list that drifted as PRs were added. `phases_from = "<phase>"` on a `[[checks]]` table now
+  stands for that phase and the phase of every `[[prs]]` table after the first one carrying it,
+  in file order (a run executes `depends_on` order), joined with any `phases` the check lists.
+  Both loaders resolve it into `phases` when the file loads; a value that names no phase, or
+  stands in a file without `[[prs]]`, is refused. So is a file in which a PR that depends,
+  directly or through others, on a PR the key reaches would go without the check: a run would
+  integrate it after the check began to hold. In a file with the key the gate also knows every
+  phase `[[prs]]` declares, so `--phase` with one that no check lists runs the unscoped checks,
+  as a run does for that PR. An earlier convoy does not read the key: it
+  runs such a check after every PR, or only for the `phases` it also lists.
+  `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
+  checks alone, in declaration order, under the same guards. A name no check has, and a name
+  together with a phase tag, are usage refusals (exit 3). The full envelope and the brief one
+  gain `partial`, always present and true exactly when the checks were selected by name; in
+  plain text the CLI says so on stderr. `convoy validate` also advises, with kind `gate`, a PR
+  whose tag `--phase` would refuse in a series that scopes a check; a run and its dry run do
+  not.
 - **(consumer-affecting) The gate says what it does not read (CONV-B84).** A key convoy does not
   know was dropped without a word, so `timeout_seconds` written on a check did nothing and nothing
   said so. A top-level key or table, or a key of a `[[checks]]` table, that convoy does not read now
@@ -24,7 +43,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a
   series. A file that is accepted otherwise loads and runs as before: no verdict or exit code
   changes, and what `validate` accepted it still accepts; a required table under a mistyped name
-  is still refused as missing, with no suggestion. The brief envelope, a refusal's usage envelope,
+  and under no right one is still refused as missing, with no suggestion, while a `[[check]]`
+  beside `[[checks]]` is not run and gets the advisory. The brief envelope, a refusal's usage
+  envelope,
   the hook and a run's report do not carry them. Keys inside `[series]`, `[branches]`, `[paths]`,
   `[governance]`, `[review]` and `[[prs]]` get no advisory.
 - **(consumer-affecting) Each gate leaves a folder with its record (CONV-B83).** The envelope keeps
@@ -37,7 +58,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   temporary folder, or in the folder `CONVOY_GATE_LOG_ROOT` names in the environment convoy is
   started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. `~` at the start of
   either is the home folder. The CLI prints the path on stderr before the first check; the MCP
-  server prints nothing and returns it. A named folder that is not empty, that is the workspace or lies
+  server prints nothing and returns it in the full envelope. A named folder that is not empty,
+  that is the workspace or lies
   inside it, or that cannot be made is a usage refusal (exit 3, `error_kind: spec`) before any check
   runs; the default one, `CONVOY_GATE_LOG_ROOT` included, never refuses a gate. The envelope gains
   `log_dir`, and each check entry `output_path` and `output_truncated`; the usage envelope gains
@@ -52,8 +74,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
-  because an MCP client may drop a call that long. A call that may be dropped passes `log_dir`,
-  because otherwise only the answer names the folder.
+  because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,
+  passes `log_dir`, because otherwise only the full answer names the folder.
 
 ### Fixed
 
@@ -64,7 +86,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   the caller's own act. The skill listed `series_file` as required, which made a model pass it
   every time and never meet the question; it is listed as optional.
 - **`convoy validate` answers when nobody reads its stderr (CONV-B84).** With a stderr whose
-  reader had gone, whatever `validate` had to print there decided how it ended: an advisory or a
+  reader had gone, whatever `validate` itself had to print there decided how it ended: an advisory or a
   warning on the way to `ok` left stdout empty and the exit code 120, and a refusal ended with
   another code than 3. Each line is now said or dropped, and the answer and the exit code
   stand.
@@ -74,8 +96,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   check that removes and makes again the directory `convoy gate -w .` was started in ended `--json`
   with a traceback; the workspace is now made absolute before anything runs. When the reader of
   stderr had left, or its disk was full, `convoy gate` ended with exit 1 or 120, and with a spec it
-  discovered it ended before the checks. What it prints there now changes nothing: the exit code
-  is that of the verdict, or 3 for a refusal.
+  discovered it ended before the checks. What `convoy gate` itself prints there now changes
+  nothing: the exit code is that of the verdict, or 3 for a refusal. An error of the command-line
+  parser (an unknown option, `--series`) is not covered.
 - **A check that times out always ends (CONV-B82).** After killing a timed-out check, the gate
   waited for the check's output to end, with no limit. A process the kill did not reach keeps that
   output open, so the gate stood still for as long as that process lived. It now waits at most 10 s

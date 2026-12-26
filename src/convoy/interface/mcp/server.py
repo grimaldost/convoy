@@ -362,6 +362,7 @@ def _gate_impl(
     phases: list[str],
     brief: bool,
     log_dir: str | None,
+    checks: list[str],
 ) -> dict[str, Any]:
     """Resolve and load the gate spec, run the checks once, shape a result (sync).
 
@@ -398,7 +399,7 @@ def _gate_impl(
         return gate_usage_envelope(exc, error_kind=error_kind(exc))
     recorder = GateRecorder(None if log_dir is None else Path(log_dir))
     try:
-        outcome = run_gate(spec, tree, tuple(phases), recorder=recorder)
+        outcome = run_gate(spec, tree, tuple(phases), names=tuple(checks), recorder=recorder)
     except (GateUsageError, OSError) as exc:
         return gate_usage_envelope(
             exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir
@@ -443,10 +444,12 @@ async def convoy_gate(
         list[str] | None,
         Field(
             description=(
-                'Optional phase tags. Empty runs the whole gate; tags run exactly the '
+                'Optional phase tags. Empty, with no check named, runs the whole gate; '
+                'tags run exactly the '
                 'checks a PR carrying them would be gated on (the unscoped checks plus '
-                'the ones scoped to a named tag). A tag no check declares is refused as '
-                'a usage error, not silently narrowed to a green.'
+                'the ones scoped to a named tag). A tag that no check declares, nor '
+                '[[prs]] in a file with phases_from, is refused as a usage error, not '
+                'silently narrowed to a green.'
             )
         ),
     ] = None,
@@ -454,9 +457,13 @@ async def convoy_gate(
         bool,
         Field(
             description=(
-                'Return the compact envelope {ok, outcome, repair_brief, convoy_version} '
-                'instead of the full one — for reading the verdict inside a model turn '
-                'with nothing else in it. Usage results are unchanged.'
+                'Return the compact envelope {ok, outcome, repair_brief, partial, '
+                'convoy_version} instead of the full one — for reading the verdict inside a '
+                'model turn '
+                'with nothing else in it. It tells neither the phases nor the counts, so '
+                'completed there may speak for a part of the checks. Nor does it name the '
+                'run folder or carry a record advisory: pass log_dir with brief to keep the '
+                'record. Usage results are unchanged.'
             )
         ),
     ] = False,
@@ -468,8 +475,20 @@ async def convoy_gate(
                 'finished check in results.jsonl, and envelope.json. Created when absent; one '
                 'that is not empty, or that is the workspace or inside it, is a usage result. '
                 'Omitted, a new folder is made in $CONVOY_GATE_LOG_ROOT, else in the system '
-                'temporary folder; either way the envelope names it in log_dir. A relative path '
+                'temporary folder; either way the full envelope names it in log_dir, and the '
+                'brief one does not. A relative path '
                 'resolves against the server working directory, so prefer absolute.'
+            )
+        ),
+    ] = None,
+    checks: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                'Optional check names. Only the named checks run, in the order the file '
+                'declares them, each once, and the result says partial: true. Empty names '
+                'nothing. A name no check has, or names together with phases, is a usage '
+                'result.'
             )
         ),
     ] = None,
@@ -483,7 +502,9 @@ async def convoy_gate(
     no spend beyond the check commands themselves.
 
     Returns the gate envelope: ``ok``, ``outcome`` (``completed`` | ``blocked`` |
-    ``usage``), ``series_id``, ``workspace``, ``phases``, per-check verdicts with a
+    ``usage``), ``series_id``, ``workspace``, ``phases``, ``partial`` (true exactly when
+    ``checks`` named what ran; ``outcome`` and ``exit_code`` then speak for those checks
+    alone), per-check verdicts with a
     failure ``detail`` a repair can be briefed with and a record of what ran (``command``,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
     ``output_truncated``, true when that tail leaves output out, and ``output_path``, the file with
@@ -499,16 +520,18 @@ async def convoy_gate(
     claim that the working tree was clean), the CLI-equivalent ``exit_code`` (0 green — a
     non-blocking red advises without blocking — 1 blocking red), and ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
-    ``ok``, ``outcome``, ``repair_brief`` and ``convoy_version`` come back. With no
+    ``ok``, ``outcome``, ``repair_brief``, ``partial`` and ``convoy_version`` come back. With no
     ``series_file`` the project's ``.convoy/gate.toml`` is discovered from the workspace.
 
     LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30
     minutes, run ``convoy gate --log-dir <dir>`` in a background shell instead and read the
     folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
     ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
-    dropped: only the answer names the folder otherwise.
+    dropped or is ``brief``: only the full answer names the folder otherwise.
     """
-    return await asyncio.to_thread(_gate_impl, workspace, series_file, phases or [], brief, log_dir)
+    return await asyncio.to_thread(
+        _gate_impl, workspace, series_file, phases or [], brief, log_dir, checks or []
+    )
 
 
 async def convoy_init(

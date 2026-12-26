@@ -75,11 +75,15 @@ phases = ["cli"]
 The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gate`):
 
 - `name`, `run` and `blocking` are required on every check; names are unique.
-- A check with no `phases` runs for every agent. A check with `phases` runs only for an agent
-  whose brief carries one of those tags (below).
-- **Every phase tag you put in a prompt must appear in some check's `phases`.** A tag no check
-  declares makes the gate refuse to run (outcome `usage`), because a green from the remaining
-  checks would look gated while it never was.
+- A check with neither `phases` nor `phases_from` runs for every agent. A check with either
+  runs only for an agent whose brief carries one of the tags it stands for (below).
+- **Every phase tag you put in a prompt must be one the gate knows:** listed in some check's
+  `phases` or, in a file with `phases_from`, the phase of a `[[prs]]` table. Any other tag makes
+  the gate refuse to run (outcome `usage`), because a green from the remaining checks would look
+  gated while it never was.
+- `phases_from` needs `[[prs]]` tables in the gate file, and `convoy validate` then judges that
+  file as a full series, although `convoy gate` and the hook run it. A file in which a PR that
+  `depends_on` a reached one would go without the check is refused.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
 - `timeout_seconds` is read from `[governance]` and bounds each check (default 300). The
   checks together should fit the gate budget of 1500 s, because Claude Code kills a hook at
@@ -129,7 +133,7 @@ The exact effect (`gate_service.trust_project`): the project root and the sha256
 
 Put `[convoy-phase: <tag>]` in the prompt you pass to `agent()`. The judge reads the first user
 turn of the subagent's transcript, which is that prompt, and runs the checks a PR carrying that
-tag would be gated on: the checks with no `phases` plus the checks that list the tag
+tag would be gated on: the unscoped checks plus the checks scoped to the tag
 (`hook.parse_phase_markers`).
 
 - Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union.
@@ -421,7 +425,7 @@ verdicts, which is the end-to-end run ADR-0011 names as the precondition for ret
 
 | Statement | Source |
 |---|---|
-| `convoy gate [--phase TAG] [--workspace DIR] [--init] [--independent NAME] [--trust] [--json] [--brief] [--log-dir DIR]` | `convoy gate --help`, `interface/cli.py` |
+| `convoy gate [--phase TAG] [--check NAME] [--workspace DIR] [--init] [--independent NAME] [--trust] [--json] [--brief] [--log-dir DIR]` | `convoy gate --help`, `interface/cli.py` |
 | `convoy validate <file>` prints `ok (gate-only)` for a gate-only file | `interface/cli.py` |
 | Trust list `~/.convoy/hook-trust.toml`, root plus spec hash | `interface/gate_service.py` (`trust_project`, `trust_status`) |
 | Gate discovery order | `gate_service.find_gate_spec` |

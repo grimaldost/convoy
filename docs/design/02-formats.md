@@ -20,13 +20,14 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.budgets]` | `implementation`, `review`, `fix` | USD ceiling per role |
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check fails; `phases` is an optional list of `[[prs]].phase` tags this check gates, empty (the default) meaning every PR |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check fails; `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
 a key of a `[[checks]]` table that is not, is not refused for that: a file that is accepted
-otherwise loads and runs as if it were absent, while a required table under a mistyped name
-(`[[check]]`, or `[gouvernance]` in a series) is refused as missing, with no suggestion.
+otherwise loads and runs as if it were absent. A required table under a mistyped name and under
+no right one (`[[check]]` with no `[[checks]]`, or `[gouvernance]` for `[governance]` in a
+series) is refused as missing, with no suggestion; a `[[check]]` beside `[[checks]]` is not run.
 `convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in an advisory
 of kind `spec`, with the nearest known name when one is close; for `timeout_seconds` on a
 check it says that a check has no limit of its own and that `[governance] timeout_seconds`
@@ -102,19 +103,50 @@ Per-PR governance follows four rules:
   out-of-tree under that directory and a check names them without baking one machine's
   path into the spec. `repair_hint` is prose and is never expanded.
 - **The gate is series-global by default, and may be scoped by phase.** A check with
-  no `phases` runs after **every** PR — the default, so a series that scopes nothing
-  behaves as it always did. A check that names `phases` gates only the PRs whose
+  neither `phases` nor `phases_from` runs after **every** PR — the default, so a series
+  that scopes nothing behaves as it always did. A check that names `phases` gates only the PRs whose
   `[[prs]].phase` tag is among them, which is what makes an *incremental* series
   runnable: PR1 is not gated on a check belonging to a phase PR4 will land. Scoping
   narrows *which checks run*, never what a red means — whatever is selected is judged
   under the same rules, and a blocking red still blocks (ADR-0008). A PR's checks
   resolve once and the fix re-gate reuses them, so a repair is judged by exactly the
   checks that failed it.
+- **`phases_from = "<phase>"` stands for that phase and the ones after it.** It means the
+  named phase and the phase of every `[[prs]]` table after the first one carrying it, **in
+  the order of the file** (the tables it *reaches*). A run executes PRs in `depends_on` order,
+  so a PR written before them may still run after one of them. When such a PR, directly or
+  through others, depends on a reached one and the check does not gate its phase, it would be
+  integrated without the check: the file is refused at load, naming the check, the PR and the
+  reached PR it follows. Move its table after that one, or list its phase in `phases`. The
+  opposite case is allowed: a reached PR that `depends_on` runs before the named phase is
+  still gated, and is red there if the phase has not landed. A cycle or an unknown id is
+  left to who refuses it. A check is selected by tag, so an earlier PR carrying the same tag
+  as a later one is gated too. Both
+  loaders resolve it when the file loads, into the check's `phases`: the listed tags first,
+  then the others in file order, without repeats. Selection, the envelope and the hook see
+  `phases` alone, and a dumped file holds the resolved list. It is refused at load, naming the
+  check, when it names no `[[prs]].phase` or the file has no `[[prs]]` (the message gives the
+  declared phases and, for a PR's `id`, that PR's phase), and when a later table's phase is
+  blank. A gate-only load reads the `id`, `phase` and `depends_on` of `[[prs]]` for a file
+  that carries `phases_from` (a table without `depends_on` depends on nothing), and otherwise
+  does not look at them. The key therefore needs `[[prs]]`, and `convoy validate` then judges
+  the file as a full series, although `convoy gate` runs it.
+- **The gate knows the phases of `[[prs]]` in a file with `phases_from`.** Beside the tags the
+  checks list, `--phase` (`phases`, and the hook's marker) accepts every phase a `[[prs]]`
+  table declares, and takes the checks a run takes for it: a tag only `[[prs]]` declares runs
+  the unscoped checks, and is refused like any selection when none of them is blocking.
+  Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
+  dumped file holds no `phases_from`, so it no longer declares the others.
 - **A `phases` tag no PR declares is a load-time-adjacent pre-flight error.** A typo
   would reduce the check to gating nothing, and a check that never runs is worse than a
   missing one, because the series still looks gated. A PR that *no blocking check*
   gates is allowed — it integrates unverified, which is a legitimate authoring choice —
   and pre-flight reports it as a non-blocking **advisory**, not a problem.
+- **A tag `--phase` would refuse is advised by `convoy validate`.** When at least one check is
+  scoped, each PR whose phase the gate does not know gets an advisory of kind `gate`: a phase
+  in no check's `phases`, in a file without `phases_from`. The unscoped checks gate the PR in
+  a run all the same. A PR that no blocking check gates has its own advisory and is not named
+  twice. `validate` alone says this; `convoy run`, its dry run and the `run_start` line do not.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -401,6 +433,23 @@ without parsing telemetry:
 | `3` | usage — a bad spec, an unreadable file, or a pre-flight problem |
 | `4` | budget — a spawn hit its `--max-budget-usd` cap |
 
+## Choosing what a gate runs
+
+`convoy gate` and `convoy_gate` run every check of the file unless the caller narrows it, by
+phase tag (`--phase`, `phases`) or by check name (`--check <name>`, repeatable; `checks` over
+MCP). The tags it knows are those the checks list and, in a file with `phases_from`, those
+`[[prs]]` declares; any other is refused. Named checks run in the order the file declares them, each once, with the isolation
+guard and the refusals of any gate. A name no check has, and a name together with a phase tag,
+are usage refusals (exit `3`, `error_kind: spec`) before any check runs; so is a selection with
+no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.
+
+The full envelope and the brief one carry `partial`: true exactly when the checks were selected
+by name, also when the names cover every check. `outcome`, `ok` and the exit code keep their
+meaning for the checks that ran. `partial: false` does not say that the whole gate ran: a run
+narrowed by phase answers false too, and the full envelope's `phases` and `counts` show it (the
+brief one has neither). In plain text `convoy gate` says on stderr that the run was partial and
+how many of the file's checks ran. The usage envelope has no `partial`.
+
 ## The record of a gate — the run folder
 
 A `convoy gate` or `convoy_gate` run that starts its checks writes a folder of its own, outside the
@@ -408,7 +457,7 @@ workspace ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)). `--log-dir DI
 MCP) names it; it is created with its parents, and a relative path resolves against the working
 directory of the process. Without it the folder is a new one, `convoy-gate-…`, in the system's
 temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. The CLI prints the path on stderr before
-the first check starts; over MCP only the answer has it, in `log_dir`. Convoy never deletes the
+the first check starts; over MCP only the full answer has it, in `log_dir`. Convoy never deletes the
 folder. The hook and `convoy run` write none.
 
 | File | What it holds |
@@ -452,7 +501,9 @@ the repository: a folder named inside the repository that holds the workspace sh
 
 A named folder and `CONVOY_GATE_LOG_ROOT` may begin with `~`, the home folder of the user convoy runs
 as, alone or before a separator. When that is not known the folder is one that cannot be made.
-Nothing else is expanded: `$NAME` and `%NAME%` are taken literally, as is `~name`.
+Convoy expands nothing else, and `./~` counts as `~`: over MCP, and in `CONVOY_GATE_LOG_ROOT`,
+`$NAME`, `%NAME%` and `~name` are taken literally, while on Windows the command-line parser
+expands `~name`, `$NAME`, `%NAME%` and wildcards in every argument before convoy sees them.
 
 `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder in which the
 default folders are made, so that the records of many runs stand side by side:
