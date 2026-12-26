@@ -85,6 +85,25 @@ def test_unknown_dependency_raises() -> None:
         order((_pr('a', 'ghost'),))
 
 
+@pytest.mark.parametrize(
+    ('prs', 'said'),
+    [
+        ((_pr('a', 'ghost'), _pr('a')), "duplicate PR id 'a'"),
+        ((_pr('a', 'b'), _pr('b', 'ghost')), "PR 'b': unknown dependency 'ghost'"),
+        (
+            (_pr('b', 'a'), _pr('a', 'b'), _pr('c', 'a')),
+            "dependency cycle among PRs: ['a', 'b', 'c']",
+        ),
+    ],
+    ids=['duplicate before unknown', 'unknown before cycle', 'cycle and what follows it'],
+)
+def test_a_broken_graph_is_told_in_these_words(prs: tuple[PR, ...], said: str) -> None:
+    with pytest.raises(DagError) as refused:
+        order(prs)
+
+    assert str(refused.value) == said
+
+
 # --- property: on a valid DAG, every PR precedes all of its dependents --------
 #
 # Generate unique ids, give each an acyclic dependency set (only earlier ids can

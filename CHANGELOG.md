@@ -52,11 +52,14 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   stands for that phase and the phase of every `[[prs]]` table after the first one carrying it,
   in file order (a run executes `depends_on` order), joined with any `phases` the check lists.
   Both loaders resolve it into `phases` when the file loads; a value that names no phase, or
-  stands in a file without `[[prs]]`, is refused. So is a file in which a PR that depends,
-  directly or through others, on a PR the key reaches would go without the check: a run would
-  integrate it after the check began to hold. In a file with the key the gate also knows every
-  phase `[[prs]]` declares, so `--phase` with one that no check lists runs the unscoped checks,
-  as a run does for that PR. An earlier convoy does not read the key: it
+  stands in a file without `[[prs]]`, is refused. In a file with the key, both loaders refuse a
+  broken graph of `[[prs]]` (an `id` given twice, a `depends_on` that names no PR, a cycle), and
+  a file in which a PR that depends, directly or through others, on a PR the key of a blocking
+  check reaches would go without that check: a run would integrate it after the check began to
+  hold. The gate also knows every phase `[[prs]]` declares, so `--phase` with one that no check
+  lists runs the unscoped checks, as a run does for that PR; for the same reason the gate then
+  refuses a check that lists a tag no `[[prs]]` declares, as pre-flight does. A phase asked for
+  that no check covers is named in the refusal. An earlier convoy does not read the key: it
   runs such a check after every PR, or only for the `phases` it also lists.
   `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
   checks alone, in declaration order, under the same guards. A name no check has, and a name

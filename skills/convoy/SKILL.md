@@ -678,12 +678,13 @@ least one entry.
   ```
 
   `phases_from` follows the order of the file and adds to any `phases`. It needs `[[prs]]`,
-  whose phases `--phase` then knows; a PR that depends on a reached one must be gated too, or
-  the file is refused. Omit both and the check gates everything. Scoping changes
-  which checks run, never what a red means — a blocking red still blocks, and a fix
-  re-gate reuses that PR's own checks. Two things to know: a `phases` tag that no PR
-  declares is a **pre-flight error** (a typo would silently make the check gate
-  nothing), and a PR that ends up with no blocking check is **allowed but advised** —
+  whose phases `--phase` then knows, with unique ids and no cycle; a blocking check with the
+  key must also gate every PR that depends on a reached one, or the file is refused. Omit both
+  and the check gates everything. Scoping changes which checks run, never what a red means — a
+  blocking red still blocks, and a fix re-gate reuses that PR's own checks. Two things to know: a
+  `phases` tag that no PR declares is a **pre-flight error** (a typo would silently make the
+  check gate nothing; with `phases_from` in the file the gate refuses it too), and a PR that
+  ends up with no blocking check is **allowed but advised** —
   `convoy validate` prints an advisory naming it and still exits `0`, because that PR
   integrates unverified. It also advises a PR whose tag `--phase` would refuse.
 - **What blocks a merge.** The deterministic `[[checks]]` gate is the sole arbiter: a
