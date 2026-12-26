@@ -107,6 +107,14 @@ def test_a_changed_environment_value_is_not_in_the_definition() -> None:
     assert definition(one) == definition(two)
 
 
+def test_the_time_limit_of_the_gate_is_not_in_the_definition() -> None:
+    """The formats document lists a changed one among what ``verify`` does not notice."""
+    short = _GATE.format(run='python t.py', check='', top='[governance]\ntimeout_seconds = 5')
+    spec = load_gate_spec(short, env={})
+    assert spec.timeout_seconds == 5
+    assert definition(spec.checks[0]) == definition(_loaded())
+
+
 def test_two_machines_with_their_own_paths_give_one_definition() -> None:
     parts = {
         'run': 'python ${CONVOY_ORACLES}/t.py',
@@ -286,12 +294,13 @@ _BRIEF = {
         (None, 'not a gate envelope'),
         ({'name': 'package'}, 'not a gate envelope'),
         ({'outcome': []}, 'not a gate envelope'),
-        ({'outcome': 'usage', 'error': 'x', 'exit_code': 3}, 'refused'),
-        (_BRIEF, 'brief'),
+        ({'outcome': 'usage', 'error': 'x', 'exit_code': 3}, 'refused, or ended by an error'),
+        (_BRIEF, 'names no series, like a brief envelope'),
         (_envelope(outcome='infrastructure'), 'infrastructure'),
         (_envelope(series_id='other'), "'other'"),
         (_envelope(series_id=None), 'series'),
-        (_without(_envelope(convoy_version='0.20.0'), 'tree'), '0.20.0'),
+        (_without(_envelope(convoy_version='0.20.0'), 'tree'), "(convoy '0.20.0')"),
+        (_without(_envelope(), 'tree'), 'a run, or of a gate of an earlier version'),
         (_envelope(tree=None), 'tree'),
         (_envelope(tree='b' * 40), 'b' * 40),
         (_envelope(tree=3), 'tree'),
@@ -515,8 +524,11 @@ def test_a_check_whose_command_did_not_run_gives_no_evidence_and_is_told() -> No
 
 def test_a_check_whose_command_did_not_run_hides_no_earlier_result() -> None:
     unrun = _entry(_A, False, duration_s=None)
-    check = _only(cover([_A], [_gate(_entry(_A)), _gate(unrun, at=11)], _TREE))
-    assert (check.state, check.results, check.red_results) == ('green', 1, 0)
+    for platform in ('linux', 'win32'):
+        gates = [_gate(_entry(_A)), _gate(unrun, at=11, on=platform)]
+        check = _only(cover([_A], gates, _TREE))
+        assert (check.state, check.results, check.red_results) == ('green', 1, 0)
+        assert 'did not run' in (check.note or '')
 
 
 def test_a_result_from_when_the_check_did_not_block_is_no_evidence_and_is_told() -> None:
@@ -595,7 +607,8 @@ def test_a_check_that_never_ran_tells_what_was_left_aside() -> None:
 def test_an_asset_that_nothing_pins_is_told_in_every_state() -> None:
     held = replace(_A, asset='/o/a.py')
     for gates in ([], [_gate(_entry(held))]):
-        assert "'/o/a.py'" in (_only(cover([held], gates, _TREE)).note or '')
+        note = _only(cover([held], gates, _TREE)).note or ''
+        assert "the asset '/o/a.py' is not noticed, unless the tree holds it" in note
     assert _only(cover([_A], [_gate(_entry(_A))], _TREE)).note is None
 
 
@@ -728,9 +741,9 @@ def test_every_red_platform_needs_an_acceptance_of_its_own() -> None:
     [
         (_accept(_A, tree='b' * 40), False, 'another tree'),
         (_accept(_A, definition='0' * 64), False, 'another definition'),
-        (_accept(_A, 'win32'), False, 'no result on win32'),
+        (_accept(_A, 'win32'), False, 'no result of the check on win32 counts'),
         (_accept(_A), True, 'passed'),
-        (_accept(_B), False, 'never ran'),
+        (_accept(_B), False, 'no result of the check counts'),
         (_accept(replace(_A, name='advice')), False, 'not asked'),
     ],
 )

@@ -1450,6 +1450,22 @@ def test_a_firing_whose_slot_wait_passes_is_judged_without_a_slot(
     assert [advisory['kind'] for advisory in line['advisories']] == ['slot']
 
 
+def test_the_plan_counts_every_check_of_the_file_also_those_a_marker_leaves_out(
+    tmp_path: Path, clock: LockClock
+) -> None:
+    root = tmp_path / 'proj'
+    others = [_check(f'c{number}', _OK, phases='"api"') for number in range(4)]
+    _project(root, _check('mine', _OK, phases='"core"'), *others)
+    env = _env_trusting(tmp_path, root)
+    transcript = _transcript(tmp_path / 'a.jsonl', 'Build it. [convoy-phase: core]', 'Edit')
+    with _another_gate(env):
+        code = run_hook(json.dumps(_stop_payload(root, transcript)).encode(), env)
+    assert code == HOOK_EXIT_SILENT
+    (line,) = _log_lines(root)
+    assert line['counts']['selected'] == 1
+    assert clock.now == pytest.approx(_plan([300] * 5)[0])
+
+
 def test_a_firing_waits_no_longer_than_the_machine_says(tmp_path: Path, clock: LockClock) -> None:
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))

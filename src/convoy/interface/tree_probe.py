@@ -132,7 +132,10 @@ def looks_away(workspace: Path) -> bool | None:
 
 
 class TreeWatch:
-    """The tree of a commit before a gate's checks, and whether it was unchanged after them."""
+    """The tree a gate judges, and what git says of changes before its checks and after them.
+
+    A file that one check changed and a later one put back is not noticed.
+    """
 
     def __init__(self, workspace: Path, head: str | None) -> None:
         """Look at the tree of *head*, the ``HEAD`` of *workspace*; ``None`` gives no answers."""
@@ -156,8 +159,8 @@ class TreeWatch:
     def clean(self) -> bool | None:
         """Look again: true when nothing had changed at either look and ``HEAD`` has not moved.
 
-        False when either look showed a change or the judged folder is not in the tree; ``None``
-        when git could not say, or was told not to look at some file.
+        False when either look showed a change, ``HEAD`` moved or the judged folder is not in the
+        tree; else ``None`` when git could not say, or was told not to look at some file.
         """
         if self._head is None or self._before is False:
             return self._before

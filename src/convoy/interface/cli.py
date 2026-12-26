@@ -284,7 +284,8 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     finds another gate running little time to wait, or none. How much is the hook's own plan
     (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file. It keeps time to
     end each check, so many short ones may use it up inside the budget: the other threshold is
-    ``_LEAST_WAIT_SECONDS`` of it.
+    ``_LEAST_WAIT_SECONDS`` of it. ``validate`` asks for a gate-only file alone: a full series gets
+    no such warning, also when it is a project's spec.
 
     The hook consequence is stated conditionally: only the project's own spec ever runs
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
@@ -307,8 +308,8 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     else:
         ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
         consequence = (
-            f'the rest holds {HOOK_MARGIN_SECONDS} s for the hook itself and {ending:g} s to end '
-            'checks that pass their limit, so '
+            f'the hook needs {HOOK_MARGIN_SECONDS} s for itself and {ending:g} s to end checks '
+            'that pass their limit, so '
         )
         if spare:
             consequence += (
@@ -657,11 +658,11 @@ def gate(
     (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
     and how long it waited, and reports the wait in ``waited_s``.
 
-    Convoy writes nothing to the workspace and does not lock it — but the
-    check commands run in the tree and may write (caches, build output), so do not gate
-    a workspace a ``convoy run`` is actively driving: beyond gating whatever that
-    driver has checked out, the run's commit step stages the whole tree and can commit
-    a concurrent gate's artifacts into a scored branch.
+    Convoy writes nothing to the workspace, unless ``CONVOY_HOME`` lies in it, and does not
+    lock it — but the check commands run in the tree and may write (caches, build output), so
+    do not gate a workspace a ``convoy run`` is actively driving: beyond gating whatever that
+    driver has checked out, the run's commit step stages the whole tree and can commit a
+    concurrent gate's artifacts into a scored branch.
     """
     machine = json_summary or brief
     # The workspace first: discovery starts from it, so a gate invoked from anywhere
@@ -794,7 +795,9 @@ def verify(
             help=(
                 'The folder with the recorded gates. Every .json file under it is read, at any '
                 'depth: the folders of --log-dir and $CONVOY_GATE_LOG_ROOT as they are, or '
-                'saved --json output. Required.'
+                'saved --json output. Keep it outside the repository or where git ignores it: '
+                'otherwise it is itself a change of the tree, and the gate does not count. '
+                'Required.'
             ),
             show_default=False,
         ),
@@ -838,7 +841,7 @@ def verify(
             metavar='NAME',
             help=(
                 "Count only results from this platform, by Python's name for it (linux, win32). "
-                'Without it all count, and a red on any of them stands.'
+                'Without it, each platform with a result that counts has to pass.'
             ),
             show_default=False,
         ),
@@ -868,14 +871,20 @@ def verify(
     """Say which blocking checks the tree of a commit has passed, from recorded gates.
 
     A result counts for a check when a gate recorded it in that tree, in the folder of the
-    workspace, clean from before the first check to after the last, and the check blocked then
-    and is still defined as it was. The latest result
-    on each platform decides, and a red on one platform is not hidden by a green on another.
-    What does not count is reported with its reason.
+    workspace, clean before the first check and after the last; when the command ran and the
+    check blocked; and when its run, independent, asset, pins and environment names are still
+    the same. So a red whose command did not run, as after a failed pin, does not count and
+    hides no green. Of the results that count, the latest on each platform decides, and a red
+    on one platform is not hidden by a green on another. A .json file that does not count is
+    reported with its reason.
+
+    Nothing else is compared, so a changed time limit or environment value, another version of
+    a tool, and what a check reads from the commit or a remote go unnoticed. The formats
+    document has the list.
 
     Stdout carries one word, or one JSON object under --json, and the exit code says the same:
-    0 covered, every blocking check green; 1 uncovered, at least one red or never run; 5
-    accepted, no red but those somebody signed for in --accepted; 3 usage.
+    0 covered, every blocking check asked about green; 1 uncovered, at least one red or
+    never_run; 5 accepted, no red but those somebody signed for in --accepted; 3 usage.
 
     The answer is coverage and not authorship: any program of the same user can write such a
     file. Whoever merges runs the gate on the merged tree, or takes only envelopes a judge
@@ -1339,8 +1348,8 @@ def hook() -> None:
     the judged tree when it is not the one the agent worked in. A gate that cannot run is
     exit 2 with a one-line reason, and so is a firing that waits out its bound for
     another firing gating the same tree (``.convoy/judge.lock``): up to 600 s, less when
-    its own gate's worst case needs the time. Before that it waits for a slot of the
-    machine, as ``convoy gate`` does but no longer than its timeout leaves, and runs its gate
+    the limits of the file's checks need the time. Before that it waits for a slot of the
+    machine, as ``convoy gate`` does but for part of what its timeout leaves, and runs its gate
     without one when none came free. A ``[convoy-phase: <tag>]`` marker in the
     subagent's brief scopes the gate. Every firing appends one JSON line to
     ``.convoy/hook.log`` (a worktree's, to its anchor's). Exit codes are the hook

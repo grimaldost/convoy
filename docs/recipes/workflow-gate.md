@@ -93,8 +93,9 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
 - `timeout_seconds` in `[governance]` bounds each check (default 300), and on a check it
   replaces that value for the check. The limits together should fit the gate budget of 1500 s,
   because Claude Code kills a hook at
-  1800 s and says nothing; `convoy validate` warns past it, and when the checks leave a firing less
-  than 60 s to wait.
+  1800 s and says nothing. For a gate-only file `convoy validate` warns past the budget, and when the
+  checks leave a firing less than 60 s to wait. For a file with `phases_from`, or any other full
+  series, it says neither: add up the limits yourself.
 
 To start from the project's own toolchain instead of by hand, `convoy gate --init` scaffolds
 `.convoy/gate.toml` (and a `.gitignore` for the hook's log and locks) from what it finds, and
@@ -144,7 +145,7 @@ tag would be gated on: the unscoped checks plus the checks scoped to the tag
 (`hook.parse_phase_markers`).
 
 - Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union, and each tag
-  needs a blocking check of its own, or the gate is refused.
+  must be covered by a blocking check, scoped to it or unscoped, or the gate is refused.
 - No marker: the whole gate runs.
 - Use one distinct tag per task. The tag is also what lets you attribute a log line to a task
   afterwards, because the Workflow script is not handed the subagent's `agent_id`.
@@ -367,8 +368,8 @@ To use it:
 - Give each parallel writer its own worktree. Writers that share one checkout are not safe: the
   judge lock makes their gates take turns, but each gate judges whatever the others have half
   written. Worktrees judged by the project's spec each take a judge lock of their own, but all gates
-  of the machine share its slots, one by default. A gate that finds none waits for as long as the
-  hook timeout leaves it and then runs beside the others. When the machine can carry several suites,
+  of the machine share its slots, one by default. A gate that finds none waits for part of what the
+  hook timeout leaves and then runs beside the others. When the machine can carry several suites,
   set `[gate] slots` ([02-formats.md](../design/02-formats.md), "One gate at a time").
 
 The cases in which the agent's work is not judged:

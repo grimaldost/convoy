@@ -32,7 +32,7 @@ slot in the order they came.
 run two gates at once, which is what the slot is there to avoid. Whoever started `convoy gate` can
 see that it waits and can interrupt it. The caller of `convoy_gate` cannot see it, since the call is
 silent until its answer, so a server nobody watches sets `wait_seconds`. The hook has a limit from
-its host, so it waits only for what its own gate leaves, and then runs.
+its host, so it waits only for part of what the limits of its file's checks leave, and then runs.
 
 **A slot is a lock of the operating system on an open file.** The system frees it when the process
 that holds it ends, whether it finished, crashed or was killed, so no gate has to decide whether
@@ -46,7 +46,7 @@ and one that has not for half a minute is passed over. A wrong guess costs the o
 **A gate inside a gate does not wait.** A check may run a gate itself, and the outer one would then
 wait for a check that waits for the outer one. Each gate tells its checks, in one variable, the path
 of a file it keeps locked while it runs. A value that names no locked file means nothing, so one
-that is left over or made up lets nobody past.
+that is left over or made up lets nobody past. One copied from a gate that still runs is believed.
 
 **The queue fails open.** A folder that cannot be made, a file another program holds, a file system
 without locks: the gate runs without a slot and an advisory says why. The slot protects a verdict
@@ -59,16 +59,17 @@ worse source of wrong answers than the load it is there to prevent.
   `waited_s`. Over MCP the wait counts towards what a client allows a call.
 - A gate that hangs holds the others of its user until its checks reach their limits, and one that is
   suspended with a slot until it goes on. `wait_seconds` bounds that.
-- A gate that ran without a slot may again have shared the machine. It says so in an advisory of
-  kind `slot`, and a timeout in it is worth a second look.
+- A gate that asked for a slot and got none may again have shared the machine. It says so in an
+  advisory of kind `slot`, and a timeout in it is worth a second look.
 - The limit is per user, and per machine on a home that several machines mount. Two users of one
   machine do not wait for each other.
 - Only gates take turns. A suite started by hand, a build or a `convoy run` still slows them.
-- The hook leaves its waits less time than before, since its plan now also counts the time to end
+- The hook may leave its waits less time than before, since its plan now also counts the time to end
   each check that passes its limit. A firing that finds the machine busy for longer than that runs
-  beside the other gate. Many short checks can leave no time at all, which `convoy validate` says.
-- A check that clears its environment and starts a gate waits for its own outer gate until its
-  limit.
+  beside the other gate. Many short checks can leave no time at all, which `convoy validate` says of
+  a gate-only file.
+- A check that clears its environment and starts a gate waits for its own outer gate until
+  `wait_seconds` or its limit.
 
 ## Alternatives considered
 

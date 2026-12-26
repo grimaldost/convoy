@@ -429,11 +429,11 @@ async def convoy_gate(
         Field(
             description=(
                 'Absolute path to the tree to gate — the workspace the check commands run '
-                'in. Convoy writes nothing there, creates no branch and does not lock it, but the '
-                'check commands themselves run in the tree and may write (caches, build '
-                'output) — so never gate a workspace a convoy_run is actively driving: '
-                'its commit step stages the whole tree and can commit gate artifacts '
-                'into a scored branch.'
+                'in. Convoy writes nothing there, unless CONVOY_HOME lies in it, creates no '
+                'branch and does not lock it, but the check commands themselves run in the tree '
+                'and may write (caches, build output) — so never gate a workspace a convoy_run '
+                'is actively driving: its commit step stages the whole tree and can commit gate '
+                'artifacts into a scored branch.'
             )
         ),
     ],
@@ -522,7 +522,8 @@ async def convoy_gate(
     failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
     pins changed, so its command did not run: a red for the operator, unless the
     implementer changed that file) and a
-    record of what ran (``command``, ``definition``, a digest of what the file says the check is,
+    record of what ran (``command``, ``definition``, a digest of its ``run``, ``independent``,
+    ``asset``, ``pins`` and environment names,
     ``env_names``, the sorted names the file set in its environment and never a value,
     ``timeout_seconds``, the limit the check had,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
@@ -534,11 +535,13 @@ async def convoy_gate(
     ``advisories``
     (located ``{kind, where, message}`` items;
     ``spec`` ones about a name convoy does not read, in the file or in the machine's settings,
-    and about ``[[prs]]`` phases that differ only in case or end spaces; on Windows ``shell``
+    and, in a file with ``phases_from``, about ``[[prs]]`` phases that differ only in case or end
+    spaces; on Windows ``shell``
     advisories for a ``bash`` that is the WSL launcher (judged by the ``PATH`` each check runs
     with) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
-    file; and a ``slot`` one when the gate ran beside another or the machine's settings are wrong),
+    file; and a ``slot`` one when the gate asked for a slot of the machine and got none, when a gate
+    started by its checks cannot recognise it, or when a value in the machine's settings is wrong),
     ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
     UTC), ``waited_s`` (the seconds the call waited for another gate before its checks started, 0
     when it did not, ``null`` when it ran without a slot), ``head`` (the workspace's ``HEAD``

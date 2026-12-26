@@ -24,36 +24,41 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `convoy validate` add up the limits of the checks. A file that already carried the key, ignored
   until now, has it applied, or refused when it is no such number. An earlier convoy ignores it.
   `convoy gate`, `convoy_gate` and `convoy hook` now run their checks inside a slot of the machine,
-  one gate at a time for each user, in the order they came, and wait for it without a limit. **A
-  gate that starts while another runs now waits**, which counts towards what an MCP client allows a
-  call. `[gate] slots` and `[gate] wait_seconds` in `machine.toml`, in convoy's per-user directory,
-  or `CONVOY_GATE_SLOTS` and `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` gives back
-  the old behaviour. A wrong value in a variable is a usage refusal, and one in the file an
-  advisory. The envelope gains `waited_s`, the seconds before `started_at`, 0 when a slot was free
-  and `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate`
-  says on stderr when a wait begins and ends. The system frees a slot when its gate ends, however it
-  ends; a waiting gate that was suspended is passed over until it goes on; a gate that a check starts
-  does not wait, by a variable every gate sets for its checks, `CONVOY_GATE_RUN`; and when no slot
-  can be managed the gate runs without one. No verdict and no exit code changes. The hook waits for
-  as long as its own timeout leaves, takes the judge lock of the tree after the slot, and writes
-  `waited_s` and `advisories` to its log line; its plan now
-  counts the time to end each check that passes its limit, so it leaves less time to wait than
-  before, and `convoy validate` warns when that is under 60 s
-  ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
+  by default one gate at a time for each user, in the order they came. **A gate that starts while
+  another runs now waits**, the hook for part of what its timeout leaves and the other two without a
+  limit. The wait of an MCP call counts towards what its client allows it. `[gate] slots` and
+  `[gate] wait_seconds` in `machine.toml`, in convoy's per-user directory, or `CONVOY_GATE_SLOTS` and
+  `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` lets gates run side by side as
+  before. A wrong value in a variable is a usage refusal, and one in the file an advisory. The
+  envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and `null` when the
+  gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on stderr when a
+  wait begins and ends. The system frees a slot when its gate ends, however it ends; a waiting gate
+  that was suspended is passed over until it goes on; a gate that a check starts does not wait for
+  the one around it, which it knows by the variable `CONVOY_GATE_RUN`; and when no slot can be
+  managed the gate runs without one. A fault of the queue changes no verdict and no exit code. The
+  hook takes the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to
+  its log line. Its plan now counts the time to end each check that passes its limit, so a firing
+  may have less time to wait than before, and `convoy validate` warns when a gate-only file leaves
+  it under 60 s ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
 - **(consumer-affecting) `convoy verify` says which blocking checks a tree has passed, and an
   envelope names the tree it judged (CONV-B90).** Whether a commit had passed every check was worked
   out by hand from several envelopes, and none of them said whether the work was committed or the
   check still the same. The full envelope gains `tree` (the tree hash of `HEAD`), `path_in_tree`
-  (the judged folder in it), `clean` (git looked at every tracked file and reported no change before
-  the first check and none after the last) and `left_out` (the checks the run did not select),
-  `environment` gains `platform`, and each check entry `definition`, a SHA-256 over what the file
-  says the check is, its pins included, before `${CONVOY_*}` expands. `convoy verify [SERIES]
-  --results DIR` reads the envelopes under a folder and answers for the tree of `--commit` and the
-  folder of the workspace. The latest result on each platform decides, and a red on one platform is
-  not hidden by a green on another. Exit codes: 0 `covered`, 1 `uncovered`, 3 `usage`, and the new
-  5, `accepted`, when the only reds are ones somebody signed for in the file `--accepted` names;
-  `--pass-accepted` makes it 0. Envelopes of earlier versions name no tree and do not count. The
-  answer is coverage and not authorship ([ADR-0015](docs/adr/0015-verify-answers-for-a-tree.md)).
+  (the judged folder in it), `clean` (git reported no change before the first check and none after
+  the last) and `left_out` (the checks the run did not select), `environment` gains `platform`, and
+  each check entry `definition`, a SHA-256 over the check's `run`, `independent`, `asset`, `pins`
+  and environment names, before `${CONVOY_*}` expands. `convoy verify [SERIES] --results DIR` reads
+  the envelopes under a folder and answers for the tree of `--commit` and the folder of the
+  workspace. A result counts when `clean` was true, the `definition` is still the same, the check
+  blocked then and its command ran. The latest one on each platform decides, and a red on one is not
+  hidden by a green on another; a red whose command did not run, as after a failed pin, does not
+  count and hides none. What else a verdict depends on is not compared: `[governance]
+  timeout_seconds`, an environment value, what a check reads from the commit or a remote, the
+  version of a tool. [02-formats](docs/design/02-formats.md) has the list. Exit codes: 0
+  `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when every check that is not green
+  is a red somebody signed for in the file `--accepted` names; `--pass-accepted` makes it 0.
+  Envelopes of earlier versions name no tree and do not count. The answer is coverage and not
+  authorship ([ADR-0015](docs/adr/0015-verify-answers-for-a-tree.md)).
 - **(consumer-affecting) A check can pin the files it runs (CONV-B87).** A helper or a fixture of a
   held-out check could change while the check kept its name and its command, and the gate reported
   the verdict of the changed check without a word. `pins` on a `[[checks]]` table maps a path to the
@@ -107,9 +112,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   hold. The gate also knows every phase `[[prs]]` declares, so `--phase` with one that no check
   lists runs the unscoped checks, as a run does for that PR; for the same reason the gate then
   refuses a check that lists a tag no `[[prs]]` declares, as pre-flight does, with the ways out,
-  and both loaders do for the check that carries the key. Phases of `[[prs]]` that differ only in
-  case or in end spaces get a `spec` advisory. An earlier convoy does not read the key: it
-  runs such a check after every PR, or only for the `phases` it also lists.
+  and both loaders do for the check that carries the key. In such a file, phases of `[[prs]]`
+  that differ only in case or in end spaces get a `spec` advisory. An earlier convoy does not
+  read the key: it runs such a check after every PR, or only for the `phases` it also lists.
   `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
   checks alone, in declaration order, under the same guards. A name no check has, and a name
   together with a phase tag, are usage refusals (exit 3). The full envelope and the brief one
@@ -154,12 +159,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Changed
 
-- **(consumer-affecting) Each phase asked for needs a blocking check of its own (CONV-B95).**
+- **(consumer-affecting) Each phase asked for must be covered by a blocking check (CONV-B95).**
   `--phase a --phase b`, `phases=['a', 'b']` and `[convoy-phase: a, b]` ran the union of their
-  checks and judged it as one, so a phase no blocking check covers passed unseen beside one that
-  was covered. The gate is now refused (exit 3) naming every such phase, whether it has no check
-  or only advising ones, as each is refused when asked alone; `convoy verify --phase` refuses the
-  same way. A request an earlier convoy answered green can now be refused.
+  checks and judged it as one, so a phase no blocking check covers, scoped to it or unscoped,
+  passed unseen beside one that was covered. The gate is now refused (exit 3) naming every such
+  phase, whether it has no check or only advising ones, as each is refused when asked alone;
+  `convoy verify --phase` refuses the same way. A request an earlier convoy answered green can now be refused.
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
   because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,

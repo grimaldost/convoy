@@ -1057,7 +1057,7 @@ def _refuse_an_ungated_follower(
             f'by the order of the file. Move the [[prs]] table of {pr_id!r} after that of '
             f"{followed!r}, or list {phase!r} in the check's phases; to leave that PR out on "
             "purpose, drop phases_from and list the wanted tags in 'phases' (the gate then "
-            "forgets that PR's phase unless a check lists it)"
+            "forgets that PR's phase unless a check lists it or another check keeps phases_from)"
         )
 
 
