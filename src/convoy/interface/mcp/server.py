@@ -377,7 +377,7 @@ def _gate_impl(
     With no ``series_file`` the project spec is discovered from the workspace (the
     tool has no meaningful cwd of its own), the same rule as ``convoy gate``.
     *left* is set once nobody waits for the answer: a gate that still waits for its slot then
-    runs no check. About its wait nothing is written to stderr; the answer has it.
+    runs no check. About its wait nothing is written to stderr; the full answer has it.
     """
     try:
         # Once, before anything runs: a relative path must not be read again after a check
@@ -475,7 +475,8 @@ async def convoy_gate(
                 'model turn '
                 'with nothing else in it. It tells neither the phases nor the counts, so '
                 'completed there may speak for a part of the checks. Nor does it name the '
-                'run folder or carry a record advisory: pass log_dir with brief to keep the '
+                'run folder, carry a record or a slot advisory, or have waited_s, so it does not '
+                'say that the gate ran beside another: pass log_dir with brief to keep the '
                 'record. Usage results are unchanged.'
             )
         ),
@@ -561,8 +562,10 @@ async def convoy_gate(
     dropped or is ``brief``: only the full answer names the folder otherwise.
 
     WAITING: gates of one machine take turns, one at a time by default, so a call may wait for
-    another gate to end before its checks start. The wait counts towards what your client allows a
-    call and not towards a check's limit. A call cancelled while it waits runs no check.
+    another gate to end before its checks start, without a limit unless the machine sets
+    ``wait_seconds``. The wait counts towards what your client allows a call and not towards the
+    limits of its checks. A call cancelled while it waits runs no check. One cancelled later runs
+    them to the end and keeps its slot until then, so a repeated call may wait behind it.
     """
     left = threading.Event()
     try:

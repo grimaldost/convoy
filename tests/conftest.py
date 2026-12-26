@@ -7,6 +7,7 @@ autouse guards hold this. Three keep a test off the developer's real state, one 
   session-project and gate-slot variables are cleared, so no test reads or writes the real trust
   list or oracles or waits for a gate of the machine, a run started inside a session sees no
   project of that session's, and one started by a gate gives the answers it gives outside one.
+  The user's home folder is a per-test one too, for a process that is started without the first.
 - **The Claude config dir** (``CLAUDE_CONFIG_DIR``) is pinned to an empty per-test directory, so
   the seat probe's free credential check never reads the developer's real one.
 - **The folder gates record in** (``CONVOY_GATE_LOG_ROOT``) is one of the test session's own, so
@@ -65,6 +66,10 @@ def _no_real_convoy_home(
     """
     # Beside ``tmp_path``, not inside it: many tests gate that folder, and a gate writes here.
     monkeypatch.setenv('CONVOY_HOME', str(tmp_path_factory.mktemp('convoy-home')))
+    # Where convoy looks without that variable. The first is read on POSIX, the other on Windows.
+    user_home = str(tmp_path_factory.mktemp('user-home'))
+    for name in ('HOME', 'USERPROFILE'):
+        monkeypatch.setenv(name, user_home)
     for name in ('CONVOY_GATE_SLOTS', 'CONVOY_GATE_WAIT_SECONDS', 'CONVOY_GATE_RUN'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv('CONVOY_TRUSTED_ROOTS', raising=False)

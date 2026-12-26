@@ -39,6 +39,10 @@ from convoy.interface.mcp.server import build_server
 
 _ROOT = Path(__file__).resolve().parent.parent
 
+# As pytest was started, for the two programs that need the user's own home folder, which no test
+# has (conftest): uv keeps its packages there, and git what it trusts.
+_HOST_ENV = dict(os.environ)
+
 # The number words a count claim is written with. Any of them followed by "tools" is a
 # stated tool count, and exactly one of them is allowed to appear.
 _COUNT_WORDS = {1: 'one', 2: 'two', 3: 'three', 4: 'four', 5: 'five', 6: 'six'}
@@ -180,6 +184,7 @@ def _inside_repository() -> bool:
         done = subprocess.run(
             ['git', 'rev-parse', '--show-toplevel'],
             cwd=_ROOT,
+            env=_HOST_ENV,
             capture_output=True,
             text=True,
             encoding='utf-8',
@@ -191,7 +196,7 @@ def _inside_repository() -> bool:
     return done.returncode == 0 and Path(done.stdout.strip()).resolve() == _ROOT.resolve()
 
 
-def _run_railform(*args: str, env: dict[str, str] | None = None) -> str:
+def _run_railform(*args: str, **env: str) -> str:
     """Run ``railform <args>`` at the pinned commit, through an interpreter launch (never a
     console-script shim), and return its output without the closing verdict line.
 
@@ -214,7 +219,7 @@ def _run_railform(*args: str, env: dict[str, str] | None = None) -> str:
             *args,
         ],
         cwd=_ROOT,
-        env=env,
+        env={**_HOST_ENV, **env},
         capture_output=True,
         text=True,
         encoding='utf-8',
@@ -288,7 +293,7 @@ def test_the_commands_read_from_the_frame_are_the_pipeline_ci_runs(tmp_path: Pat
     """
     output = tmp_path / 'github-output'
     output.write_text('', encoding='utf-8')
-    _run_railform('frame', '--github-output', env={**os.environ, 'GITHUB_OUTPUT': str(output)})
+    _run_railform('frame', '--github-output', GITHUB_OUTPUT=str(output))
     text = output.read_text(encoding='utf-8')
     block = re.search(r'^pipeline<<(\S+)\n(.*?)\n\1$', text, re.M | re.S)
     assert block is not None, f'no multi-line `pipeline` output in {text!r}'
@@ -726,12 +731,15 @@ def test_the_brief_and_log_dir_arguments_say_the_brief_answer_names_no_folder() 
     tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
     properties = tools['convoy_gate'].input_schema['properties']
     assert 'pass log_dir with brief to keep the record' in properties['brief']['description']
+    for left_out in ('waited_s', 'slot advisory'):
+        assert left_out in properties['brief']['description']
     assert 'the brief one does not' in properties['log_dir']['description']
 
 
 def _gate_descriptions() -> dict[str, str]:
     tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
     pages = {
+        'README': _text('README.md').split('**`convoy_gate(', 1)[1].split('\n- **`', 1)[0],
         'skill': _text('skills', 'convoy', 'SKILL.md'),
         'serving design': _text('docs', 'design', '03-serving.md'),
         'formats': _text('docs', 'design', '02-formats.md'),
@@ -744,6 +752,13 @@ def test_every_description_of_the_gate_says_that_it_may_wait() -> None:
     for name, text in _gate_descriptions().items():
         for word in ('waited_s', 'timeout_seconds', 'another gate'):
             assert word in text, f'{name}: {word}'
+
+
+def test_the_tool_and_the_readme_say_that_the_wait_has_no_limit_and_what_sets_one() -> None:
+    descriptions = _gate_descriptions()
+    for name in ('README', 'tool description'):
+        assert 'without a limit unless' in descriptions[name], name
+        assert 'wait_seconds' in descriptions[name], name
 
 
 def test_the_formats_document_has_the_settings_of_the_machine() -> None:
@@ -766,6 +781,9 @@ def test_no_page_says_that_a_gate_takes_no_lock_or_that_a_check_has_no_limit_of_
         'sets the limit for all',
         'sets it for all',
         'checks x `timeout_seconds`',
+        'queue never decides a verdict',
+        '**It never decides a verdict',
+        "or of a check's limit",
     )
     offenders = [
         f'{name}: {claim}'

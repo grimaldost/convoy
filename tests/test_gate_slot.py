@@ -29,7 +29,7 @@ from typer.testing import CliRunner
 
 import convoy.interface.mcp.server as srv
 from convoy.core.spec import Check, CheckEnv, GateSpec
-from convoy.interface import gate_slot
+from convoy.interface import file_lock, gate_slot
 from convoy.interface.cli import app
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.file_lock import open_file, release, try_lock
@@ -358,7 +358,9 @@ def test_a_waiting_file_nobody_locks_holds_nobody_back(
     home: Path, clock: LockClock, away: float
 ) -> None:
     """In either direction: one dated in the future is what a clock set back leaves."""
-    left_over = _leave_a_waiting_file(home, time.time() + away)
+    now = time.time()
+    clock.wall = lambda: now
+    left_over = _leave_a_waiting_file(home, now + away)
     assert _Taker(home).waited() == 0
     assert clock.sleeps == []
     assert not left_over.exists()
@@ -384,6 +386,37 @@ def test_what_a_dead_gate_left_is_removed_by_the_next_one(home: Path) -> None:
     (_folder(home) / 'something-else').touch()
     assert _Taker(home, slots=0).waited() is None
     assert _names(home) == ['slot-1.lock', 'something-else']
+
+
+@pytest.mark.parametrize('kind', ['run', 'wait'])
+def test_a_gate_that_stopped_before_it_locked_its_file_sees_that_the_file_is_gone(
+    home: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """It goes on the moment another gate, which took the file for left over, gives the lock back.
+
+    On POSIX the file is gone by then. Windows keeps it, since this gate has it open.
+    """
+    path = _leave_a_waiting_file(home, time.time() - 60)
+    if kind == 'run':
+        path = path.rename(path.with_name(f'run-{int((time.time() - 60) * _NS)}-{"0" * 12}.lock'))
+    sure: list[bool] = []
+    real = file_lock.release
+    with ExitStack() as mine:
+        fd = open_file(path)
+        mine.callback(real, fd)
+
+        def give_back(other: int) -> None:
+            of_the_file = os.path.samestat(os.fstat(other), os.fstat(fd))
+            real(other)
+            if of_the_file and try_lock(fd):
+                # What a gate asks of its new file before it relies on it.
+                there = path.exists() and os.path.samestat(os.fstat(fd), path.stat())
+                sure.append(there)
+
+        monkeypatch.setattr(file_lock, 'release', give_back)
+        monkeypatch.setattr(gate_slot, 'release', give_back)
+        assert _Taker(home).waited() == 0
+        assert sure == [path.exists()], 'it relies on a file that was removed after it looked'
 
 
 # --- gates that were suspended --------------------------------------------------------------
@@ -483,6 +516,34 @@ def test_a_home_that_is_a_file_costs_the_gate_its_slot_alone(home: Path, clock: 
 def test_a_home_that_cannot_be_determined_costs_the_gate_its_slot_alone() -> None:
     with _Taker(None).turn() as got:
         _runs_without_a_slot(got, 'cannot be determined')
+
+
+def test_a_home_folder_that_cannot_be_found_costs_the_gate_its_slot_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As above, from the variables on: without ``CONVOY_HOME`` the user's home folder is asked."""
+
+    def unknown() -> Path:
+        raise RuntimeError('no home folder')
+
+    monkeypatch.setattr(Path, 'home', unknown)
+    with machine_slots({}).turn('a', tmp_path) as got:
+        _runs_without_a_slot(got, 'cannot be determined')
+
+
+def test_a_relative_home_is_one_a_gate_started_elsewhere_finds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check runs in the workspace, not where the gate was started."""
+    monkeypatch.chdir(tmp_path)
+    env = {'CONVOY_HOME': 'home', 'CONVOY_GATE_WAIT_SECONDS': '0'}
+    (tmp_path / 'elsewhere').mkdir()
+    with machine_slots(env).turn('outer', tmp_path) as outer:
+        run = outer.check_env[RUN_ENV]
+        assert run is not None and Path(run).is_absolute()
+        monkeypatch.chdir('elsewhere')
+        with machine_slots({**env, RUN_ENV: run}).turn('inner', tmp_path) as inner:
+            assert (inner.waited_s, inner.advisories) == (None, ())
 
 
 def test_a_file_system_without_locks_costs_the_gate_its_slot_alone(
@@ -605,6 +666,51 @@ def test_a_new_file_that_was_removed_before_it_was_locked_is_made_again(
         assert run is not None and Path(run).exists()
         assert got.advisories == ()
     assert len(removed) == 1
+
+
+def _lose_the_name_of_a_slot(
+    monkeypatch: pytest.MonkeyPatch, aside: Path, *, times: int, made_anew: bool = False
+) -> list[Path]:
+    """Somebody deletes the slot's file between its opening and its lock, *times* over.
+
+    What is opened instead is a file of another name. That is all an open file is once its own
+    name is gone, on a system that lets it go. With *made_anew* another gate has made a new one.
+    """
+    aside.mkdir()
+    lost: list[Path] = []
+    real = gate_slot.open_file
+
+    def open_file(path: Path, **how: bool) -> int:
+        if path.name != 'slot-1.lock' or len(lost) >= times:
+            return real(path, **how)
+        if made_anew:
+            path.touch()
+        lost.append(aside / str(len(lost)))
+        return real(lost[-1], new=True)
+
+    monkeypatch.setattr(gate_slot, 'open_file', open_file)
+    return lost
+
+
+@pytest.mark.parametrize('made_anew', [False, True])
+def test_a_slot_whose_file_was_deleted_before_it_was_locked_is_taken_again(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, made_anew: bool
+) -> None:
+    lost = _lose_the_name_of_a_slot(monkeypatch, tmp_path / 'aside', times=1, made_anew=made_anew)
+    with _Taker(home).turn() as got:
+        assert (got.waited_s, got.advisories) == (0, ())
+        assert _Taker(home, wait=0).waited() is None, 'two gates have the one slot'
+    assert len(lost) == 1
+
+
+def test_a_slot_whose_file_never_keeps_its_name_costs_the_gate_its_slot_alone(
+    home: Path, tmp_path: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As on a file system that numbers its files anew each time: a fault, and not a wait."""
+    _lose_the_name_of_a_slot(monkeypatch, tmp_path / 'aside', times=1000)
+    with _Taker(home).turn() as got:
+        _runs_without_a_slot(got, 'removed or replaced')
+    assert clock.sleeps == []
 
 
 def test_a_file_that_cannot_be_removed_at_once_is_tried_again(
@@ -1217,6 +1323,11 @@ def _envelope(gate: subprocess.Popen[str]) -> dict[str, Any]:
     return json.loads(stdout)
 
 
+def _advisories(envelope: dict[str, Any]) -> list[dict[str, Any]]:
+    """Those of an envelope but for ``shell``, which tells of the ``bash`` of the machine."""
+    return [item for item in envelope['advisories'] if item['kind'] != 'shell']
+
+
 @pytest.fixture
 def machine(tmp_path: Path) -> Iterator[_Machine]:
     gates = _Machine(tmp_path)
@@ -1329,7 +1440,7 @@ def test_a_gate_started_by_a_check_ends_without_waiting(machine: _Machine, slots
     assert check['env_names'] == ['CONVOY_GATE_SLOTS']
     log = Path(check['output_path']).read_text(encoding='utf-8').splitlines()
     told = json.loads(log[1])
-    assert (told['ok'], told['waited_s'], told['advisories']) == (True, None, [])
+    assert (told['ok'], told['waited_s'], _advisories(told)) == (True, None, [])
 
 
 def test_a_gate_inside_one_that_got_no_slot_does_not_wait_either(machine: _Machine) -> None:
@@ -1340,7 +1451,7 @@ def test_a_gate_inside_one_that_got_no_slot_does_not_wait_either(machine: _Machi
     with machine_slots(os.environ).turn('another', machine.root):
         gate = machine.start(machine.file('a', command, extra), CONVOY_GATE_WAIT_SECONDS='0')
         outer = _envelope(gate)
-    assert [item['kind'] for item in outer['advisories'] if item['kind'] != 'shell'] == ['slot']
+    assert [item['kind'] for item in _advisories(outer)] == ['slot']
     assert (outer['waited_s'], outer['checks'][0]['detail']) == (None, '')
 
 
@@ -1362,7 +1473,8 @@ def test_a_gate_whose_wait_passes_runs_beside_the_holder_and_says_so(machine: _M
     envelope = _envelope(second)
     assert first.poll() is None
     assert (envelope['ok'], envelope['waited_s']) == (True, None)
-    [advisory] = [item for item in envelope['advisories'] if item['kind'] == 'slot']
+    [advisory] = _advisories(envelope)
+    assert advisory['kind'] == 'slot'
     assert advisory['message'] in machine.said('b')
 
 
@@ -1380,7 +1492,9 @@ def test_the_machines_file_lets_two_gates_run_and_the_variable_wins(machine: _Ma
     assert [envelope['exit_code'] for envelope in envelopes] == [EXIT_OK] * 3
     assert [envelope['waited_s'] for envelope in envelopes[:2]] == [0, 0]
     # A wrong value beside the right one is told, and refuses nothing.
-    assert all('wait_seconds' in envelope['advisories'][0]['message'] for envelope in envelopes)
+    for envelope in envelopes:
+        [advisory] = _advisories(envelope)
+        assert 'wait_seconds' in advisory['message']
     assert 'wait_seconds' in machine.said('a')
 
 
@@ -1401,17 +1515,18 @@ def test_an_unusable_home_changes_no_exit_code(machine: _Machine, tmp_path: Path
     envelope = _envelope(gate)
     assert gate.returncode == EXIT_BLOCKED
     assert envelope['waited_s'] is None
-    assert [item['kind'] for item in envelope['advisories']] == ['slot']
+    assert [item['kind'] for item in _advisories(envelope)] == ['slot']
 
 
 # Takes turns and says of each whether more gates were inside than there are slots, by files of
-# its own that only one can make. Arguments: home, slots, turns, the folder for those files ('' for
-# one that is only there to be killed).
+# its own that only one can make. Arguments: home, slots, the least number of turns, the file that
+# lets it stop after them, the folder for those files ('' for one that is only there to be killed).
 _TURNS = """\
-import json, os, sys, time
+import itertools, json, os, sys, time
 from pathlib import Path
 from convoy.interface.gate_slot import GateSlots, SlotSettings
-home, slots, turns, marks = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+home, stop, marks = Path(sys.argv[1]), Path(sys.argv[4]), sys.argv[5]
+slots, turns = int(sys.argv[2]), int(sys.argv[3])
 print(os.getpid(), flush=True)
 
 def enter():
@@ -1431,7 +1546,9 @@ def enter():
         time.sleep(0.005)
     sys.exit('no mark could be made')
 
-for _ in range(turns):
+for number in itertools.count():
+    if number >= turns and stop.exists():
+        break
     with GateSlots(home, SlotSettings(slots)).turn('w', home) as got:
         mark = enter() if marks else None
         time.sleep(0.005)
@@ -1446,12 +1563,14 @@ for _ in range(turns):
 def test_gates_killed_at_any_moment_cost_the_others_no_slot_and_let_no_two_share_one(
     home: Path, tmp_path: Path, slots: int
 ) -> None:
+    """The three that count go on until the last one that is killed is dead."""
     seed = random.randrange(10**6)
     chance = random.Random(seed)
     started: list[subprocess.Popen[str]] = []
+    killed = tmp_path / 'the-last-one-is-killed'
 
-    def start(turns: int, marks: str) -> subprocess.Popen[str]:
-        arguments = [str(home), str(slots), str(turns), marks]
+    def start(marks: str) -> subprocess.Popen[str]:
+        arguments = [str(home), str(slots), '6', str(killed), marks]
         gate = subprocess.Popen(
             [sys.executable, '-c', _TURNS, *arguments],
             stdin=subprocess.DEVNULL,
@@ -1469,9 +1588,12 @@ def test_gates_killed_at_any_moment_cost_the_others_no_slot_and_let_no_two_share
     guard = threading.Timer(HANG_GUARD_SECONDS, end_all)
     guard.start()
     try:
-        workers = [start(6, str(tmp_path)) for _ in range(3)]
+        workers = [start(str(tmp_path)) for _ in range(3)]
+        for worker in workers:
+            assert worker.stdout is not None
+            assert worker.stdout.readline(), 'it never started'
         for _ in range(3):
-            victim = start(1_000_000, '')
+            victim = start('')
             assert victim.stdout is not None
             # The one ``Popen`` knows may be a launcher.
             pid = int(victim.stdout.readline())
@@ -1480,11 +1602,15 @@ def test_gates_killed_at_any_moment_cost_the_others_no_slot_and_let_no_two_share
             # No verdict depends on this: it moves the kill to another step of a turn.
             time.sleep(chance.random() / 20)
             os.kill(pid, signal.SIGTERM if os.name == 'nt' else signal.SIGKILL)
+            victim.wait()
+        killed.touch()
         turns = []
         for worker in workers:
-            said, _ = worker.communicate()
-            assert worker.returncode == 0, f'seed {seed}: a gate ended early, or never'
-            turns += [json.loads(line) for line in said.splitlines()[1:]]
+            assert worker.stdout is not None
+            # Not ``communicate``: what ``readline`` has read ahead would be lost to it.
+            said = worker.stdout.read()
+            assert worker.wait() == 0, f'seed {seed}: a gate ended early, or never'
+            turns += [json.loads(line) for line in said.splitlines()]
     finally:
         guard.cancel()
         end_all()
@@ -1492,6 +1618,7 @@ def test_gates_killed_at_any_moment_cost_the_others_no_slot_and_let_no_two_share
             gate.wait()
             if gate.stdout is not None:
                 gate.stdout.close()
-    assert len(turns) == 18
+    assert len(turns) >= 18
     assert [turn for turn in turns if turn[0]] == [], f'seed {seed}: more gates than slots'
     assert [turn for turn in turns if turn[1] is None] == [], f'seed {seed}: a gate got no slot'
+    assert any(turn[1] for turn in turns), f'seed {seed}: nobody had to wait, so nothing was tried'

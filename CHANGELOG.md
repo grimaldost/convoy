@@ -27,19 +27,21 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   by default one gate at a time for each user, in the order they came. **A gate that starts while
   another runs now waits**, the hook for part of what its timeout leaves and the other two without a
   limit. The wait of an MCP call counts towards what its client allows it. `[gate] slots` and
-  `[gate] wait_seconds` in `machine.toml`, in convoy's per-user directory, or `CONVOY_GATE_SLOTS` and
-  `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` lets gates run side by side as
-  before. A wrong value in a variable is a usage refusal, and one in the file an advisory. The
-  envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and `null` when the
-  gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on stderr when a
-  wait begins and ends. The system frees a slot when its gate ends, however it ends; a waiting gate
-  that was suspended is passed over until it goes on; a gate that a check starts does not wait for
-  the one around it, which it knows by the variable `CONVOY_GATE_RUN`; and when no slot can be
-  managed the gate runs without one. A fault of the queue changes no verdict and no exit code. The
-  hook takes the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to
-  its log line. Its plan now counts the time to end each check that passes its limit, so a firing
-  may have less time to wait than before, and `convoy validate` warns when a gate-only file leaves
-  it under 60 s ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
+  `[gate] wait_seconds` in `~/.convoy/machine.toml` (in `CONVOY_HOME` when that is set), or
+  `CONVOY_GATE_SLOTS` and `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` lets gates
+  run side by side as before. A wrong value in a variable is a usage refusal, and one in the file an
+  advisory. The envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and
+  `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on
+  stderr when a wait begins and ends. The system frees a slot when its gate ends, however it ends; a
+  waiting gate that was suspended is passed over until it goes on; a gate that a check starts does
+  not wait for the one around it, which it knows by the variable `CONVOY_GATE_RUN`, but one that a
+  check of `convoy run` starts does, inside that check's limit; and when no slot can be managed the
+  gate runs without one. A fault of the queue changes no verdict and no exit code. The hook takes
+  the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to its log line,
+  whose `gate_ms` leaves the waits out and is 0 for a gate that never started. Its plan now counts
+  the time to end each check that passes its limit, so a firing may have less time to wait than
+  before, and `convoy validate` warns when a gate-only file leaves it under 60 s
+  ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
 - **(consumer-affecting) `convoy verify` says which blocking checks a tree has passed, and an
   envelope names the tree it judged (CONV-B90).** Whether a commit had passed every check was worked
   out by hand from several envelopes, and none of them said whether the work was committed or the

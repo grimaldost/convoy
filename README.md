@@ -164,9 +164,12 @@ gate standalone — without shelling out:
   record of what ran (`command`, `duration_s`, `output_tail`, plus the run's
   `started_at`, `finished_at`, `head`, `tree`, `path_in_tree` and `clean`), `blocking_red` / `independent_red`, a `repair_brief` ready to append to an
   implementer's brief (the same section convoy briefs its own fix spawn with),
-  `convoy_version`, and the CLI-equivalent exit code. Each run leaves a folder outside the
-  workspace, named in `log_dir`, with the whole output of each check. The gate
-  standalone, for verifying work produced outside convoy; no spawn, no git
+  `convoy_version`, and the CLI-equivalent exit code. Gates of one machine take turns, so a call may
+  first wait for another gate, without a limit unless the machine sets `wait_seconds`; `waited_s`
+  says how long, and a check may have a `timeout_seconds` of its own ([the
+  settings](docs/design/02-formats.md#one-gate-at-a-time--the-slots-of-a-machine)).
+  Each run leaves a folder outside the workspace, named in `log_dir`, with the whole output of each
+  check. The gate standalone, for verifying work produced outside convoy; no spawn, no git
   mutation, no telemetry. Accepts a full series.toml or a minimal `[series] id` +
   `[[checks]]` file. A result for named checks says `partial: true`. An invocation that cannot answer — an unknown phase tag or check name, a
   selection with no blocking check, unbacked isolation — returns a `usage`

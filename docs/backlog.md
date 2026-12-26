@@ -1630,15 +1630,17 @@ for the fastest. [triage]
   `machine.toml` there set how many gates may run and how long one waits; `CONVOY_GATE_SLOTS` and
   `CONVOY_GATE_WAIT_SECONDS` win over the file. No key of a series file sets either; the settings are
   in `docs/design/02-formats.md`.
-- A gate that a check of another gate starts does not wait. The wait is part of no check's limit, the
+- A gate that a check of another gate starts does not wait; one that a check of `convoy run` starts
+  does, inside that check's limit. The wait is no part of the limits of the gate's own checks, the
   CLI says on stderr who holds the slot, and the envelope gains `waited_s`. A call that is cancelled
   while it waits runs no check. The hook takes its slot before its judge lock, inside one time plan,
-  which now also counts the time to end each check that passes its limit.
+  which now also counts the time to end each check that passes its limit. `gate_ms` in its log
+  leaves both waits out, and is 0 for a gate that never started.
 - A waiting gate dates its file every few seconds, and one that was suspended is passed over until
   it goes on. `convoy validate` warns when a gate-only file leaves a firing less than 60 s for its
-  waits.
-- The queue never decides a verdict: a gate that asks for a slot and gets none runs without it, and
-  an advisory of the new kind `slot` says why.
+  waits, and says when Claude Code may kill the hook.
+- A fault of the queue decides no verdict: a gate that asks for a slot and gets none runs without
+  it, and an advisory of the new kind `slot` says why.
   [ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md) records the default of one, the system
   lock and this rule.
 
@@ -1676,8 +1678,9 @@ a file with a malformed `[[prs]]` that loads now would be refused.
 
 **Cause / evidence.** Each tool call of the MCP server runs on a thread of one pool
 (`asyncio.to_thread`: the number of processors plus 4, at most 32), and a call that waits for a slot
-keeps its thread, without a limit unless the machine sets one. With 8 waiting calls on a machine of 4
-processors, `convoy_status` on that server answers only when one of them ends. Running gates took
+keeps its thread, without a limit unless the machine sets one. With 8 waiting calls on a machine of
+4 processors, `convoy_status` on that server answers only when one of them ends, and a further
+`convoy_gate` call is not in the queue yet, so no `waited_s` counts its time. Running gates took
 threads before; waits this long are new with CONV-B91. [review: 2026-12-26 reading of CONV-B91]
 
 **Change.** Let a waiting call hold no thread of that pool, or keep some of its threads for the tools

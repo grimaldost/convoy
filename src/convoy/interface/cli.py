@@ -279,8 +279,9 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     )
     if not over:
         found += f', but their number leaves a firing less than {_LEAST_WAIT_SECONDS} s to wait'
+    killed = 'Claude Code kills a hook that outlasts the timeout without a word'
     if worst_case > HOOK_TIMEOUT_SECONDS:
-        consequence = 'Claude Code kills a hook that outlasts the timeout without a word'
+        consequence = killed
     else:
         ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
         consequence = (
@@ -298,6 +299,10 @@ def _gate_budget_warning(spec: GateSpec) -> str:
             consequence += (
                 'a firing does not wait: it runs beside another gate of the machine, and gives '
                 'up when another firing gates the same tree'
+            )
+        if HOOK_MARGIN_SECONDS + worst_case + ending > HOOK_TIMEOUT_SECONDS:
+            consequence += (
+                '; when its checks pass their limits it may outlast the timeout, and ' + killed
             )
     return (
         f"{found}: if this file is the project's hook spec, {consequence}. "
@@ -624,8 +629,9 @@ def gate(
     output (``--log-dir``); a gate that is stopped leaves its finished checks there.
 
     One gate of this user runs at a time on a machine unless its settings say otherwise
-    (``CONVOY_GATE_SLOTS``, or ``slots`` under ``[gate]`` in ``~/.convoy/machine.toml``). A gate
-    that finds another one running waits, without a limit unless one is set
+    (``CONVOY_GATE_SLOTS``, or ``slots`` under ``[gate]`` in ``~/.convoy/machine.toml``; 0 lets
+    gates run side by side). A gate that finds another one running waits, without a limit unless
+    one is set
     (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
     and how long it waited, and reports the wait in ``waited_s``.
 
