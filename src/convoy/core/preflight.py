@@ -6,8 +6,8 @@ the PR graph can be ordered (acyclic, no unknown or duplicate ids), and that eve
 :class:`Problem` — located, human-readable, collected rather than raised — so ``convoy
 validate`` and the ``convoy run`` pre-flight can report every issue at once and abort
 before mutating anything. The filesystem checks (prompt files, paths, independent-check
-asset isolation, pinned files) live in the shell counterpart
-``interface/preflight_probe.py`` and append more Problems of the same shape.
+asset isolation) live in the shell counterpart ``interface/preflight_probe.py`` and append
+more Problems of the same shape.
 
 Alongside the blocking problems, pre-flight also collects :class:`Advisory` items (defined in
 :mod:`convoy.core.advisory` and re-exported here) — things
