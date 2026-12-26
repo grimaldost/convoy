@@ -256,6 +256,55 @@ def test_no_kill_command_starts_for_a_command_that_has_exited(
     assert not [process.args for process in started if process.args[0] == 'taskkill']
 
 
+def test_a_dead_command_is_reaped_while_a_survivor_holds_its_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wait after the kill ends at the open output, before it asks for the command."""
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: str | list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        started.append(real_popen(argv, **kwargs))
+        return started[-1]
+
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    with surviving_process(tmp_path) as survivor:
+        start_check_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
+        result = run_with_timeout(survivor.hangs, cwd=tmp_path, timeout_seconds=0.5)
+
+    assert result.survivor is True
+    # Read, not asked with ``poll``, which would reap it here.
+    assert started[0].returncode is not None
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')
+def test_a_timeout_ends_beside_a_kill_command_that_never_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_popen = subprocess.Popen
+    stuck = [_PY, '-c', f'import time; time.sleep({HANG_GUARD_SECONDS})']
+    started: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: str | list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        started.append(real_popen(stuck if argv[0] == 'taskkill' else argv, **kwargs))
+        return started[-1]
+
+    monkeypatch.setattr(proc_module, 'KILL_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(proc_module, 'DRAIN_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    try:
+        result = run_with_timeout(subprocess.list2cmdline(stuck), tmp_path, timeout_seconds=0.5)
+        still_running = [process.poll() is None for process in started]
+    finally:
+        monkeypatch.undo()
+        for process in started:
+            kill_process_tree(process.pid)
+            process.wait()
+    assert (result.exit_code, result.timed_out, result.survivor) == (-1, True, True)
+    assert still_running == [True, True], 'the timeout returned only once one of them had ended'
+
+
 def test_a_timeout_ends_within_the_margin_the_hook_keeps() -> None:
     """The hook's plan does not count these limits, so one late check must fit its margin."""
     late = proc_module.KILL_LIMIT_SECONDS + proc_module.DRAIN_LIMIT_SECONDS

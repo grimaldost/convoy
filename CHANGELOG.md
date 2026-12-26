@@ -34,8 +34,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   (`schema_version`, now 1, then the envelope's entry), written before the next one starts, and
   `envelope.json`, the full envelope. By default it is a new `convoy-gate-…` folder in the system's
   temporary folder, or in the folder `CONVOY_GATE_LOG_ROOT` names in the environment convoy is
-  started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. Its path is printed
-  on stderr before the first check. A named folder that is not empty, that is the workspace or lies
+  started with; `--log-dir <dir>` (`log_dir` over MCP) names the folder itself. `~` at the start of
+  either is the home folder. The CLI prints the path on stderr before the first check; the MCP
+  server prints nothing and returns it. A named folder that is not empty, that is the workspace or lies
   inside it, or that cannot be made is a usage refusal (exit 3, `error_kind: spec`) before any check
   runs; the default one, `CONVOY_GATE_LOG_ROOT` included, never refuses a gate. The envelope gains
   `log_dir`, and each check entry `output_path` and `output_truncated`; the usage envelope gains
@@ -50,7 +51,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
-  because an MCP client may drop a call that long.
+  because an MCP client may drop a call that long. A call that may be dropped passes `log_dir`,
+  because otherwise only the answer names the folder.
 
 ### Fixed
 
@@ -68,16 +70,17 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   digit in skill text as an argument placeholder, which garbles the amount.
 - **A gate's answer survives a workspace that was remade and a stderr nobody reads (CONV-B83).** A
   check that removes and makes again the directory `convoy gate -w .` was started in ended `--json`
-  with a traceback; the workspace is now made absolute before anything runs. A stderr whose reader
-  has left, or that is full, turned a green gate into exit 1 or 120; the exit code is now that of
-  the verdict.
+  with a traceback; the workspace is now made absolute before anything runs. When the reader of
+  stderr had left, or its disk was full, `convoy gate` ended with exit 1 or 120, and with a spec it
+  discovered it ended before the checks. What it prints there now changes nothing: the exit code
+  is that of the verdict, or 3 for a refusal.
 - **A check that times out always ends (CONV-B82).** After killing a timed-out check, the gate
   waited for the check's output to end, with no limit. A process the kill did not reach keeps that
   output open, so the gate stood still for as long as that process lived. It now waits at most 10 s
   for the kill command and then 5 s for the output to end, and goes on to the next check. What the
   check had printed by then is kept, on Windows too, where it used to be out of reach until the
   output closed. The check's `detail` still begins `timed out after <limit>s`, and says when a
-  process it started survived the kill. Convoy does not look for that process and does not end it.
+  process it started survived it. Convoy does not look for that process and does not end it.
   Only a process that holds the check's output, or the check's own, is noticed; otherwise the
   `detail` reads as before, which does not show that nothing is left. No envelope field, exit code
   or series key is added. The limit on the kill command also holds for a run's spawns; their wait

@@ -130,12 +130,14 @@ with the `run_id` it returns.
   folder) — absolute path of the folder for the run's record. It must be empty or absent, and
   outside the workspace, or the gate is refused.
 
-Each check is bounded by the file's `[governance] timeout_seconds`, the per-check timeout a
-gate-only file sets; a check that reads `timed out after <n>s` in a result ran past it. An
-operator raises that key in the gate file. The hook's 1800 s timeout does not bound a file given
-only to `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
+Each check is bounded by the file's `[governance] timeout_seconds`; one that reads `timed out after
+<n>s` ran past it, and an operator raises that key. When it adds that a process survived and the
+command had already ended, a longer limit does not help: the command must end what it starts, or
+send that process's output elsewhere. The hook's 1800 s timeout does not bound a file given only to
+`convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
 minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
-its finished checks in `results.jsonl` in that folder.
+its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped,
+because otherwise only the answer names the folder.
 
 ### `convoy_status`
 

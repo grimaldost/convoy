@@ -404,7 +404,8 @@ def _gate_impl(
             exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir
         )
     envelope = gate_envelope(spec, tree, outcome)
-    recorder.write_envelope(envelope)
+    lost = recorder.write_envelope(envelope)
+    envelope['advisories'] = [*envelope['advisories'], *map(asdict, lost)]
     return gate_brief_envelope(outcome) if brief else envelope
 
 
@@ -504,7 +505,8 @@ async def convoy_gate(
     LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30
     minutes, run ``convoy gate --log-dir <dir>`` in a background shell instead and read the
     folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
-    ``envelope.json`` appears only once the gate has ended.
+    ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
+    dropped: only the answer names the folder otherwise.
     """
     return await asyncio.to_thread(_gate_impl, workspace, series_file, phases or [], brief, log_dir)
 

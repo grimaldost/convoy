@@ -59,6 +59,12 @@ and leaves none either.
 **Convoy never deletes a run folder.** It may hold the only copy of a failure, and convoy cannot
 know who still reads it.
 
+**The server says nothing on stderr about a gate.** The host of an MCP server owns that pipe and may
+never read it. Once it is full a write does not fail, it waits, and the gate with it, before any
+check ran. So the CLI prints the folder's path and the advisories, and `convoy_gate` returns them.
+The cost is that a caller whose call is dropped does not learn where a default folder is; one that
+may lose the call names the folder.
+
 ## Consequences
 
 - Gates that run often fill the folder they record in. Many systems clean their temporary folder and
