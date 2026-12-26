@@ -528,7 +528,7 @@ def test_a_timeout_ends_while_a_survivor_holds_the_output(
 
     assert (got.exit_code, got.classification) == (-1, 'infrastructure')
     assert got.diagnosis == (
-        'no result within the 1s timeout; a process the agent started survived it '
+        'no result within the 1s timeout; the agent or a process it started survived it '
         'and may still write in the workspace'
     )
     assert got.output == f'{_result_line()}\n{PRINTED}\n'
@@ -564,7 +564,11 @@ def test_a_kill_command_that_never_ends_does_not_hold_the_spawn(
         assert [kill.poll() for kill in kills] == [None], (
             'the spawn returned only once its kill command had ended'
         )
+        assert [agent.poll() for agent in agents] == [None], (
+            'the spawn returned only once the agent had ended'
+        )
         assert (got.exit_code, got.classification) == (-1, 'infrastructure')
+        assert 'the agent or a process it started survived it' in got.diagnosis
     finally:
         for kill in kills:
             kill.kill()
