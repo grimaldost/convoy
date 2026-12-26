@@ -27,7 +27,7 @@ from typer.testing import CliRunner, Result
 import convoy.interface.cli as cli
 from convoy import __version__
 from convoy.core.governance import GovernanceError
-from convoy.core.spec import load_series
+from convoy.core.spec import load_gate_spec, load_series
 from convoy.interface.drivers.headless import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
@@ -322,10 +322,98 @@ def test_validate_warns_when_a_gate_leaves_a_waiting_firing_no_room(
 def test_the_budget_warning_scopes_the_hook_consequence_to_the_hook_spec() -> None:
     """A file only ever given to ``convoy_gate`` never runs under the hook timeout."""
     for checks, timeout in ((6, 300), (7, 300)):  # between the budget and the timeout; past it
-        assert "if this file is the project's hook spec" in cli._gate_budget_warning(
-            checks, timeout
-        )
-    assert cli._gate_budget_warning(1, 300) == ''
+        spec = load_gate_spec(_wide_gate_toml(checks, timeout))
+        assert "if this file is the project's hook spec" in cli._gate_budget_warning(spec)
+    assert cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(1, 300))) == ''
+
+
+def test_the_budget_warning_adds_up_the_limits_of_the_checks() -> None:
+    """Three checks at 300 s are 900 s, and 1610 s when one of them has 1010 s of its own."""
+    text = _wide_gate_toml(3, 300)
+    assert cli._gate_budget_warning(load_gate_spec(text)) == ''
+    own = text.replace('blocking = true', 'blocking = true\ntimeout_seconds = 1010', 1)
+    assert '1610 s' in cli._gate_budget_warning(load_gate_spec(own))
+    # And a check with less of its own takes a file back under the budget.
+    short = _wide_gate_toml(6, 300).replace(
+        'blocking = true', 'blocking = true\ntimeout_seconds = 1', 1
+    )
+    assert '1501 s' in cli._gate_budget_warning(load_gate_spec(short))
+    shorter = short.replace('timeout_seconds = 300', 'timeout_seconds = 299')
+    assert cli._gate_budget_warning(load_gate_spec(shorter)) == ''
+
+
+@pytest.mark.parametrize(
+    ('checks', 'timeout', 'says'),
+    [
+        (1, 1600, ['15 s to end', '155 s in all', '77.5 s for a slot', 'at least 77.5 s']),
+        (5, 330, ['75 s to end', '45 s in all', '22.5 s for a slot', 'at least 22.5 s']),
+        (100, 16, ['1500 s to end', 'does not wait']),
+        (6, 300, ['90 s to end', 'does not wait']),
+    ],
+)
+def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_the_file(
+    checks: int, timeout: int, says: list[str]
+) -> None:
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert [text for text in says if text not in warning] == [], warning
+    # What the hook needs may be more than the limits leave, so it is not said to fit there.
+    assert 'the hook needs 30 s for itself' in warning
+
+
+@pytest.mark.parametrize(
+    ('checks', 'timeout', 'killed'),
+    [
+        (6, 300, True),  # 1800 s of limits, 90 s to end the checks, 30 s for the hook
+        (40, 30, True),  # 1830 s, inside the budget
+        (1, 1756, True),  # 1801 s
+        (1, 1755, False),  # 1800 s
+        (47, 22, False),  # 1769 s
+        (7, 300, True),  # the limits alone are too much
+    ],
+)
+def test_the_budget_warning_says_when_claude_code_may_kill_the_hook(
+    checks: int, timeout: int, killed: bool
+) -> None:
+    """The limits may fit the hook timeout, and not fit once each check has to be ended."""
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert warning
+    assert ('Claude Code kills a hook' in warning) == killed, warning
+
+
+@pytest.mark.parametrize(
+    ('checks', 'timeout', 'says'),
+    [
+        (40, 30, ['1200 s', 'within the 1500 s', '600 s to end', 'does not wait']),
+        (47, 22, ['1034 s', 'within the 1500 s', '705 s to end', '31 s in all']),
+        (18, 81, ['1458 s', 'within the 1500 s', '270 s to end', '42 s in all']),
+        (10, 150, []),  # 120 s
+        (15, 99, []),  # 60 s
+    ],
+)
+def test_validate_warns_when_many_short_checks_leave_a_firing_no_time_to_wait(
+    checks: int, timeout: int, says: list[str]
+) -> None:
+    """The hook keeps 15 s to end each check, so their number counts and not their limits alone."""
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert [text for text in says if text not in warning] == [], warning
+    assert bool(warning) == bool(says)
+    assert ('merge short ones' in warning) == bool(says)
+
+
+def test_validate_says_nothing_of_the_budget_for_a_full_series(tmp_path: Path) -> None:
+    """The documents promise the warning for a gate-only file alone."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    more = ''.join(
+        f'[[checks]]\nname = "c{i}"\nrun = "python -c pass"\nblocking = true\n' for i in range(30)
+    )
+    text = _series_toml(prompts, outputs) + more
+    assert cli._gate_budget_warning(load_gate_spec(text)), 'the file is inside the budget'
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(text, encoding='utf-8')
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+    assert (result.exit_code, result.stdout.strip()) == (EXIT_OK, 'ok')
+    assert 'hook timeout' not in result.stderr
 
 
 def test_validate_stays_quiet_when_a_gate_fits_the_budget(
@@ -1898,11 +1986,11 @@ _GATE_WHOSE_TIMEOUTS_WAIT = """\
 import sys
 from pathlib import Path
 import pytest
-from clocks import start_check_timeouts_when
+from clocks import start_timeouts_when
 from survivors import wait_for_file
 from convoy.interface.cli import main
 ready = Path(sys.argv.pop(1))
-start_check_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
+start_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
 main()
 """
 
@@ -2268,13 +2356,13 @@ def test_root_help_keeps_the_bracketed_toml_section_names() -> None:
 def _unread_gate_file(tmp_path: Path, run: str = _GATE_OK, *, phases: str = '') -> Path:
     """A gate file with a key on its check and a table that nothing reads."""
     series_file = tmp_path / 'gate.toml'
-    check = _gate_check('suite', run, phases=phases) + '\ntimeout_seconds = 5'
+    check = _gate_check('suite', run, phases=phases) + '\nretries = 5'
     series_file.write_text(_gate_toml(check) + '\n[notes]\nowner = "me"\n', encoding='utf-8')
     return series_file
 
 
 def _says_the_unread_names(text: str) -> None:
-    assert "'timeout_seconds'" in text
+    assert "'retries'" in text
     assert "'notes'" in text
 
 
@@ -2291,7 +2379,7 @@ def test_gate_says_the_keys_it_does_not_read_and_keeps_its_verdict(
     told = [a for a in json.loads(result.stdout)['advisories'] if a['kind'] == 'spec']
     messages = [a['message'] for a in told]
     _says_the_unread_names('\n'.join(messages))
-    for name in ("'timeout_seconds'", "'notes'"):
+    for name in ("'retries'", "'notes'"):
         assert sum(name in message for message in messages) == 1
 
 
@@ -2302,7 +2390,7 @@ def test_gate_brief_says_the_unread_keys_on_stderr_alone(tmp_path: Path) -> None
     )
     assert result.exit_code == EXIT_OK
     _says_the_unread_names(result.stderr)
-    assert 'timeout_seconds' not in result.stdout
+    assert 'retries' not in result.stdout
     assert 'notes' not in result.stdout
 
 
@@ -2330,7 +2418,7 @@ def test_validate_says_the_unread_keys_of_a_series_and_still_accepts_it(
     """A series is not held to the gate loader's own refusals: what was ``ok`` stays ``ok``."""
     workspace, prompts, outputs = _layout(tmp_path)
     (prompts / 'pr1.md').write_text('do it')
-    extra = 'blocking = true\ntimeout_seconds = 5'
+    extra = 'blocking = true\nretries = 5'
     if second_check:
         extra += f'\n[[checks]]\nname = "{second_check}"\nrun = "x"\nblocking = true'
     series_file = tmp_path / 'series.toml'

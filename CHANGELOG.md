@@ -15,6 +15,33 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) A check can have a limit of its own, and gates of one machine take turns
+  (CONV-B91).** One `[governance] timeout_seconds` bounded every check, so a slow suite raised the
+  limit of the quick checks beside it; and gates that ran side by side slowed each other until a
+  limit decided a verdict. `timeout_seconds` on a `[[checks]]` table, a whole number above 0, now
+  replaces the file's for that check, in `run` and `gate` alike; each check entry of the envelope
+  gains `timeout_seconds`, the limit that applied, and the hook's plan and the budget warning of
+  `convoy validate` add up the limits of the checks. A file that already carried the key, ignored
+  until now, has it applied, or refused when it is no such number. An earlier convoy ignores it.
+  `convoy gate`, `convoy_gate` and `convoy hook` now run their checks inside a slot of the machine,
+  by default one gate at a time for each user, in the order they came. **A gate that starts while
+  another runs now waits**, the hook for part of what its timeout leaves and the other two without a
+  limit. The wait of an MCP call counts towards what its client allows it. `[gate] slots` and
+  `[gate] wait_seconds` in `~/.convoy/machine.toml` (in `CONVOY_HOME` when that is set), or
+  `CONVOY_GATE_SLOTS` and `CONVOY_GATE_WAIT_SECONDS`, change both numbers; `slots = 0` lets gates
+  run side by side as before. A wrong value in a variable is a usage refusal, and one in the file an
+  advisory. The envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and
+  `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on
+  stderr when a wait begins and ends. The system frees a slot when its gate ends, however it ends; a
+  waiting gate that was suspended is passed over until it goes on; a gate that a check starts does
+  not wait for the one around it, which it knows by the variable `CONVOY_GATE_RUN`, but one that a
+  check of `convoy run` starts does, inside that check's limit; and when no slot can be managed the
+  gate runs without one. A fault of the queue changes no verdict and no exit code. The hook takes
+  the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to its log line,
+  whose `gate_ms` leaves the waits out and is 0 for a gate that never started. Its plan now counts
+  the time to end each check that passes its limit, so a firing may have less time to wait than
+  before, and `convoy validate` warns when a gate-only file leaves it under 60 s
+  ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
 - **(consumer-affecting) `convoy verify` says which blocking checks a tree has passed, and an
   envelope names the tree it judged (CONV-B90).** Whether a commit had passed every check was worked
   out by hand from several envelopes, and none of them said whether the work was committed or the
@@ -97,11 +124,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   whose tag `--phase` would refuse in a series that scopes a check; a run and its dry run do
   not.
 - **(consumer-affecting) The gate says what it does not read (CONV-B84).** A key convoy does not
-  know was dropped without a word, so `timeout_seconds` written on a check did nothing and nothing
+  know was dropped without a word, so a misspelt key did nothing and nothing
   said so. A top-level key or table, or a key of a `[[checks]]` table, that convoy does not read now
-  gets an advisory of kind `spec`, with the nearest known name when one is close; for
-  `timeout_seconds` on a check it says that `[governance] timeout_seconds` sets the limit for all.
-  The gate envelope lists them in `advisories`, before the `shell` ones, `convoy gate` prints them
+  gets an advisory of kind `spec`, with the nearest known name when one is close. The gate envelope
+  lists them in `advisories`, before the `shell` ones, `convoy gate` prints them
   on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a
   series. A file that is accepted otherwise loads and runs as before: no verdict or exit code
   changes, and what `validate` accepted it still accepts; a required table under a mistyped name

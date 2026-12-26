@@ -90,9 +90,12 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
   the graph of `[[prs]]` is broken, when a check lists a tag no `[[prs]]` declares, or when a
   blocking check with the key would leave out a PR that `depends_on` a reached one.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
-- `timeout_seconds` is read from `[governance]` and bounds each check (default 300). The
-  checks together should fit the gate budget of 1500 s, because Claude Code kills a hook at
-  1800 s and says nothing; `convoy validate` warns past it.
+- `timeout_seconds` in `[governance]` bounds each check (default 300), and on a check it
+  replaces that value for the check. The limits together should fit the gate budget of 1500 s,
+  because Claude Code kills a hook at
+  1800 s and says nothing. For a gate-only file `convoy validate` warns past the budget, and when the
+  checks leave a firing less than 60 s to wait. For a file with `phases_from`, or any other full
+  series, it says neither: add up the limits yourself.
 
 To start from the project's own toolchain instead of by hand, `convoy gate --init` scaffolds
 `.convoy/gate.toml` (and a `.gitignore` for the hook's log and locks) from what it finds, and
@@ -274,10 +277,12 @@ Each firing appends one JSON line to `.convoy/hook.log` in the project root; an 
 worktree of the project is logged there too, not in the worktree. Count the lines with
 `"leg": "judge"`; the `messenger` leg does not fire for Workflow agents. Below, fields that do not
 help in reading the verdict (`session_id`, `tool_name`, `tool_use_id`, `model`, `cwd`,
-`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, and `anchor`,
-`agent_tree` and `tree_mismatch`, which [Worktree-isolated agents](#worktree-isolated-agents)
-describes) are left out. Timestamps
-and ids are from the run that produced them.
+`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, `waited_s`,
+`advisories`, and `anchor`, `agent_tree` and `tree_mismatch`, which
+[Worktree-isolated agents](#worktree-isolated-agents) describes) are left out. Timestamps
+and ids are from the run that produced them. When a check timed out, look at two of them: `waited_s`
+`null` with an advisory of kind `slot` says that the gate ran beside another one, so run it again
+before you raise a limit.
 
 **Pass.** `outcome` `completed`, no red, hook exit code 0:
 
@@ -363,8 +368,10 @@ To use it:
   did not name. No message from convoy asks for it there; the advice names the project.
 - Give each parallel writer its own worktree. Writers that share one checkout are not safe: the
   judge lock makes their gates take turns, but each gate judges whatever the others have half
-  written. Worktrees judged by the project's spec each take a judge lock of their own, so they do
-  not wait for each other.
+  written. Worktrees judged by the project's spec each take a judge lock of their own, but all gates
+  of the machine share its slots, one by default. A gate that finds none waits for part of what the
+  hook timeout leaves and then runs beside the others. When the machine can carry several suites,
+  set `[gate] slots` ([02-formats.md](../design/02-formats.md), "One gate at a time").
 
 The cases in which the agent's work is not judged:
 

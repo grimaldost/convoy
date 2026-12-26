@@ -45,15 +45,23 @@ independent = false
 """
 
 
-async def _drive(demo: Path, gate_spec: Path) -> tuple[set[str], dict[str, dict[str, Any]]]:
-    """Discover and call all four tools over one stdio session; return names and envelopes."""
-    # The client hands a server only a few variables by default, none of the suite's own.
-    params = StdioServerParameters(
+def _server() -> StdioServerParameters:
+    """A server that keeps to the suite's folders.
+
+    The client hands it only a few variables by default, and none of convoy's own. Without them
+    a gate would record in the machine's temporary folder and wait for the gates of its user.
+    """
+    names = ('CONVOY_GATE_LOG_ROOT', 'CONVOY_HOME')
+    return StdioServerParameters(
         command=sys.executable,
         args=['-m', 'convoy.interface.mcp'],
-        env={'CONVOY_GATE_LOG_ROOT': os.environ['CONVOY_GATE_LOG_ROOT']},
+        env={name: os.environ[name] for name in names},
     )
-    async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+
+
+async def _drive(demo: Path, gate_spec: Path) -> tuple[set[str], dict[str, dict[str, Any]]]:
+    """Discover and call all four tools over one stdio session; return names and envelopes."""
+    async with stdio_client(_server()) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
         advertised = {tool.name for tool in (await session.list_tools()).tools}
 
@@ -125,13 +133,8 @@ def test_a_server_whose_stderr_is_never_read_still_answers(tmp_path: Path) -> No
     workspace.mkdir()
 
     async def gate_once(errlog: TextIO) -> dict[str, Any]:
-        params = StdioServerParameters(
-            command=sys.executable,
-            args=['-m', 'convoy.interface.mcp'],
-            env={'CONVOY_GATE_LOG_ROOT': os.environ['CONVOY_GATE_LOG_ROOT']},
-        )
         async with (
-            stdio_client(params, errlog=errlog) as (read, write),
+            stdio_client(_server(), errlog=errlog) as (read, write),
             ClientSession(read, write) as session,
         ):
             await session.initialize()
@@ -144,3 +147,5 @@ def test_a_server_whose_stderr_is_never_read_still_answers(tmp_path: Path) -> No
         envelope = asyncio.run(asyncio.wait_for(gate_once(errlog), timeout=90))
     assert envelope['outcome'] == 'completed'
     assert Path(envelope['log_dir'], 'envelope.json').is_file()
+    slots = Path(os.environ['CONVOY_HOME']).glob('gate-slots/*/slot-1.lock')
+    assert len(list(slots)) == 1, 'the server took its slot from another queue'

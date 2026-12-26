@@ -1,7 +1,8 @@
 # convoy — C1/C3: the formats
 
 > Draft, 2026-07-03. convoy's public formats — the **series spec** it reads, the
-> **telemetry** a run writes and the **folder** a gate leaves. These are convoy's own, general-purpose, and
+> **telemetry** a run writes, the **folder** a gate leaves and the **settings of a machine**. These
+> are convoy's own, general-purpose, and
 > self-contained: any tool can author a series or consume the telemetry. All are
 > versioned; fields are added, never renamed or repurposed.
 
@@ -21,7 +22,7 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `env`, `pins` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
@@ -30,9 +31,8 @@ otherwise loads and runs as if it were absent. A required table under a mistyped
 no right one (`[[check]]` with no `[[checks]]`, or `[gouvernance]` for `[governance]` in a
 series) is refused as missing, with no suggestion; a `[[check]]` beside `[[checks]]` is not run.
 `convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in an advisory
-of kind `spec`, with the nearest known name when one is close; for `timeout_seconds` on a
-check it says that a check has no limit of its own and that `[governance] timeout_seconds`
-sets it for all. The gate envelope lists them before its `shell` advisories, `convoy gate`
+of kind `spec`, with the nearest known name when one is close. The gate envelope lists them
+before its `shell` advisories, `convoy gate`
 and `convoy validate` print them on stderr, and they change no verdict and no exit code.
 The brief envelope, the hook's output and a run's report do not carry them, and neither does a
 refusal, whose usage envelope has no advisories. So a check that says `phase = "core"` where
@@ -154,6 +154,13 @@ Per-PR governance follows four rules:
   in no check's `phases`, in a file without `phases_from`. The unscoped checks gate the PR in
   a run all the same. A PR that no blocking check gates has its own advisory and is not named
   twice. `validate` alone says this; `convoy run`, its dry run and the `run_start` line do not.
+- **`timeout_seconds` on a check is the limit of that check.** It is a whole number above 0, as
+  `[governance] timeout_seconds` is, and replaces that value for the check, in a run as in a gate.
+  Anything else is refused at load. Each check entry of the envelope has `timeout_seconds`, the
+  limit that applied, and the `detail` of a check that ran past it begins `timed out after
+  <limit>s`. The hook, and `convoy validate` for a gate-only file, add up the limits of all the
+  checks of the file to know how long a gate can take. A convoy older than the key does not read it:
+  the check has the limit of the file.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -463,7 +470,9 @@ A check runs with the host's environment less the launcher variables `VIRTUAL_EN
 `VIRTUAL_ENV_PROMPT` and `UV_PROJECT`, then with what the series file sets: the top-level
 `[env]` table, for every check, and then the check's own `env` table, the later one winning.
 Both loaders merge the two into the check, so `convoy run` and `convoy gate` give a check the
-same environment. What the file sets is applied after the removal, so an author's own
+same environment, but for one variable: a gate sets `CONVOY_GATE_RUN` last, over the file, and a
+run does not (see "One gate at a time"). `env_names` has it only when the file sets it too, and
+that value is dropped. What the file sets is applied after the removal, so an author's own
 `VIRTUAL_ENV` stands.
 
 ```toml
@@ -630,6 +639,7 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 | `pin_failed` | `true` | A pinned file is why the command did not run. `false` for any other reason, and for every command that ran |
 | `exit_code` | `null` | There was no command to exit. A timeout has `null` too, with `timed_out` `true` |
 | `timed_out` | `false` | No time limit ran out |
+| `timeout_seconds` | a number | The limit the command would have had |
 | `duration_s` | `null` | No command ran. For one that ran, a timeout included, it is a number: this is the key that tells the two apart |
 | `output_tail` | `""` | There was no output to keep. A command that printed nothing has `""` too |
 | `output_truncated` | `false` | Nothing was left out, since nothing was printed |
@@ -646,9 +656,11 @@ removed after that gives an entry with the values above, except that `pin_failed
 
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
-any other reason leaves no folder. The default folder refuses nothing: when it would lie inside the
-workspace or cannot be made, the gate runs without a record. Outside the workspace is not outside
-the repository: a folder named inside the repository that holds the workspace shows up in its status.
+any other reason leaves no folder. The one exception is a gate whose caller left while it waited for
+its slot: its folder stays, with an empty `results.jsonl` and no envelope. The default folder
+refuses nothing: when it would lie inside the workspace or cannot be made, the gate runs without a
+record. Outside the workspace is not outside the repository: a folder named inside the repository
+that holds the workspace shows up in its status.
 
 A named folder and `CONVOY_GATE_LOG_ROOT` may begin with `~`, the home folder of the user convoy runs
 as, alone or before a separator. When that is not known the folder is one that cannot be made.
@@ -839,8 +851,8 @@ red one also the `tree`, `definition` and `platform` an acceptance would need. A
 **What it does not notice.** An answer rests on the tree, the folder, the `definition` and the name of
 the platform. A verdict can depend on more, and none of this is noticed:
 
-- a changed `[governance] timeout_seconds`, and a changed value of the environment, the file's or the
-  host's;
+- a changed time limit, `[governance] timeout_seconds` or a check's own, and a changed value of the
+  environment, the file's or the host's;
 - what a check reads from git and not from the files: the commit and its message, the history, a branch,
   a tag. The result of one commit counts for every other with its tree;
 - what a check reads from a remote, a service, the network or the clock;
@@ -868,6 +880,116 @@ same holds for the acceptance file: with `--pass-accepted`, whoever can write it
 holds for the series file, since a check that is not in it is not asked about: whoever merges passes as
 `SERIES` a copy the implementer cannot write, or compares `spec_sha256` with the one expected. The hook
 writes no envelope, so its verdicts are no evidence here.
+
+## One gate at a time — the slots of a machine
+
+Gates that run side by side slow each other, until a limit ends a check that would have passed
+alone. So `convoy gate`, `convoy_gate` and `convoy hook` run their checks inside a **slot** of the
+machine, one gate at a time unless its settings say otherwise
+([ADR-0016](../adr/0016-one-gate-at-a-time-on-a-machine.md)). `convoy run` takes no slot.
+
+A gate refuses what it has to refuse and makes its run folder first, and then waits for another gate
+to end. The wait comes before `started_at`, and is no part of `duration_s` or of the limits of the
+gate's own checks. The envelope has `waited_s`: the seconds the gate waited, `0` when a slot was
+free, `null` when it ran without taking one. The brief envelope does not have it. `convoy gate` says
+on stderr when a wait begins, with who holds the slot (process, machine, series, workspace, since
+when), and when it ends. `convoy_gate` and the hook print nothing about it.
+
+### The settings
+
+They are read from `machine.toml` in convoy's per-user directory (`CONVOY_HOME`, default
+`~/.convoy`), whichever way convoy was started, and from two variables of the environment it was
+started with, which win over the file. An empty variable counts as unset. A `CONVOY_HOME` inside the
+repository a gate judges has to be ignored by git, or the files of the queue make `clean` false.
+
+```toml
+[gate]
+slots = 1
+wait_seconds = 600
+```
+
+| Setting | What it decides | Default, and why | What another machine would set |
+|---|---|---|---|
+| `[gate] slots`, `CONVOY_GATE_SLOTS` | How many gates may run their checks at once. A whole number; `0` is no limit | `1`: how many suites a machine can run side by side is known to its owner alone, and a gate that waited says the same as one that ran alone | One with the memory and processors for several suites: that number. One whose gates are short and small: `0` |
+| `[gate] wait_seconds`, `CONVOY_GATE_WAIT_SECONDS` | How long a gate waits for a slot before it runs without one. A whole number; `0` is not at all | No limit: running anyway is what the slot is there to avoid, and whoever started `convoy gate` can see that it waits and interrupt it. The caller of `convoy_gate` sees a silent call until the answer, so a server may want a limit here | A server nobody watches, or one that runs many gates: the longest wait it can afford, such as `600`, so that a gate that hangs holds up the others for that long at most |
+
+- **Who sets it.** The machine's owner in the file, or whoever starts convoy in a variable. No key
+  of a series file does, since two series of one machine could disagree, and a file's `[env]` has no
+  effect on the gate that reads the file. A gate that one of its checks starts does read the
+  variables from there.
+- **Different numbers.** The number holds for the gate that reads it. A gate chooses among the slots
+  from 1 to its own number, and does not see one that holds a higher slot or that runs with `0`. So
+  after the number was lowered, or where two callers set different ones, more gates may run at once
+  than the smaller number says, and none of them is told.
+- **A wrong value.** In a variable it is a usage refusal before any check (exit `3`; from the hook
+  exit `2`, after which it lets the agent stop on the retry). The file refuses no gate: a wrong
+  value counts as absent, and so does the whole file when it cannot be read or is no TOML, each with
+  an advisory of kind `slot` that names the file and the key. A key convoy does not know gets one of
+  kind `spec` that names the file. The file is read, and these are told, also when variables set
+  both values. In the envelope they are the last of `advisories`; `convoy gate` prints them on
+  stderr too, and the hook writes them to its log alone.
+- **When the wait ends without a slot,** the gate runs its checks beside the others: `waited_s` is
+  `null` and an advisory of kind `slot` says how long it waited. Only that gate is told. One that
+  holds a slot then, or takes one after it, may run beside it, and `waited_s` `0` without an
+  advisory does not prove that a gate ran alone. So a check that timed out is worth a second look
+  there too. The hook always has a limit: the shorter of the setting and its part of what its own
+  timeout leaves ([03-serving.md](03-serving.md)). The clock of the wait goes on while a Windows
+  machine sleeps, and stands still while a Linux one does, so on Windows a limit may be over when
+  the machine wakes.
+- **For whom it holds.** The queue is a folder of the per-user directory,
+  `gate-slots/<machine>-<system>/`, so the limit is per user of a machine: gates of two users, or of
+  two `CONVOY_HOME`, do not wait for each other. On a home that several machines mount, each has its
+  own slots, and `machine.toml` holds for all of them; one that needs other values sets the
+  variables. A Linux that runs inside Windows counts as another machine. `<machine>` is the name the
+  machine has on the network. When that name changes while gates run, the queue splits: a new
+  process reads the new name, a server that has run a gate keeps the old one, and gates of both run
+  side by side with `waited_s` `0` and no advisory.
+
+### The queue
+
+- **Order.** Gates take a slot in the order they began to wait. One that ended, was killed or gave
+  up holds nobody back for more than a few seconds. Nor does one that was suspended: a waiting gate
+  dates its file every few seconds, and one whose date is more than half a minute off is passed over
+  until it goes on, when it has its place again. A clock that was set, or a machine that slept, may
+  upset the order for a moment. A suspended gate that has a slot keeps it, and `wait_seconds` bounds
+  the wait for it.
+- **A slot ends with its gate.** It is a lock the operating system frees when the process ends,
+  however that happens, and a process a check left behind does not keep it. Two gates of one
+  process, as in the MCP server, are two. A waiting gate's file that nobody locks is taken for
+  one its gate left behind when its time is more than a few seconds from now, before or after.
+- **A gate inside a gate does not wait.** A gate that a check starts, at any depth, runs at once
+  while the gates around it still run, with `waited_s` `null` and no advisory; once the nearest has
+  ended, it waits like any other. It knows by `CONVOY_GATE_RUN`, which a gate sets for its checks,
+  also with `slots = 0` and after a wait that ended without a slot. The value is the path of a file
+  the outer gate keeps locked until it ends. A value whose file nobody keeps locked, left over or
+  made up, is ignored, and that gate waits like any other; one copied from a gate that still runs is
+  believed, and that gate runs at once. A check that starts its command with a cleared environment
+  loses the variable: a gate inside it then waits for its own outer gate, until `wait_seconds` or
+  the limit of the check. A gate that cannot make that file tries for a few seconds, and then sets
+  no variable and says so in an advisory of kind `slot`. When a fault has already cost it the slot
+  it tries once, and if the fault is the same the one advisory speaks for both. A gate inside
+  another passes that one's value on instead.
+- **A gate inside `convoy run` waits.** A run takes no slot and sets no variable. So a `convoy gate`
+  that a check of a run starts waits for a slot like any other, inside the limit of that check, and
+  the wait can make the check red. `CONVOY_GATE_SLOTS = "0"` in the `env` of that check lets the
+  gate run at once, and `CONVOY_GATE_WAIT_SECONDS` there bounds the wait.
+- **A fault of it decides no verdict.** When the per-user directory cannot be determined, a folder
+  or a file cannot be made, the file system has no locks, or a file of the queue cannot be opened
+  because another program holds it, which is tried again for a few seconds, the gate runs without a
+  slot and an advisory of kind `slot` says why. No exit code changes.
+- **A firing of the hook has two waits,** the slot first and the judge lock of its tree after it,
+  and it keeps the slot while it waits for the lock, for at most 600 s. With two slots, two firings
+  that gate one tree may hold both of them while one gate runs. `waited_s` counts the wait for the
+  slot alone.
+- **A caller that left.** A `convoy_gate` call that is cancelled while it waits, or whose server is
+  shutting down, leaves the queue and runs no check. One cancelled once its turn has come runs its
+  checks to the end and holds its slot until then, so a repeated call may wait behind it.
+- **A call that has not begun.** A server runs its calls on a limited number of threads. A call that
+  finds none free is not in the queue yet, and neither `waited_s` nor `wait_seconds` counts that
+  time.
+- The files of the queue are convoy's own, and what they hold may change in any version. Do not
+  delete their folder while gates run: POSIX allows it, and the next gate then makes a slot anew and
+  runs beside the one that holds the old file.
 
 ## Versioning discipline
 

@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -242,9 +243,8 @@ def test_the_record_of_a_failed_pin_is_a_line_and_no_log(
     recorder = GateRecorder(tmp_path / 'logs')
     recorder.open(workspace)
     ok = Check(name='ok', run=f'"{sys.executable}" -c "exit(0)"', blocking=True)
-    SubprocessGateRunner(recorder=recorder).run(
-        workspace, [_pinning({str(helper): _ABSENT}, 'exit 0'), ok]
-    )
+    pinning = replace(_pinning({str(helper): _ABSENT}, 'exit 0'), timeout_seconds=7)
+    SubprocessGateRunner(60, recorder=recorder).run(workspace, [pinning, ok])
     assert recorder.close() == ()
     lines = (tmp_path / 'logs' / 'results.jsonl').read_text(encoding='utf-8').splitlines()
     first, second = map(json.loads, lines)
@@ -253,13 +253,15 @@ def test_the_record_of_a_failed_pin_is_a_line_and_no_log(
         'pin_failed': True,
         'exit_code': None,
         'timed_out': False,
+        # The limit its command would have had, its own and not the file's.
+        'timeout_seconds': 7,
         'duration_s': None,
         'output_tail': '',
         'output_truncated': False,
         'output_path': None,
     }
     assert {key: first[key] for key in not_run} == not_run
-    assert second['pin_failed'] is False
+    assert (second['pin_failed'], second['timeout_seconds']) == (False, 60)
     assert [log.name for log in (tmp_path / 'logs' / 'checks').iterdir()] == ['02-ok.log']
 
 

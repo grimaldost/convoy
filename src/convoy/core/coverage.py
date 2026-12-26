@@ -42,8 +42,9 @@ def definition(check: Check) -> str:
     Over five things the file says of it: ``run``, ``independent``, ``asset``, ``pins`` and the
     names in its environment. They are taken before ``${CONVOY_*}`` expands, so that two machines
     with their own paths give one check one definition. The values of the environment stay out,
-    since a digest of a short secret can be guessed, and so does the time limit of the gate: a
-    change to either is not noticed.
+    since a digest of a short secret can be guessed, and so do the time limits of the gate and of
+    the check, which say how long to wait and not what is asked: a change to any of these is not
+    noticed.
     """
     written = check.written or CheckText(run=check.run, asset=check.asset, pins=check.pins)
     what = {

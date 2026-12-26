@@ -56,6 +56,7 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'phases': list(result.check.phases),
         'exit_code': result.exit_code,
         'timed_out': result.timed_out,
+        'timeout_seconds': result.timeout_seconds,
         'pin_failed': result.pin_failed,
         'detail': result.detail,
         'command': result.check.run,
