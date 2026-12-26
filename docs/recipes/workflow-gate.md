@@ -86,8 +86,9 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
   the gate refuse to run (outcome `usage`), because a green from the remaining checks would look
   gated while it never was.
 - `phases_from` needs `[[prs]]` tables in the gate file, and `convoy validate` then judges that
-  file as a full series, although `convoy gate` and the hook run it. A file in which a PR that
-  `depends_on` a reached one would go without the check is refused.
+  file as a full series, although `convoy gate` and the hook run it. The file is refused when
+  the graph of `[[prs]]` is broken, when a check lists a tag no `[[prs]]` declares, or when a
+  blocking check with the key would leave out a PR that `depends_on` a reached one.
 - The selection must contain a blocking check; a selection of advisory checks only is refused.
 - `timeout_seconds` in `[governance]` bounds each check (default 300), and on a check it
   replaces that value for the check. The limits together should fit the gate budget of 1500 s,
@@ -179,7 +180,7 @@ export const meta = {
 //   since: '2026-10-19T12:00:00+00:00',   // UTC, ISO-8601 with +00:00, earlier than this run
 //   tasks: [{ tag: 'api', brief: 'Implement ...' }, { tag: 'cli', brief: 'Implement ...' }],
 // }
-// Every tag must be listed in the `phases` of some check in .convoy/gate.toml.
+// Every tag must be one the gate of .convoy/gate.toml knows (see the rules above).
 const { since, tasks } = args
 
 // The fields of a judge record that decide the verdict, as short Grep matches.

@@ -13,7 +13,7 @@ import difflib
 import os
 import re
 import tomllib
-from collections.abc import ItemsView, Iterator, KeysView, Mapping, Sequence
+from collections.abc import ItemsView, Iterator, KeysView, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath, PureWindowsPath
 from types import MappingProxyType
@@ -22,6 +22,7 @@ from typing import Any, cast
 import tomli_w
 
 from convoy.core.advisory import Advisory
+from convoy.core.graph import DagError, dependency_order
 
 # The permission modes the agent CLI accepts. ``default`` is legacy — absent from the CLI's
 # own advertised choice list but still accepted — and is kept because existing series files
@@ -859,19 +860,68 @@ def _pr_tags(prs: Sequence[_PRRow]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(phase for _, phase, _ in prs if phase.strip()))
 
 
+def _dependency_ordered(prs: Sequence[_PRRow]) -> list[_PRRow]:
+    """*prs* in the order a run takes them, a fault of their graph as a ``SpecError``.
+
+    Judged before ``phases_from`` is resolved: an unknown id or a cycle hides which PR
+    follows which, and a PR that seems to follow nothing would be left ungated in silence.
+    """
+    try:
+        positions = dependency_order([(pr_id, depends_on) for pr_id, _, depends_on in prs])
+    except DagError as exc:
+        raise SpecError(str(exc)) from exc
+    return [prs[position] for position in positions]
+
+
+def unmatched_phases(listed: Sequence[str], declared: Set[str]) -> str:
+    """What is wrong with a check's *listed* tags when some are in no ``[[prs]]``; else ``''``.
+
+    The words of pre-flight (``core.preflight.check_phases``), which the gate loader says
+    too for a file whose check carries ``phases_from``.
+    """
+    unknown = [phase for phase in listed if phase not in declared]
+    if not unknown:
+        return ''
+    known = ', '.join(sorted(declared)) or '(none)'
+    return (
+        f'phases {unknown} match no [[prs]].phase, so this check would gate '
+        f'nothing; declared phases: {known}'
+    )
+
+
+def _refuse_a_tag_no_pr_declares(checks: Sequence[Check], prs: Sequence[_PRRow]) -> None:
+    """Refuse a check that lists a tag no ``[[prs]]`` declares, as pre-flight would.
+
+    With ``phases_from`` the gate knows the phases of ``[[prs]]``, so asking for one that a
+    misspelt tag was meant to be would run the other checks and be green.
+    """
+    declared = {phase for _, phase, _ in prs}
+    for check in checks:
+        if fault := unmatched_phases(check.phases, declared):
+            raise SpecError(f'[[checks]] {check.name!r}: {fault}')
+
+
 def _resolve_phases_from(
     tables: Sequence[Mapping[str, Any]],
     checks: Sequence[Check],
     prs: Sequence[_PRRow],
+    ordered: Sequence[_PRRow],
 ) -> tuple[Check, ...]:
-    """*checks* with each ``phases_from`` of their *tables* written into their ``phases``."""
+    """*checks* with each ``phases_from`` of their *tables* written into their ``phases``.
+
+    *prs* are in the order of the file, *ordered* the same in the order of a run.
+    """
     return tuple(
-        replace(check, phases=_phases_from(table, check, prs)) if 'phases_from' in table else check
+        replace(check, phases=_phases_from(table, check, prs, ordered))
+        if 'phases_from' in table
+        else check
         for table, check in zip(tables, checks, strict=True)
     )
 
 
-def _phases_from(table: Mapping[str, Any], check: Check, prs: Sequence[_PRRow]) -> tuple[str, ...]:
+def _phases_from(
+    table: Mapping[str, Any], check: Check, prs: Sequence[_PRRow], ordered: Sequence[_PRRow]
+) -> tuple[str, ...]:
     """The phases *check* lists, then those its ``phases_from`` stands for, without repeats.
 
     ``phases_from`` stands for the phase it names and the phase of every ``[[prs]]`` table
@@ -903,40 +953,51 @@ def _phases_from(table: Mapping[str, Any], check: Check, prs: Sequence[_PRRow]) 
                 'has a blank phase; give it one'
             )
     gated = tuple(dict.fromkeys((*check.phases, *(phase for _, phase, _ in reached))))
-    _refuse_an_ungated_follower(where, start, gated, prs, first)
+    # A red of a check that does not block stops no integration: no PR is left ungated by it.
+    if check.blocking:
+        _refuse_an_ungated_follower(where, start, gated, prs, first, ordered)
     return gated
 
 
 def _refuse_an_ungated_follower(
-    where: str, start: str, gated: Sequence[str], prs: Sequence[_PRRow], first: int
+    where: str,
+    start: str,
+    gated: Sequence[str],
+    prs: Sequence[_PRRow],
+    first: int,
+    ordered: Sequence[_PRRow],
 ) -> None:
     """Refuse a PR that ``depends_on`` puts after a reached one and the check does not gate.
 
     ``phases_from`` cuts by the order of the file and a run follows ``depends_on``, so such a
     PR would be integrated after the check began to hold, without it and without a word. The
-    reached PRs are ``prs[first:]``; only a table before them can be left out. A cycle, an
-    unknown id and a repeated one are not judged here.
+    reached PRs are ``prs[first:]``; only a table before them can be left out. The graph has
+    been judged (:func:`_dependency_ordered`), and *ordered* is *prs* in its order.
     """
-    # For each id that follows a reached PR, or is one: the reached PR it follows.
+    # For each id that follows a reached PR, or is one: the reached PR it follows. In the
+    # order of a run a PR is looked at after everything it depends on.
     follows = {pr_id: pr_id for pr_id, _, _ in prs[first:]}
-    grew = True
-    while grew:
-        grew = False
-        for pr_id, _, depends_on in prs[:first]:
-            found = next((follows[other] for other in depends_on if other in follows), None)
-            if found is not None and pr_id not in follows:
-                follows[pr_id] = found
-                grew = True
+    for pr_id, _, depends_on in ordered:
+        found = next((follows[other] for other in depends_on if other in follows), None)
+        if found is not None:
+            follows.setdefault(pr_id, found)
     for pr_id, phase, depends_on in prs[:first]:
         followed = next((follows[other] for other in depends_on if other in follows), None)
-        if followed is not None and phase not in gated:
+        if followed is None or phase in gated:
+            continue
+        if not phase.strip():
+            # It can be neither listed nor moved after the other until it has a phase.
             raise SpecError(
-                f'{where}: phases_from {start!r} leaves [[prs]] {pr_id!r} (phase {phase!r}) '
-                f'ungated, although depends_on runs it after a PR the check gates: it follows '
-                f'{followed!r}, and phases_from goes by the order of the file. Move the '
-                f'[[prs]] table of {pr_id!r} after that of {followed!r}, or list {phase!r} in '
-                f"the check's phases"
+                f'{where}: phases_from {start!r} leaves out a PR that follows {followed!r}, '
+                f'and [[prs]] {pr_id!r} has a blank phase; give it one'
             )
+        raise SpecError(
+            f'{where}: phases_from {start!r} leaves [[prs]] {pr_id!r} (phase {phase!r}) '
+            f'ungated: it follows {followed!r}, which the check gates, and phases_from goes '
+            f'by the order of the file. Move the [[prs]] table of {pr_id!r} after that of '
+            f"{followed!r}, or list {phase!r} in the check's phases; to leave that PR out on "
+            "purpose, drop phases_from and list the wanted tags in 'phases'"
+        )
 
 
 _SHA256_HEX_LENGTH = 64
@@ -1019,9 +1080,11 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
                     f'[[prs]] {pr.id!r}: depends_on {dependency!r} is not a defined PR id'
                 )
 
-    rows = [(pr.id, pr.phase, pr.depends_on) for pr in prs]
-    checks = _resolve_phases_from(check_tables, checks, rows)
-    pr_phases = _pr_tags(rows) if any('phases_from' in table for table in check_tables) else ()
+    pr_phases: tuple[str, ...] = ()
+    if any('phases_from' in table for table in check_tables):
+        rows = [(pr.id, pr.phase, pr.depends_on) for pr in prs]
+        checks = _resolve_phases_from(check_tables, checks, rows, _dependency_ordered(rows))
+        pr_phases = _pr_tags(rows)
 
     spec_path, spec_sha256 = _parse_spec_pin(series_table)
     return Series(
@@ -1088,9 +1151,11 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     minimal file carrying only ``[series] id`` and ``[[checks]]``. One exception: when a
     check carries ``phases_from``, the ``id``, ``phase`` and ``depends_on`` of each
     ``[[prs]]`` table are read to resolve it, and the phases are kept as
-    ``GateSpec.pr_phases``; without one, ``[[prs]]`` is not looked at. The check tables go
-    through the same parser as :func:`load_series`, so a check means exactly the same
-    thing to ``gate`` as to ``run``. Raises ``SpecError`` on any invalid input,
+    ``GateSpec.pr_phases``. A fault of that graph is then refused here, and so is a check
+    that lists a tag no ``[[prs]]`` declares. Without the key, ``[[prs]]`` is not looked at.
+
+    The check tables go through the same parser as :func:`load_series`, so a check means
+    exactly the same thing to ``gate`` as to ``run``. Raises ``SpecError`` on any invalid input,
     including malformed TOML, a missing id, an empty or absent ``[[checks]]``, a
     ``[governance]`` that is present but not a table (ignoring orchestration fields is
     deliberate; silently accepting a malformed section is not), and — one place this
@@ -1126,7 +1191,9 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     pr_phases: tuple[str, ...] = ()
     if any('phases_from' in table for table in check_tables):
         rows = _pr_rows(data)
-        checks = _resolve_phases_from(check_tables, checks, rows)
+        ordered = _dependency_ordered(rows)
+        _refuse_a_tag_no_pr_declares(checks, rows)
+        checks = _resolve_phases_from(check_tables, checks, rows, ordered)
         pr_phases = _pr_tags(rows)
 
     timeout = DEFAULT_GATE_TIMEOUT_SECONDS

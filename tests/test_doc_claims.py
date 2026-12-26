@@ -313,12 +313,8 @@ def _gate_block(body: str) -> str | None:
 # same set CI runs" while listing four of the six.
 _GATE_LISTING_DOCS = (('CONTRIBUTING.md',), ('AGENTS.md',))
 
-# Documents whose gate list must also keep the pipeline's order. AGENTS.md is left out until
-# 2026-11-08 (§21 of the development-rails spec, railform adoption): Claude Code sessions load
-# it, so it may not change before then, and it still lists `ruff check` before
-# `ruff format --check` while the pipeline runs the format check first. Put it back in this
-# tuple, with its commands reordered, in the change that edits AGENTS.md after that date.
-_ORDERED_GATE_DOCS = (('CONTRIBUTING.md',),)
+# Documents whose gate list must also keep the pipeline's order.
+_ORDERED_GATE_DOCS = _GATE_LISTING_DOCS
 
 
 @pytest.mark.parametrize('parts', _GATE_LISTING_DOCS, ids=lambda parts: parts[-1])

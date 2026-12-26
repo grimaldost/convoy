@@ -35,7 +35,7 @@ diverge, code wins — and the divergence is a bug to fix in the same change.
 ```
 uv lock --check                                                       # lockfile current
 uv sync                                                               # install deps
-uv run ruff check src tests && uv run ruff format --check src tests   # lint + format
+uv run ruff format --check src tests && uv run ruff check src tests   # format + lint
 uv run ty check src                                                   # type check
 uv run pytest                                                         # tests
 ```
@@ -68,7 +68,9 @@ concrete dependency. Type everything; `ty` must pass.
   source module.
 - Plain, understated prose in docs, comments, and names — no rhetorical flourish.
 - The project is self-contained and general-purpose: **no references to any other
-  tool or project** in code or docs.
+  tool or project** in code or docs. The one exception is the generated block of
+  work-unit nouns at the end of this file and of `CLAUDE.md`, which names the command
+  that writes it.
 
 ## Process
 
@@ -103,3 +105,9 @@ periodic triage passes promote clusters into the tracked
 change and home precisely enough to build without the source reports. A shipped
 row is *done* only when a tagged release serves it (see
 [CONTRIBUTING.md](CONTRIBUTING.md) for the release discipline).
+
+<!-- keel:vocabulary begin digest=4302f69a8d4a -->
+Work-unit nouns: program, series, task, wave, phase, round, window.
+When no listed noun fits, use the nearest listed noun with a description and ask whoever owns the project's vocabulary.
+Senses, allowed terms and sources: run `keel vocabulary`.
+<!-- keel:vocabulary end -->

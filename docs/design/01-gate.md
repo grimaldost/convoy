@@ -15,8 +15,9 @@ resolved into it at load) selects
 (`core.gate.checks_for`; see [02-formats.md](02-formats.md) and ADR-0008). A gate run without
 a PR may instead name its checks (`core.gate.checks_for_names`); it then says it was partial.
 It may ask for a phase the checks list or, in a file with `phases_from`, one `[[prs]]`
-declares (`core.gate.known_phases`). A file in which `phases_from` would leave ungated a PR
-that depends on one it reaches is refused at load.
+declares (`core.gate.known_phases`). With the key, a file is refused at load when the graph of
+`[[prs]]` is broken, when a blocking check's `phases_from` would leave ungated a PR that
+depends on one it reaches, and, by the gate, when a check lists a tag no `[[prs]]` declares.
 Scoping
 decides *which* checks run and nothing else; everything below applies unchanged to
 whatever is selected.

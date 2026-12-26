@@ -8,12 +8,13 @@ import traceback
 from collections.abc import Callable
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from convoy.core import spec as spec_module
 from convoy.core.dag import order
 from convoy.core.gate import checks_for
+from convoy.core.preflight import check_phases
 from convoy.core.spec import (
     DEFAULT_GATE_TIMEOUT_SECONDS,
     EFFORT_LEVELS,
@@ -1568,6 +1569,7 @@ def test_a_pr_that_follows_a_reached_one_without_being_gated_is_refused(
     assert "follows 'pr-b'" in message
     assert "Move the [[prs]] table of 'pr-c' after that of 'pr-b'" in message
     assert "list 'c' in the check's phases" in message
+    assert "drop phases_from and list the wanted tags in 'phases'" in message
 
 
 @pytest.mark.parametrize('load', [load_series, load_gate_spec])
@@ -1588,53 +1590,34 @@ def test_the_refusal_follows_depends_on_through_other_prs(
 
 
 @pytest.mark.parametrize(
-    ('check', 'prs'),
+    ('check', 'prs', 'expected'),
     [
-        ('phases_from = "b"', (('pr-c', 'c', ('pr-a',)), ('pr-a', 'a'), ('pr-b', 'b'))),
+        ('phases_from = "b"', (('pr-c', 'c', ('pr-a',)), ('pr-a', 'a'), ('pr-b', 'b')), ('b',)),
         (
             'phases = ["c"]\nphases_from = "b"',
             (('pr-c', 'c', ('pr-b',)), ('pr-a', 'a'), ('pr-b', 'b')),
+            ('c', 'b'),
         ),
-        ('phases_from = "b"', (('pr-e', 'b', ('pr-b',)), ('pr-a', 'a'), ('pr-b', 'b'))),
+        (
+            'phases_from = "b"',
+            (('pr-e', 'c', ('pr-b',)), ('pr-a', 'a'), ('pr-b', 'b'), ('pr-c', 'c')),
+            ('b', 'c'),
+        ),
         # A reached PR that runs before the named phase: its red is loud.
-        ('phases_from = "b"', (('pr-a', 'a'), ('pr-b', 'b', ('pr-c',)), ('pr-c', 'c'))),
+        (
+            'phases_from = "b"',
+            (('pr-a', 'a'), ('pr-b', 'b', ('pr-c',)), ('pr-c', 'c')),
+            ('b', 'c'),
+        ),
     ],
     ids=['follows nothing reached', 'listed', 'shared tag', 'reached runs earlier'],
 )
 def test_phases_from_loads_when_no_follower_goes_ungated(
-    check: str, prs: tuple[tuple[str, str, tuple[str, ...]], ...]
-) -> None:
-    text = _graph_file(check, *prs)
-
-    assert load_series(text).checks[0].phases == load_gate_spec(text).checks[0].phases
-
-
-@pytest.mark.parametrize(
-    'prs',
-    [
-        (('pr-a', 'a', ('pr-x',)), ('pr-x', 'a', ('pr-a',)), ('pr-b', 'b')),
-        (('pr-a', 'a', ('pr-a',)), ('pr-b', 'b')),
-        (('pr-a', 'a', ('ghost',)), ('pr-b', 'b')),
-        (('pr-b', 'a'), ('pr-b', 'b')),
-    ],
-    ids=['cycle', 'itself', 'unknown id', 'duplicate id'],
-)
-def test_the_gate_loader_leaves_a_broken_graph_to_who_refuses_it(
+    check: str,
     prs: tuple[tuple[str, str] | tuple[str, str, tuple[str, ...]], ...],
+    expected: tuple[str, ...],
 ) -> None:
-    assert load_gate_spec(_graph_file('phases_from = "b"', *prs)).checks[0].phases == ('b',)
-
-
-def test_a_cycle_that_follows_a_reached_pr_ends_in_the_refusal() -> None:
-    text = _graph_file(
-        'phases_from = "b"',
-        ('pr-x', 'x', ('pr-y', 'pr-b')),
-        ('pr-y', 'x', ('pr-x',)),
-        ('pr-b', 'b'),
-    )
-
-    with pytest.raises(SpecError, match="follows 'pr-b'"):
-        load_gate_spec(text)
+    assert _resolved(_graph_file(check, *prs)) == (expected, expected)
 
 
 def test_an_unknown_depends_on_id_is_still_the_series_loader_s_to_refuse() -> None:
@@ -1664,6 +1647,13 @@ def _pr_graphs(draw: st.DrawFn) -> tuple[str, str]:
 
 @settings(max_examples=300)
 @given(_pr_graphs())
+# A PR written first that a run puts after a reached one: drawn only by chance.
+@example(
+    (
+        _graph_file('phases_from = "b"', ('pr-0', 'c', ('pr-2',)), ('pr-1', 'a'), ('pr-2', 'b')),
+        'b',
+    )
+)
 def test_no_pr_that_runs_after_the_named_phase_is_ungated(drawn: tuple[str, str]) -> None:
     text, start = drawn
     try:
@@ -1700,3 +1690,134 @@ def test_a_blank_pr_phase_is_not_a_known_tag() -> None:
     text = _graph_file('phases_from = "b"', ('pr-blank', ' '), ('pr-b', 'b'))
 
     assert load_gate_spec(text).pr_phases == ('b',)
+
+
+# --- phases_from: a misspelt tag in another check ------------------------------------------
+
+
+def _with_a_misspelt_tag(later: str = 'phases_from = "z"') -> str:
+    """Three checks and two PRs; ``api-contract`` lists a tag no PR declares."""
+    checks = ''.join(
+        f'[[checks]]\nname = "{name}"\nrun = "true"\nblocking = true\n{extra}\n'
+        for name, extra in (('suite', ''), ('api-contract', 'phases = ["apii"]'), ('later', later))
+    )
+    head = VALID_TOML.split('[[checks]]')[0]
+    return head + checks + _pr_tables(('pr-api', 'api'), ('pr-z', 'z'))
+
+
+def test_the_gate_loader_refuses_a_tag_no_pr_declares_in_pre_flight_s_words() -> None:
+    """The phases of ``[[prs]]`` are known to the gate with ``phases_from``, so asking for
+    ``api`` would run ``suite`` alone and be green, the misspelt check never missed."""
+    [problem] = check_phases(load_series(_with_a_misspelt_tag()))
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(_with_a_misspelt_tag())
+
+    assert str(refused.value) == f"[[checks]] 'api-contract': {problem.message}"
+    assert "phases ['apii'] match no [[prs]].phase" in problem.message
+    assert 'declared phases: api, z' in problem.message
+
+
+def test_a_misspelt_tag_of_the_check_with_phases_from_is_told_as_such() -> None:
+    """Told before the followers: the tag is the fault, not the PR it would leave out."""
+    text = _graph_file(
+        'phases = ["apii"]\nphases_from = "z"', ('pr-api', 'api', ('pr-z',)), ('pr-z', 'z')
+    )
+
+    with pytest.raises(SpecError, match=r"phases \['apii'\] match no \[\[prs\]\]\.phase"):
+        load_gate_spec(text)
+
+
+def test_without_phases_from_the_gate_loader_judges_no_tag_against_the_prs() -> None:
+    text = _with_a_misspelt_tag(later='phases = ["z"]')
+
+    assert load_gate_spec(text).checks[1].phases == ('apii',)
+
+
+# --- phases_from: the graph of [[prs]] is judged first -------------------------------------
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+@pytest.mark.parametrize(
+    ('check', 'prs', 'said'),
+    [
+        (
+            'phases_from = "b"',
+            (('pr-a', 'a', ('pr-x',)), ('pr-x', 'a', ('pr-a',)), ('pr-b', 'b')),
+            "dependency cycle among PRs: ['pr-a', 'pr-x']",
+        ),
+        (
+            'phases_from = "b"',
+            (('pr-a', 'a', ('pr-a',)), ('pr-b', 'b')),
+            "dependency cycle among PRs: ['pr-a']",
+        ),
+        (
+            'phases_from = "b"',
+            (('pr-x', 'x', ('pr-y', 'pr-b')), ('pr-y', 'x', ('pr-x',)), ('pr-b', 'b')),
+            "dependency cycle among PRs: ['pr-x', 'pr-y']",
+        ),
+        ('phases_from = "b"', (('pr-b', 'a'), ('pr-b', 'b')), "duplicate PR id 'pr-b'"),
+        # Before anything is resolved: the value of phases_from is not looked at yet.
+        (
+            'phases_from = "nowhere"',
+            (('pr-a', 'a', ('pr-a',)), ('pr-b', 'b')),
+            "dependency cycle among PRs: ['pr-a']",
+        ),
+    ],
+    ids=['cycle', 'itself', 'cycle after a reached PR', 'duplicate id', 'before the value'],
+)
+def test_a_broken_graph_is_refused_before_phases_from_is_resolved(
+    load: Callable[[str], object],
+    check: str,
+    prs: tuple[tuple[str, str] | tuple[str, str, tuple[str, ...]], ...],
+    said: str,
+) -> None:
+    with pytest.raises(SpecError) as refused:
+        load(_graph_file(check, *prs))
+
+    assert str(refused.value) == said
+
+
+def test_a_misspelt_id_in_depends_on_is_refused_by_the_gate_loader() -> None:
+    """Read as no dependency, it made a follower invisible and the gate green."""
+    text = _graph_file('phases_from = "b"', ('pr-c', 'c', ('pr-bee',)), ('pr-b', 'b'))
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert str(refused.value) == "PR 'pr-c': unknown dependency 'pr-bee'"
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_without_phases_from_a_cycle_loads(load: Callable[[str], object]) -> None:
+    """A series with one stays a ``dag`` problem of pre-flight; a gate does not look."""
+    load(_graph_file('', ('pr-a', 'a', ('pr-b',)), ('pr-b', 'b', ('pr-a',))))
+
+
+# --- phases_from: what a follower is told, and who it is refused for -----------------------
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_follower_with_a_blank_phase_is_told_to_give_it_one(
+    load: Callable[[str], object],
+) -> None:
+    text = _graph_file('phases_from = "b"', ('pr-blank', ' ', ('pr-b',)), ('pr-b', 'b'))
+
+    with pytest.raises(SpecError) as refused:
+        load(text)
+
+    message = str(refused.value)
+    assert "[[prs]] 'pr-blank' has a blank phase; give it one" in message
+    assert 'Move' not in message
+    assert 'list' not in message
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_check_that_does_not_block_refuses_no_follower(load: Callable[[str], object]) -> None:
+    """A red of it stops no integration, so no PR is left ungated by it."""
+    prs = (('pr-c', 'c', ('pr-b',)), ('pr-a', 'a'), ('pr-b', 'b'))
+    text = _graph_file('phases_from = "b"', *prs).replace(
+        'name = "later"\nrun = "true"\nblocking = true',
+        'name = "later"\nrun = "true"\nblocking = false',
+    )
+
+    assert load(text).checks[0].phases == ('b',)
