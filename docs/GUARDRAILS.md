@@ -106,9 +106,9 @@ git invocation carries the hermetic flags (`core.fsmonitor=false`,
 *Why:* under a stdio MCP server, a child that inherits the JSON-RPC stdin — or a
 git background daemon holding an inherited pipe — hangs the client forever.
 
-*Enforced by:* per-site discipline at the five launch sites (`interface/proc.py`
-for gate checks and the kill helper, `interface/git.py`, `interface/scaffold.py`,
-`interface/headless_spawn.py`, `interface/hook_guard.py`). The first four are
+*Enforced by:* per-site discipline at the six launch sites (`interface/proc.py`
+for gate checks and the kill helper, `interface/git.py`, `interface/tree_probe.py`, `interface/scaffold.py`,
+`interface/headless_spawn.py`, `interface/hook_guard.py`). The first five are
 verified end-to-end by `tests/test_mcp_stdio_integration.py`, which drives the tools
 over a real stdio server subprocess and asserts they return; the guard runs as a hook
 script, not under the server, and `tests/test_hook_guard.py` runs the script as a

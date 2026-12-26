@@ -400,6 +400,17 @@ def test_a_later_green_on_one_platform_does_not_hide_a_red_on_another() -> None:
     assert check.decided.platform == 'win32'
 
 
+@pytest.mark.parametrize(('linux', 'decided'), [(10, 'win32'), (12, 'linux')])
+@pytest.mark.parametrize('passed', [False, True])
+def test_of_platforms_that_stand_alike_the_latest_result_is_reported(
+    linux: int, decided: str, passed: bool
+) -> None:
+    entry = _entry(_A, passed)
+    check = _only(cover([_A], [_gate(entry, at=linux), _gate(entry, at=11, on='win32')], _TREE))
+    assert check.decided is not None
+    assert check.decided.platform == decided
+
+
 def test_a_verdict_from_another_definition_does_not_count_and_is_told() -> None:
     before = replace(_A, run='run a, once')
     check = _only(cover([_A], [_gate(_entry(before))], _TREE))
@@ -451,6 +462,13 @@ def test_a_later_gate_on_the_same_platform_replaces_a_lost_result() -> None:
     check = _only(cover([_A], [_cut(10), _gate(_entry(_A), at=11)], _TREE))
     assert check.state == 'green'
     assert check.note is None
+
+
+@pytest.mark.parametrize('flip', [False, True])
+def test_the_latest_of_two_lost_results_has_to_be_replaced(flip: bool) -> None:
+    cuts = [_cut(10), _cut(12)]
+    gates = [*(cuts[::-1] if flip else cuts), _gate(_entry(_A), at=11)]
+    assert _only(cover([_A], gates, _TREE)).state == 'never_run'
 
 
 def test_a_later_gate_on_another_platform_does_not() -> None:
