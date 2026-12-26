@@ -162,6 +162,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **`--phase` and `--check` say what they do in `convoy gate --help`, and `--phase` in `convoy verify
+  --help` (CONV-B95).** The text was written and never shown, for `--phase` since it exists; the
+  options themselves worked.
 - **An agent spawn that times out always ends (CONV-B89).** After killing a timed-out agent, a run
   waited for the agent's output to end, with no limit. A process the kill did not reach keeps that
   output open, so the run stood still for as long as that process lived. The spawn now waits the way

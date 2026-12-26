@@ -499,7 +499,7 @@ def gate(
         Path | None, typer.Option('--workspace', '-w', help=_WORKSPACE_HELP)
     ] = None,
     phase: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             '--phase',
             help=(
@@ -511,10 +511,9 @@ def gate(
                 'silently narrowed to a green.'
             ),
         ),
-    ]
-    | None = None,
+    ] = None,
     check: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             '--check',
             metavar='NAME',
@@ -525,8 +524,7 @@ def gate(
                 '(usage).'
             ),
         ),
-    ]
-    | None = None,
+    ] = None,
     json_summary: Annotated[
         bool,
         typer.Option(
@@ -822,7 +820,7 @@ def verify(
         ),
     ] = None,
     phase: Annotated[
-        list[str],
+        list[str] | None,
         typer.Option(
             '--phase',
             help=(
@@ -831,8 +829,7 @@ def verify(
                 'Without it, every blocking check of the file.'
             ),
         ),
-    ]
-    | None = None,
+    ] = None,
     workspace: Annotated[
         Path | None, typer.Option('--workspace', '-w', help=_WORKSPACE_HELP)
     ] = None,
