@@ -22,6 +22,7 @@ from convoy.core.spec import (
     SpecError,
     load_gate_spec,
     load_series,
+    lookalike_phase_advisories,
     unread_key_advisories,
 )
 from convoy.interface.drivers.headless import (
@@ -359,8 +360,9 @@ def validate(
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
     would refuse while a check is scoped, a top-level name or check key convoy does not
-    read) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the
-    exit stays 0, because an advisory describes an unusual series, not an invalid one.
+    read, and with ``phases_from`` phases that differ only in case or end spaces) print to
+    stderr and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0,
+    because an advisory describes an unusual series, not an invalid one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
     input ``convoy gate`` accepts — is validated as the gate it is rather than rejected
@@ -386,9 +388,17 @@ def validate(
         _validate_gate_only_or_exit(text, workspace, series_error, series_file)
         return
     report = preflight(series, _workspace_or_exit(workspace))
-    # The unread keys and the unlisted phases are said here alone, not by the pre-flight, so
-    # no run report has them.
-    advisories = (*unread_key_advisories(text), *report.advisories, *unlisted_phases(series))
+    # The unread keys, the look-alike phases and the unlisted ones are said here alone, not by
+    # the pre-flight, so no run report has them.
+    rows = [(pr.id, pr.phase) for pr in series.prs]
+    # Look-alike phases matter where the gate knows the phases of [[prs]]: with phases_from.
+    alike = lookalike_phase_advisories(rows) if series.pr_phases else ()
+    advisories = (
+        *unread_key_advisories(text),
+        *alike,
+        *report.advisories,
+        *unlisted_phases(series),
+    )
     if advisories:
         say(format_advisories(advisories))
     if not report.clean:
@@ -484,7 +494,8 @@ def gate(
             '--phase',
             help=(
                 'Run the checks a PR carrying this phase tag would be gated on — the '
-                'unscoped checks plus the ones scoped to it. Repeatable (tags union). '
+                'unscoped checks plus the ones scoped to it. Repeatable: the tags union, '
+                'and a tag no blocking check covers is refused. '
                 'Without it and without --check, the whole gate runs. A tag that no check '
                 'declares, nor [[prs]] in a file with phases_from, is refused (usage), not '
                 'silently narrowed to a green.'
@@ -806,7 +817,8 @@ def verify(
             '--phase',
             help=(
                 'Ask only about the checks a PR carrying this phase tag is gated on. '
-                'Repeatable (tags union). Without it, every blocking check of the file.'
+                'Repeatable: the tags union, and a tag no blocking check covers is refused. '
+                'Without it, every blocking check of the file.'
             ),
         ),
     ]

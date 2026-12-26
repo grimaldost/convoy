@@ -1570,6 +1570,7 @@ def test_a_pr_that_follows_a_reached_one_without_being_gated_is_refused(
     assert "Move the [[prs]] table of 'pr-c' after that of 'pr-b'" in message
     assert "list 'c' in the check's phases" in message
     assert "drop phases_from and list the wanted tags in 'phases'" in message
+    assert "the gate then forgets that PR's phase unless a check lists it" in message
 
 
 @pytest.mark.parametrize('load', [load_series, load_gate_spec])
@@ -1628,8 +1629,12 @@ def test_an_unknown_depends_on_id_is_still_the_series_loader_s_to_refuse() -> No
 
 
 @st.composite
-def _pr_graphs(draw: st.DrawFn) -> tuple[str, str]:
-    """A file with an acyclic ``[[prs]]`` graph in any file order, and the phase named."""
+def _pr_graphs(draw: st.DrawFn) -> tuple[str, str, str]:
+    """A file with an acyclic ``[[prs]]`` graph in any file order, and the phase named.
+
+    The third part is what its refusal must say when it has to be refused; a drawn file may
+    load or not, so it is empty.
+    """
     count = draw(st.integers(min_value=1, max_value=6))
     phases = draw(st.lists(st.sampled_from('abcd'), min_size=count, max_size=count))
     # An edge goes from a lower rank to a higher one, whatever the order of the file.
@@ -1642,7 +1647,7 @@ def _pr_graphs(draw: st.DrawFn) -> tuple[str, str]:
     start = draw(st.sampled_from(phases))
     listed = draw(st.lists(st.sampled_from(phases), unique=True, max_size=2))
     written = ', '.join(f'"{phase}"' for phase in listed)
-    return _graph_file(f'phases = [{written}]\nphases_from = "{start}"', *prs), start
+    return _graph_file(f'phases = [{written}]\nphases_from = "{start}"', *prs), start, ''
 
 
 @settings(max_examples=300)
@@ -1652,10 +1657,15 @@ def _pr_graphs(draw: st.DrawFn) -> tuple[str, str]:
     (
         _graph_file('phases_from = "b"', ('pr-0', 'c', ('pr-2',)), ('pr-1', 'a'), ('pr-2', 'b')),
         'b',
+        "follows 'pr-2'",
     )
 )
-def test_no_pr_that_runs_after_the_named_phase_is_ungated(drawn: tuple[str, str]) -> None:
-    text, start = drawn
+def test_no_pr_that_runs_after_the_named_phase_is_ungated(drawn: tuple[str, str, str]) -> None:
+    text, start, refusal = drawn
+    if refusal:
+        with pytest.raises(SpecError, match=refusal):
+            load_series(text)
+        return
     try:
         series = load_series(text)
     except SpecError:
@@ -1713,18 +1723,70 @@ def test_the_gate_loader_refuses_a_tag_no_pr_declares_in_pre_flight_s_words() ->
         load_gate_spec(_with_a_misspelt_tag())
 
     assert str(refused.value) == f"[[checks]] 'api-contract': {problem.message}"
-    assert "phases ['apii'] match no [[prs]].phase" in problem.message
-    assert 'declared phases: api, z' in problem.message
+    assert "phases ['apii'] match no [[prs]].phase of this file" in problem.message
+    assert 'correct the spelling, or declare a [[prs]] with that phase' in problem.message
+    assert "declared phases: 'api', 'z'" in problem.message
 
 
-def test_a_misspelt_tag_of_the_check_with_phases_from_is_told_as_such() -> None:
+@pytest.mark.parametrize(
+    ('listed', 'gates_nothing'),
+    [('["apii"]', True), ('["apii", "z"]', False)],
+    ids=['no phase of the check exists', 'one of them does'],
+)
+def test_a_check_is_said_to_gate_nothing_only_when_none_of_its_phases_exists(
+    listed: str, gates_nothing: bool
+) -> None:
+    text = _with_a_misspelt_tag(later='phases_from = "z"').replace('["apii"]', listed)
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert ('would gate nothing' in str(refused.value)) is gates_nothing
+
+
+def test_the_phases_in_the_refusal_are_told_apart_by_their_spaces() -> None:
+    text = _from_file(
+        'phases_from = "z"\n[[checks]]\nname = "api"\nrun = "true"\nblocking = true\n'
+        'phases = ["api"]',
+        (('pr-api', 'api '), ('pr-z', 'z')),
+    )
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert "phases ['api'] match no [[prs]].phase" in str(refused.value)
+    assert "declared phases: 'api ', 'z'" in str(refused.value)
+
+
+def test_a_file_without_prs_is_told_so_before_any_tag_is_judged() -> None:
+    text = _from_file(
+        'phases_from = "api"\n[[checks]]\nname = "contract"\nrun = "true"\nblocking = true\n'
+        'phases = ["api"]',
+        prs=(),
+    )
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert "[[checks]] 'later'" in str(refused.value)
+    assert 'the file has no [[prs]]' in str(refused.value)
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_a_misspelt_tag_of_the_check_with_phases_from_is_told_as_such(
+    load: Callable[[str], object],
+) -> None:
     """Told before the followers: the tag is the fault, not the PR it would leave out."""
     text = _graph_file(
         'phases = ["apii"]\nphases_from = "z"', ('pr-api', 'api', ('pr-z',)), ('pr-z', 'z')
     )
 
-    with pytest.raises(SpecError, match=r"phases \['apii'\] match no \[\[prs\]\]\.phase"):
-        load_gate_spec(text)
+    with pytest.raises(SpecError) as refused:
+        load(text)
+
+    message = str(refused.value)
+    assert "[[checks]] 'later': phases ['apii'] match no [[prs]].phase" in message
+    assert 'would gate nothing' not in message
 
 
 def test_without_phases_from_the_gate_loader_judges_no_tag_against_the_prs() -> None:

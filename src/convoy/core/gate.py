@@ -237,7 +237,8 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
     boundary: no tags selects the whole tuple (the whole gate), and one tag selects
     exactly what :func:`checks_for` selects for a PR carrying it — the unscoped checks
     plus the ones scoped to that tag. Several tags union, so an invocation can stand in
-    for a span of phases at once. Selecting nothing is possible here too; the *caller*
+    for a span of phases at once (the gate-only service also judges each tag by itself,
+    ``gate_service.select_checks``). Selecting nothing is possible here too; the *caller*
     decides what an empty selection means, and the gate-only service refuses it
     (fail-closed) where the per-PR run deliberately does not.
     """

@@ -97,8 +97,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   check reaches would go without that check: a run would integrate it after the check began to
   hold. The gate also knows every phase `[[prs]]` declares, so `--phase` with one that no check
   lists runs the unscoped checks, as a run does for that PR; for the same reason the gate then
-  refuses a check that lists a tag no `[[prs]]` declares, as pre-flight does. A phase asked for
-  that no check covers is named in the refusal. An earlier convoy does not read the key: it
+  refuses a check that lists a tag no `[[prs]]` declares, as pre-flight does, with the ways out,
+  and both loaders do for the check that carries the key. Phases of `[[prs]]` that differ only in
+  case or in end spaces get a `spec` advisory. An earlier convoy does not read the key: it
   runs such a check after every PR, or only for the `phases` it also lists.
   `convoy gate --check <name>`, repeatable, and `checks` over `convoy_gate` run the named
   checks alone, in declaration order, under the same guards. A name no check has, and a name
@@ -144,6 +145,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Changed
 
+- **(consumer-affecting) Each phase asked for needs a blocking check of its own (CONV-B95).**
+  `--phase a --phase b`, `phases=['a', 'b']` and `[convoy-phase: a, b]` ran the union of their
+  checks and judged it as one, so a phase no blocking check covers passed unseen beside one that
+  was covered. The gate is now refused (exit 3) naming every such phase, whether it has no check
+  or only advising ones, as each is refused when asked alone; `convoy verify --phase` refuses the
+  same way. A request an earlier convoy answered green can now be refused.
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
   because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,

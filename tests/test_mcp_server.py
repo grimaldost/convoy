@@ -1592,3 +1592,40 @@ def test_convoy_gate_refuses_a_misspelt_tag_in_a_file_with_phases_from(tmp_path:
 
     assert (result['outcome'], result['error_kind']) == ('usage', 'spec')
     assert "phases ['apii'] match no [[prs]].phase" in result['error']
+    assert 'correct the spelling, or declare a [[prs]] with that phase' in result['error']
+
+
+_PRS_A_B = '[[prs]]\nid = "pr-a"\nphase = "a"\n[[prs]]\nid = "pr-b"\nphase = "b"\n'
+
+
+def test_convoy_gate_judges_each_phase_asked_for_by_itself(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        '[series]\nid = "mcp-gate"\n'
+        '[[checks]]\nname = "later"\nrun = "exit 0"\nblocking = true\nphases_from = "b"\n'
+        + _PRS_A_B,
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(
+        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a', 'b'])
+    )
+
+    assert (result['outcome'], result['error_kind']) == ('usage', 'spec')
+    assert "no check covers phase 'a'" in result['error']
+
+
+def test_convoy_gate_says_what_leaving_a_pr_out_on_purpose_costs(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        '[series]\nid = "mcp-gate"\n'
+        '[[checks]]\nname = "later"\nrun = "exit 0"\nblocking = true\nphases_from = "b"\n'
+        '[[prs]]\nid = "pr-c"\nphase = "c"\ndepends_on = ["pr-b"]\n'
+        '[[prs]]\nid = "pr-b"\nphase = "b"\n',
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), series_file=str(series_file)))
+
+    assert result['outcome'] == 'usage'
+    assert "the gate then forgets that PR's phase" in result['error']

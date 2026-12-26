@@ -124,7 +124,8 @@ with the `run_id` it returns.
   Convoy writes nothing in it, unless `CONVOY_HOME` lies there, creates no branch and does not
   lock it.
 - `phases`, `checks` (default `[]`) — what to run; both empty runs the whole gate. Phase
-  tags run what a PR carrying them would be gated on. Check names (CLI `--check`, repeatable)
+  tags run what a PR carrying them would be gated on; each needs a blocking check of its own.
+  Check names (CLI `--check`, repeatable)
   run those alone, each once, in file order, with the same guards, and the result says
   `partial: true`. An unknown tag or name, or a name with a tag, is a usage refusal.
 - `log_dir` (default: a new folder in `$CONVOY_GATE_LOG_ROOT`, else in the system's temporary
@@ -336,7 +337,8 @@ gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 Windows, `/bin/sh` elsewhere — the host's `bash`, `LANG`, `LC_ALL` and `LC_CTYPE`, `null`
 when absent or unset, and its system: `linux`, `win32`), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
-`spec` for a top-level name or check key convoy does not read, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
+`spec` for a top-level name or check key convoy does not read, or `[[prs]]` phases that differ only
+in case or end spaces, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
 launcher (not when every check sets its own `PATH`) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing; `slot` for a gate that ran without a slot
@@ -549,7 +551,7 @@ asked a question, and an invocation that cannot produce a meaningful answer is r
 (`outcome: "usage"`) rather than answered. The refusals, beside that of a `log_dir` that
 cannot be used: a phase tag or check name the gate does not know (a typo must not silently
 narrow the gate and go green); a check name with a phase tag (neither selection would say
-which one decided); a selection with no blocking check (nothing in it can say no, so `completed`
+which one decided); a selection, or a phase of it, with no blocking check (nothing can say no, so `completed`
 would assure nothing — inside a series the same condition is the author's declared
 choice and pre-flight merely advises); an empty selection; and a blocking independent
 check whose isolation is not backed (the run reports that identical defect at

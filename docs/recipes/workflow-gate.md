@@ -143,7 +143,8 @@ turn of the subagent's transcript, which is that prompt, and runs the checks a P
 tag would be gated on: the unscoped checks plus the checks scoped to the tag
 (`hook.parse_phase_markers`).
 
-- Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union.
+- Several tags: `[convoy-phase: api, cli]`, or several markers; the tags union, and each tag
+  needs a blocking check of its own, or the gate is refused.
 - No marker: the whole gate runs.
 - Use one distinct tag per task. The tag is also what lets you attribute a log line to a task
   afterwards, because the Workflow script is not handed the subagent's `agent_id`.

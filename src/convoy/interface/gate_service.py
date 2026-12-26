@@ -22,8 +22,9 @@ What a run leaves is a folder outside the workspace, and only for a caller that 
 Six invocations are refused before anything executes, all mapped to a ``usage``
 outcome rather than a verdict (:class:`~convoy.core.gate.GateUsageError` and its
 subclasses carry the reasons): an empty selection, a phase tag the gate does not know, a
-check name no check has, a check name together with a phase tag, a selection with no
-blocking check, and a blocking independent check whose isolation cannot be backed. The
+check name no check has, a check name together with a phase tag, a selection (or one of
+the phases asked for) with no blocking check, and a blocking independent check whose
+isolation cannot be backed. The
 common thread: a gate-only caller asked a question, and each of
 these is an invocation that cannot produce a meaningful answer — the run path handles
 the same conditions with pre-flight problems and author-declared advisories, which a
@@ -852,6 +853,35 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec='milliseconds')
 
 
+def _refuse_an_uncovered_phase(checks: Sequence[Check], phases: Sequence[str]) -> None:
+    """Refuse a selection by tags when a tag asked for has no blocking check.
+
+    Each tag is judged as if it were asked alone. What runs is the union of the tags' checks,
+    and a green for the union would say nothing of a tag that only the others' checks ran for.
+    """
+    bare: list[str] = []
+    advised: list[str] = []
+    for phase in dict.fromkeys(phases):
+        covering = checks_for_phases(checks, (phase,))
+        if not covering:
+            bare.append(phase)
+        elif not any(check.blocking for check in covering):
+            advised.append(phase)
+    if not bare and not advised:
+        return
+    said = []
+    if bare:
+        said.append(f'no check covers phase {", ".join(map(repr, bare))}')
+    if advised:
+        named = ', '.join(map(repr, advised))
+        said.append(f'no blocking check covers phase {named}, only advising ones')
+    refusal = AdvisoryOnlySelectionError if advised else EmptySelectionError
+    raise refusal(
+        f'{", and ".join(said)}, so a green would say nothing of it: a blocking check with no '
+        f'phases, or one that lists it, would cover it'
+    )
+
+
 def select_checks(
     spec: GateSpec, phases: tuple[str, ...], names: tuple[str, ...] = ()
 ) -> tuple[Check, ...]:
@@ -884,16 +914,11 @@ def select_checks(
             f'{", ".join(sorted(declared)) or "none"}) — the gate you named cannot run, '
             f'and a green from the remaining checks would look gated while it never was'
         )
+    _refuse_an_uncovered_phase(spec.checks, phases)
     selected = (
         checks_for_names(spec.checks, names) if names else checks_for_phases(spec.checks, phases)
     )
     if not selected:
-        if phases:
-            named = ', '.join(repr(phase) for phase in phases)
-            raise EmptySelectionError(
-                f'no check covers phase {named}, so nothing would run and a green would be '
-                f'vacuous; a blocking check with no phases, or one that lists it, would cover it'
-            )
         raise EmptySelectionError(
             f'the selection is empty ({len(spec.checks)} check(s) in the spec) — a green '
             f'verdict from zero checks would be vacuous, so it is refused'
@@ -931,12 +956,14 @@ def run_gate(
       ones are :func:`~convoy.core.gate.known_phases`) — the
       run-side pre-flight makes the same typo a blocking problem, because a check that
       never runs is worse than a missing one: the result still looks gated;
+    - a tag asked for that no blocking check covers, each tag judged by itself
+      (:class:`~convoy.core.gate.EmptySelectionError` when no such tag has a check at all,
+      else :class:`~convoy.core.gate.AdvisoryOnlySelectionError`);
     - a selection with no blocking check
       (:class:`~convoy.core.gate.AdvisoryOnlySelectionError`) — nothing selected can
       say no, so ``completed`` would be vacuous;
-    - an empty selection (:class:`~convoy.core.gate.EmptySelectionError`) — a tag only
-      ``[[prs]]`` declares, in a file with no unscoped check, or a directly constructed spec
-      with no check at all;
+    - an empty selection (:class:`~convoy.core.gate.EmptySelectionError`) — a directly
+      constructed spec with no check at all;
     - a blocking independent check whose isolation is not backed
       (:class:`~convoy.core.gate.IsolationRefusedError`) — the run reports this
       identical defect as a pre-flight problem; classifying it as a red would point a
@@ -1074,7 +1101,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     ``advisories`` is always present, empty when there is nothing to say — the same
     read-unconditionally guarantee every other convoy envelope gives — as located
     ``{kind, where, message}`` items: first those of kind ``spec``, the top-level names and
-    check keys convoy does not read (``GateSpec.advisories``); then
+    check keys convoy does not read and, with ``phases_from``, the ``[[prs]]`` phases that
+    differ only in case or end spaces (``GateSpec.advisories``); then
     :func:`~convoy.core.gate.shell_advisories` over the selected checks, of kind ``shell``;
     then those of kind ``record``: why a run has no folder, or which of its files are missing
     or incomplete; and last those about the machine's slots: of kind ``slot``, a wrong value in

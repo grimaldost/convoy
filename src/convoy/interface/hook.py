@@ -188,7 +188,8 @@ _APPEND_POLL_SECONDS = 0.01
 _REUSE_WINDOW_SECONDS = 3600
 
 # ``[convoy-phase: core]`` in the subagent's brief scopes the gate to that PR's checks —
-# the same selection ``convoy gate --phase core`` makes. Repeatable; tags union.
+# the same selection ``convoy gate --phase core`` makes. Repeatable; tags union, and each
+# needs a blocking check of its own (``gate_service.select_checks``).
 _PHASE_MARKER = re.compile(r'\[convoy-phase:\s*([^\]]+)\]')
 
 
