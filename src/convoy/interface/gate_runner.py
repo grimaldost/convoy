@@ -73,21 +73,6 @@ def gate_env(
     return {**kept, **set_by_file}
 
 
-def _require_encodable(set_by_file: Mapping[str, str]) -> None:
-    """Refuse a value this system's encoding cannot write, naming the variable alone.
-
-    On POSIX under a locale that is not UTF-8, starting the command would raise an error that
-    carries a part of the value.
-    """
-    for name, value in set_by_file.items():
-        try:
-            os.fsencode(value)
-        except UnicodeError:
-            raise OSError(
-                f'the env value of {name!r} cannot be written in the encoding of this system'
-            ) from None
-
-
 class GateRunner(Protocol):
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]: ...
 
@@ -143,9 +128,7 @@ class SubprocessGateRunner:
         return tuple(results)
 
     def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
-        set_by_file = dict(check.env)
-        _require_encodable(set_by_file)
-        env = gate_env(set_by_file=set_by_file)
+        env = gate_env(set_by_file=dict(check.env))
         started = time.monotonic()
         result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=env)
         duration_s = time.monotonic() - started

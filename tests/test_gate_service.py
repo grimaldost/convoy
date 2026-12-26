@@ -30,7 +30,7 @@ from convoy.core.gate import (
     UnknownPhaseError,
     repair_brief,
 )
-from convoy.core.spec import Check, GateSpec, SpecError
+from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface import gate_service
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_record import GateRecorder
@@ -1189,17 +1189,32 @@ def test_the_isolation_guard_is_asked_about_the_named_checks_alone(tmp_path: Pat
         run_gate(spec, tmp_path, names=('indep',))
 
 
-@pytest.mark.parametrize('set_to', [None, 'C.UTF-8'])
-def test_host_facts_read_the_locale_variables_as_set(
-    monkeypatch: pytest.MonkeyPatch, set_to: str | None
+@pytest.mark.parametrize('values', [(None, None, None), ('pt_BR.UTF-8', 'C', 'en_GB.UTF-8')])
+def test_host_facts_read_each_locale_variable_from_its_own(
+    monkeypatch: pytest.MonkeyPatch, values: tuple[str | None, ...]
 ) -> None:
-    for name in ('LANG', 'LC_ALL', 'LC_CTYPE'):
-        if set_to is None:
+    for name, value in zip(('LANG', 'LC_ALL', 'LC_CTYPE'), values, strict=True):
+        if value is None:
             monkeypatch.delenv(name, raising=False)
         else:
-            monkeypatch.setenv(name, set_to)
+            monkeypatch.setenv(name, value)
     facts = host_facts()
-    assert (facts.lang, facts.lc_all, facts.lc_ctype) == (set_to, set_to, set_to)
+    assert (facts.lang, facts.lc_all, facts.lc_ctype) == values
+
+
+def test_a_path_the_file_sets_leaves_no_wsl_bash_advisory_and_the_host_s_bash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``[env]`` counts as the check's own; ``environment.bash`` stays what the host has."""
+    bash = 'C:/Windows/System32/bash.exe'
+    _pin_host(monkeypatch, windows=True, bash=bash)
+    spec = load_gate_spec(
+        '[series]\nid = "s"\n[env]\nPath = "x"\n'
+        '[[checks]]\nname = "a"\nrun = "exit 0"\nblocking = true\n'
+    )
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    assert envelope['advisories'] == []
+    assert envelope['environment']['bash'] == bash
 
 
 # --- names, never values ------------------------------------------------------------------

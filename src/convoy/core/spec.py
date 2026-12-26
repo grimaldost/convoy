@@ -600,7 +600,7 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
     out-of-tree under that directory, and a check names them without baking one
     machine's path into the spec. An unset name is a ``SpecError`` naming the field and
     the variable, and so is a value carrying shell syntax (quotes, ``$``, ``;`` and the
-    like): the expansion is textual, into a string a shell will read, so the value must
+    like): the expansion is textual, into a string a shell reads or may read, so the value must
     be a path and nothing more.
     """
 
@@ -617,8 +617,8 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
         resolved = env[name]
         if _SHELL_SYNTAX.search(resolved):
             raise SpecError(
-                f'{where}: {key!r}: ${{{name}}} carries shell syntax and cannot be expanded '
-                f'into a command'
+                f'{where}: {key!r}: ${{{name}}} carries shell syntax, which no expanded value '
+                f'may hold'
             )
         return resolved
 
@@ -629,6 +629,20 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
 _ENV_NAME = re.compile('[A-Za-z_][A-Za-z0-9_]*')
 # Any ``${...}``, so that one which is not a ``${CONVOY_*}`` reference is seen.
 _ANY_REFERENCE = re.compile('[$][{]([^}]*)[}]')
+
+
+def _encodable(value: str) -> bool:
+    """Whether the system can write *value* into an environment.
+
+    Only a POSIX locale that is not UTF-8 cannot. Asked at load, since a check that could not
+    start would end a run after its agent was paid for. The error is not kept: it holds the
+    value.
+    """
+    try:
+        os.fsencode(value)
+    except UnicodeError:
+        return False
+    return True
 
 
 def _parse_env(
@@ -674,7 +688,10 @@ def _parse_env(
                     f'{table}: {name!r} holds a reference that is not expanded; only '
                     '${CONVOY_*} variables are'
                 )
-        parsed[name] = expand_env(value, env, table, name)
+        expanded = expand_env(value, env, table, name)
+        if not _encodable(expanded):
+            raise SpecError(f'{table}: {name!r} cannot be written in the encoding of this system')
+        parsed[name] = expanded
     return parsed
 
 
@@ -1068,7 +1085,9 @@ def _pr_table(pr: PR) -> dict[str, Any]:
 def dump_series(series: Series) -> str:
     """Serialize a ``Series`` back to TOML text.
 
-    Round-trips: ``load_series(dump_series(s)) == s`` for every valid ``s``.
+    Round-trips: ``load_series(dump_series(s)) == s`` for every valid ``s``, with one
+    exception: a value that expanded into another ``${...}`` (``$${CONVOY_X}`` where the
+    variable holds ``{a}``), which the dump writes as expanded and a load reads again.
     Optional ``None`` fields — on ``[governance]`` and on each ``[[prs]]`` table — are
     omitted (``tomli_w`` cannot encode ``None``) and re-parse as their ``None`` default.
     """

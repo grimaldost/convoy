@@ -2544,5 +2544,32 @@ def test_a_refused_env_value_is_in_no_output_of_gate_or_validate(tmp_path: Path,
     assert _PLANTED not in gated.stdout + gated.stderr
 
 
+def test_run_refuses_a_value_the_system_cannot_encode_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.fsencode
+
+    def fsencode(value: str) -> bytes:
+        if value == _PLANTED:
+            raise UnicodeEncodeError('ascii', value, 0, 1, 'ordinal not in range(128)')
+        return real(value)
+
+    monkeypatch.setattr(os, 'fsencode', fsencode)
+    started: list[object] = []
+    monkeypatch.setattr(cli, 'run_series_headless', lambda *args, **kwargs: started.append(args))
+    series = tmp_path / 'series.toml'
+    series.write_text(
+        _series_toml(tmp_path, tmp_path / 'out') + f'\n[env]\nTOKEN = "{_PLANTED}"\n',
+        encoding='utf-8',
+    )
+
+    result = runner.invoke(cli.app, ['run', str(series), '--workspace', str(tmp_path)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert started == []
+    assert "'TOKEN' cannot be written" in result.output
+    assert _PLANTED not in result.output
+
+
 def test_a_traceback_of_the_cli_would_show_no_local_values() -> None:
     assert cli.app.pretty_exceptions_show_locals is False

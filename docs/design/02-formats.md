@@ -454,8 +454,9 @@ env = { PYTHONHASHSEED = "0" }
   repeats an `[env]` name in another case, the file's entry is dropped on every platform.
 - **Values** are TOML strings without a NUL character. `${CONVOY_*}` expands in them as it
   does in `run`, with the same refusals: an unset name, and a variable that carries shell
-  syntax. `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set.
-  Any other `${...}` is refused.
+  syntax. It reads the environment convoy was started in, never a name that `[env]` sets.
+  `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set. Any other
+  `${...}` is refused.
 - **Messages.** A refused table is a `SpecError` that names the key and what is wrong, and
   never the value. It may name the `${CONVOY_*}` variable a value refers to, and quotes no
   other part of the value; a `${...}` that is not one is not quoted, since it may be part of a
@@ -473,8 +474,13 @@ env = { PYTHONHASHSEED = "0" }
 - **Trust.** Over `convoy_gate` and the hook, a discovered file that this machine does not
   trust runs nothing and applies nothing. `convoy gate` runs the spec it discovers, with its
   note, and applies its `env`.
-- On a POSIX system whose locale is not UTF-8, a value that its encoding cannot write ends the
-  gate before that check's command, as a usage failure that names the variable.
+- **The WSL `bash` advisory** speaks from the host's `PATH`, so it is not given when every
+  selected check sets its own `PATH`, in any spelling. `environment.bash` stays the host's.
+- **What the system can hold.** A value that its encoding cannot write, which takes a POSIX
+  locale that is not UTF-8, is refused when the file loads, as a `SpecError` that names the
+  variable, so that nothing has run. Linux limits one variable, name and value together, to
+  128 KiB, and Windows does not at that size: a longer one loads, and stops the gate when its
+  check starts.
 
 ## The record of a gate — the run folder
 

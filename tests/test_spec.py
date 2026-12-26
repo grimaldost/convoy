@@ -1,6 +1,7 @@
 """Tests for the series spec: parsing, the validation rules, and round-trip."""
 
 import json
+import os
 import tomllib
 import traceback
 from collections.abc import Callable
@@ -1231,6 +1232,8 @@ def test_a_convoy_reference_expands_and_other_shell_forms_stay(load: Callable) -
         f'${{CONVOY_X:-{_SECRET}}}',
         f'${{{_SECRET}}}',
         '${}',
+        '${a${CONVOY_X}}',
+        '${convoy_x}',
     ],
 )
 def test_any_other_reference_is_refused_without_being_quoted(load: Callable, value: str) -> None:
@@ -1241,10 +1244,10 @@ def test_any_other_reference_is_refused_without_being_quoted(load: Callable, val
         with pytest.raises(SpecError) as refused:
             load(text, env={'CONVOY_X': 'v', 'HOME': '/h'})
         message = str(refused.value)
-        assert 'TOKEN' in message
-        assert 'only ${CONVOY_*}' in message
         inside = value[value.index('${') + 2 : value.index('}')]
         assert not inside or inside not in message.replace('${CONVOY_*}', '')
+        assert 'TOKEN' in message
+        assert 'only ${CONVOY_*}' in message
 
 
 @pytest.mark.parametrize('load', _LOADERS)
@@ -1268,7 +1271,35 @@ def test_a_convoy_value_with_shell_syntax_is_refused_without_being_quoted(load: 
     assert 'TOKEN' in message
     assert '${CONVOY_DIR}' in message
     assert 'shell syntax' in message
+    assert 'into a command' not in message  # an env value goes into no command
     assert _SECRET not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_value_the_system_cannot_encode_is_refused_when_the_file_loads(
+    load: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found at load, so that no run has started an agent, or paid for one, before it is told."""
+    real = os.fsencode
+
+    def fsencode(value: str) -> bytes:
+        if 'cannot-encode' in value:
+            raise UnicodeEncodeError('ascii', value, 0, 1, 'ordinal not in range(128)')
+        return real(value)
+
+    monkeypatch.setattr(spec_module.os, 'fsencode', fsencode)
+    written = f'"{_SECRET}-cannot-encode"'
+    for where, text in (
+        ('[env]', _with_env(tail=f'\n[env]\nTOKEN = {written}\n')),
+        ('[[checks]][0].env', _with_env(check=f'env = {{ TOKEN = {written} }}')),
+        ('[[checks]][0].env', _with_env(check='env = { TOKEN = "${CONVOY_DIR}" }')),
+    ):
+        with pytest.raises(SpecError) as refused:
+            load(text, env={'CONVOY_DIR': f'{_SECRET}-cannot-encode'})
+        shown = ''.join(traceback.format_exception(refused.value))
+        assert f"{where}: 'TOKEN' cannot be written" in str(refused.value)
+        assert _SECRET not in shown
+        assert refused.value.__context__ is None
 
 
 def test_a_toml_error_on_an_env_line_does_not_quote_the_value() -> None:

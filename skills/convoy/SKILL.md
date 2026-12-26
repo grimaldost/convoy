@@ -329,7 +329,8 @@ when absent or unset), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
 `spec` for a key or table of the file that convoy does not read, such as `timeout_seconds` on a
 check, which changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL
-launcher and for a check whose command opens with `sh `, `bash ` or `env `; `record` for why
+launcher (not when every check sets its own `PATH`) and for a check whose command opens with
+`sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution) and `head`
 (the workspace's `HEAD` commit at gate time, `null` when there is no git work tree, no
