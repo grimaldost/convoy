@@ -657,32 +657,30 @@ def test_a_kill_command_that_never_ends_does_not_hold_the_spawn(
             agent.wait()
 
 
-def test_a_kill_that_cannot_start_leaves_the_spawn_its_result(
+def test_a_kill_that_cannot_start_ends_the_spawn_with_its_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The run then records what the agent spent, and that something of it is still there."""
-    over = tmp_path / 'over'
-    refuse_the_kill(monkeypatch)
-    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
-    with surviving_process(tmp_path) as survivor:
-        body = (
-            'import subprocess, time\n'
-            f'print({_result_line()!r}, flush=True)\n'
-            f'subprocess.run({survivor.exits!r}, shell=True)\n'
-            f'guard = time.monotonic() + {HANG_GUARD_SECONDS}\n'
-            f'while not os.path.exists({str(over)!r}) and time.monotonic() < guard:\n'
-            '    time.sleep(0.02)\n'
-        )
-        start_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
-        spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
-        try:
-            got = spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
-        finally:
-            over.touch()
+    """A check is a timeout then. The spawn is as it was, since the runner is frozen (ADR-0011)."""
+    real_popen = subprocess.Popen
+    agents: list[subprocess.Popen[bytes]] = []
 
-    assert (got.exit_code, got.classification) == (-1, 'infrastructure')
-    assert 'the agent or a process it started survived it' in got.diagnosis
-    assert got.economy.cost_usd == 0.0123
+    def popen(argv: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        agents.append(real_popen(argv, **kwargs))
+        return agents[-1]
+
+    body = f'import time\ntime.sleep({HANG_GUARD_SECONDS})\n'
+    spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(subprocess, 'Popen', popen)
+            refuse_the_kill(patched)
+            with pytest.raises(OSError, match='can be'):
+                spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
+        assert [agent.poll() for agent in agents] == [None]
+    finally:
+        for agent in agents:
+            kill_process_tree(agent.pid)
+            agent.wait()
 
 
 def test_a_process_ends_while_a_survivor_of_its_spawn_holds_the_output(tmp_path: Path) -> None:

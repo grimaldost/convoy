@@ -185,7 +185,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   It holds for `[governance]` and for a check. A larger number loaded; one too large for a wait then
   ended the gate in a traceback when the command had started already, and left the command running.
   `convoy run` reads the same table, so a series with such a value does not start, one that a longer
-  wait would have taken included.
+  wait would have taken included. Write 2592000 or less in its place.
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
   because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,
@@ -208,9 +208,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   timed out through a command of the system, which one short of memory may refuse to start. The gate
   then ended as a usage refusal, with no envelope. The check is now red and timed out as always, its
   first process is ended directly, and the next check runs. What that process had started may live
-  on, and the `detail` says so when it holds the check's output. An agent spawn of `convoy run` that
-  times out gets the same: its `infrastructure` result and what it spent are recorded, where the run
-  used to end with a usage error and the agent still alive.
+  on, and the `detail` says so when it holds the check's output. The checks of `convoy run` go
+  through the same runner and get the same. Its agent spawn, whose driver is frozen, is as it was:
+  the run ends with a usage error and the agent lives on.
 - **Phases that look alike are told apart in a refusal.** A letter of another alphabet can look like
   a Latin one, and the refusal showed the same word as asked for and as declared. A phase that is not
   plain ASCII is now followed by its escaped form.

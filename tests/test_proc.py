@@ -351,7 +351,7 @@ def test_a_kill_that_cannot_start_leaves_a_timeout_and_the_command_is_ended(
     let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
     child = _start([_PY, '-c', f'import time; time.sleep({HANG_GUARD_SECONDS * 2})'])
     try:
-        result = wait_with_timeout(child, 0.5)
+        result = wait_with_timeout(child, 0.5, raise_failed_kill=False)
         still_running = child.poll() is None
     finally:
         child.kill()

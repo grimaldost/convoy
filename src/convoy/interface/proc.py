@@ -220,7 +220,9 @@ def _ends_within(
     return True
 
 
-def wait_with_timeout(child: subprocess.Popen[bytes], timeout_seconds: float) -> ProcResult:
+def wait_with_timeout(
+    child: subprocess.Popen[bytes], timeout_seconds: float, *, raise_failed_kill: bool = True
+) -> ProcResult:
     """Collect ``child``'s output until it is over, or end it at ``timeout_seconds``.
 
     ``child`` leads a session (POSIX) or process group (Windows) of its own, and its stdout and
@@ -229,11 +231,15 @@ def wait_with_timeout(child: subprocess.Popen[bytes], timeout_seconds: float) ->
     child that exits while a descendant keeps its output open is therefore waited for like one
     that hangs.
 
-    When that takes longer than ``timeout_seconds`` the process tree is ended via
-    :func:`end_process_tree`, the output gets ``DRAIN_LIMIT_SECONDS`` to end, and what was
-    read by then is returned with ``exit_code=-1`` and ``timed_out=True``. ``survivor`` says
-    that the output was still open, or the child still alive, when the drain ended. Nothing
-    is looked for: a process that outlived the kill without holding the output is not noticed.
+    When that takes longer than ``timeout_seconds`` the process tree is killed, the output gets
+    ``DRAIN_LIMIT_SECONDS`` to end, and what was read by then is returned with ``exit_code=-1``
+    and ``timed_out=True``. ``survivor`` says that the output was still open, or the child still
+    alive, when the drain ended. Nothing is looked for: a process that outlived the kill without
+    holding the output is not noticed.
+
+    A kill that cannot start raises its ``OSError`` and leaves the child alive. That is what the
+    agent spawn of ``convoy run`` gets, whose driver is frozen (ADR-0011). A check passes
+    ``raise_failed_kill=False``: it is ended by :func:`end_process_tree`, and is a timeout.
     """
     assert child.stdout is not None
     assert child.stderr is not None
@@ -245,7 +251,10 @@ def wait_with_timeout(child: subprocess.Popen[bytes], timeout_seconds: float) ->
         # meet its pid in new hands. On POSIX the question is not asked: asking reaps the child,
         # and the group kill still reaches its descendants.
         if sys.platform != 'win32' or child.poll() is None:
-            end_process_tree(child)
+            if raise_failed_kill:
+                kill_process_tree(child.pid)
+            else:
+                end_process_tree(child)
         # The kill closes the pipes only when it reached every process that holds them.
         survivor = not _ends_within(child, (stdout, stderr), DRAIN_LIMIT_SECONDS)
         child.poll()  # reap a child that is dead while a survivor holds its output
@@ -293,4 +302,4 @@ def run_with_timeout(
         creationflags=creationflags,
         start_new_session=new_session,
     )
-    return wait_with_timeout(child, timeout_seconds)
+    return wait_with_timeout(child, timeout_seconds, raise_failed_kill=False)

@@ -1763,6 +1763,28 @@ run.
 
 **Effort** S · **Source** [review]
 
+### CONV-B98 — When an agent spawn times out and the kill command cannot start, the run ends with a usage error and the agent lives on.
+
+**Cause / evidence.** On Windows the kill is a program of its own (`taskkill`), which a system short of
+memory may refuse to start. `interface/proc.py::wait_with_timeout` then raises that `OSError` out of
+`HeadlessSpawn.spawn`: the run exits 3, the ledger names a spawn that started and nothing of what it
+spent, and the agent may still write in the workspace. A check in the same case is a red that timed
+out, in a gate and in a run, since the last change of this round; the spawn was left as it was, because
+the note of 2026-12-25 in ADR-0011 excepts its wait without a limit and nothing else. A test holds that.
+[review: 2026-12-26 reading of CONV-B90]
+
+**Change.** Give the spawn what a check has: `wait_with_timeout` ends the agent's first process directly
+and returns the timeout, so `spawn` returns its `infrastructure` result with what streamed, and a
+`diagnosis` that says when something survived. The run records it and halts as at any timeout of a
+spawn. It is the default of one parameter in `proc.py`, and nothing in `headless_spawn.py`.
+
+**Done when.** A spawn that times out while no kill command can start returns `infrastructure` with the
+cost that streamed before the limit, on Windows and on POSIX.
+
+**Status.** Proposed; not built. It waits for the owner's word on whether ADR-0011 excepts it.
+
+**Effort** S · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
