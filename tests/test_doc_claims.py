@@ -22,6 +22,7 @@ budget, which the guide states in its own header.
 
 import asyncio
 import functools
+import hashlib
 import json
 import os
 import re
@@ -621,14 +622,42 @@ def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth(
         '${CONVOY_*}',
         'as they are on disk',
         'belongs outside the workspace',
-        'line-ending conversion',
-        'out of reach or trusted by hash',
+        # Git converts wherever it checks out, a folder outside the workspace included.
+        'in any checkout, that of a held-out folder included',
+        '`-text`',
+        '`.gitattributes`',
+        'no checkout',
+        'convoy gate --trust` again',
+        'out of reach, or trusted by hash where the hash is enforced',
+        'and not in `convoy gate`',
+        'A change after that is not seen',
         '`independent_red`',
         'stays a refusal of the whole gate',
         'to put that file back as it was',
-        "The hook's log and a run's telemetry do not carry `pin_failed`",
+        "A run's telemetry does not carry `pin_failed`",
+        "shown a pinned file's path and both digests",
+        'does not look at pins',
     ):
         assert said in section, said
+    assert 'neither the conversion' not in section
+
+
+def test_the_command_the_formats_document_gives_for_a_digest_prints_it(tmp_path: Path) -> None:
+    section = _text('docs', 'design', '02-formats.md').split('## Pinned files', 1)[1]
+    given = re.search(r'python -c "([^"]+)" <file>', section)
+    assert given, 'the section gives no command'
+    file = tmp_path / 'helper.py'
+    file.write_bytes(b'VALUE = 1\r\n')
+    command = [sys.executable, '-c', given[1], str(file)]
+    printed = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    assert printed.strip() == hashlib.sha256(b'VALUE = 1\r\n').hexdigest()
+
+
+def test_the_recipe_sends_a_brief_that_is_the_operators_to_the_operator() -> None:
+    residual = _text('docs', 'recipes', 'workflow-gate.md').split('## A residual red', 1)[1]
+    flat = ' '.join(residual.split('\n## ', 1)[0].split())
+    assert '`Nothing here is for the implementer to repair`' in flat
+    assert 'goes to the operator' in flat
 
 
 @pytest.mark.parametrize(

@@ -264,11 +264,12 @@ and the result is a red of that check, with `pin_failed` true; the other checks 
 So a blocking red may now mean that a held-out file drifted, and not that the work is wrong. Such a
 red does not count towards `independent_red`, and `repair_brief` hands it to the operator: the
 implementer edits neither the file nor the pin. The exception is a file the implementer changed
-itself, which it is told to put back as it was. A gate-only caller tells such a red by `pin_failed`. The run's
-fix loop reads `blocking_red` alone. When its own spawn changed the file, an attempt can put it back;
-when something else did, the attempts are spent on a file that is not theirs to settle. A file outside
-the workspace that had drifted before is a pre-flight problem of kind `pins`, and the run does not
-start.
+itself, which it is told to put back as it was. A gate-only caller tells such a red by `pin_failed`,
+and the hook asks for no fix when there is no other. The run's fix loop reads `blocking_red` alone.
+When its own spawn changed the file, an attempt can put it back; when something else did, before the
+run or during it, the attempts are spent on a file that is not theirs to settle. The run does not look
+at pins before it starts, because it is frozen (ADR-0011): `convoy validate` finds a file outside the
+workspace that has drifted already.
 
 Unbacked isolation stays a usage refusal in the gate-only surfaces. A drifted helper is not one,
 because a refusal would cost the verdict of every other check too.

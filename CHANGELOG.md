@@ -40,11 +40,15 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   the gate changed and not that the work is bad: each check entry, and so each line of
   `results.jsonl`, gains `pin_failed`, such a red does not count towards `independent_red`, and
   `repair_brief` lists it for the operator, apart from what the implementer repairs; the one thing
-  it asks of the implementer is to put back a pinned file it changed itself. `convoy
-  validate` and the pre-flight of a run report a pin that fails on a file outside the workspace as a
-  problem of the new kind `pins`. `run` and `gate` apply pins alike. The formats document says what
-  each field means for a check that did not run, and that a pin is worth as much as the file that
-  holds it ([ADR-0014](docs/adr/0014-held-out-files-are-pinned-per-check.md)). An earlier convoy
+  it asks of the implementer is to put back a pinned file it changed itself. When no other blocking
+  red is there, neither header of `convoy hook` asks for a fix; `hook.log` has `pin_failed` for each
+  check of a gate that has pins. `convoy validate` reports a pin that fails on a file outside the
+  workspace with the new kind `pins`: a problem when the check blocks, an advisory when it does not.
+  `run` and `gate` apply pins alike, and a run does not look at them before its gate. The formats
+  document says what each field means for a check that did not run, what a pin is worth, and that git
+  may change a pinned file's line endings
+  ([ADR-0014](docs/adr/0014-held-out-files-are-pinned-per-check.md)). A check that already had a key
+  `pins`, ignored until now, has it applied, or refused when it is not such a table. An earlier convoy
   ignores the key.
 - **(consumer-affecting) A series can set the environment of its checks, and the envelope shows
   the locale (CONV-B86).** A check inherited whatever shell started the gate, so a locale or a

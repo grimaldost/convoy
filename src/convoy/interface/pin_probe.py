@@ -3,9 +3,10 @@
 A held-out check rests on more files than the one its command names, and one of them can
 change while the check keeps running and keeps its name. ``pins`` on a check says which bytes
 each of those files must hold. The runner asks :func:`pin_result` just before the command, so
-a file changed during the gate is seen too; when one is not as pinned the command does not run
-and the check is red. The red is about the check and not about the work, which
-``CheckResult.pin_failed`` says to whoever reads the verdict.
+a file an earlier check changed is seen too, and one changed after that, by the command itself
+included, is not. When one is not as pinned the command does not run and the check is red. The
+red is about the check and not about the work, which ``CheckResult.pin_failed`` says to whoever
+reads the verdict.
 """
 
 import hashlib
@@ -28,14 +29,14 @@ def pin_result(workspace: Path, check: Check) -> CheckResult | None:
         passed=False,
         detail=(
             f'pin failed: {"; ".join(failures)}. The check did not run; '
-            'restore the file, or pin it again.'
+            'the operator restores the file, or pins it again.'
         ),
         pin_failed=True,
     )
 
 
 def outside_pin_problem(workspace: Path, check: Check) -> str | None:
-    """What pre-flight says of the pins that fail on a file outside *workspace*, if any do.
+    """What ``validate`` says of the pins that fail on a file outside *workspace*, if any do.
 
     A file inside the workspace is left to the gate: the work may still have to write it.
     """
@@ -53,10 +54,17 @@ def outside_pin_problem(workspace: Path, check: Check) -> str | None:
 def _failures(workspace: Path, pins: Iterable[tuple[str, str]]) -> list[str]:
     """One phrase for each pinned file that is not as pinned, with the digest it should have."""
     told = [
-        (path, expected, _what_is_wrong(Path(workspace) / path, expected))
+        (_named(workspace, path), expected, _what_is_wrong(Path(workspace) / path, expected))
         for path, expected in pins
     ]
-    return [f'{path} (expected {expected}, {wrong})' for path, expected, wrong in told if wrong]
+    return [f'{named} (expected {expected}, {wrong})' for named, expected, wrong in told if wrong]
+
+
+def _named(workspace: Path, path: str) -> str:
+    """The path as the check writes it, and the place it stands for when it is relative."""
+    if Path(path).is_absolute():
+        return path
+    return f'{path}, looked for at {(Path(workspace) / path).absolute()}'
 
 
 def _what_is_wrong(file: Path, expected: str) -> str:
