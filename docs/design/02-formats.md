@@ -25,15 +25,23 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** A top-level key or table that is not in the table above, or
-a key of a `[[checks]]` table that is not, is not refused: the file loads and runs as if it
-were absent. `convoy gate`, `convoy_gate` and `convoy validate` tell each one in an advisory
+a key of a `[[checks]]` table that is not, is not refused for that: a file that is accepted
+otherwise loads and runs as if it were absent. A required table under a mistyped name and under
+no right one (`[[check]]` with no `[[checks]]`, or `[gouvernance]` for `[governance]` in a
+series) is refused as missing, with no suggestion; a `[[check]]` beside `[[checks]]` is not run.
+`convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in an advisory
 of kind `spec`, with the nearest known name when one is close; for `timeout_seconds` on a
 check it says that a check has no limit of its own and that `[governance] timeout_seconds`
 sets it for all. The gate envelope lists them before its `shell` advisories, `convoy gate`
 and `convoy validate` print them on stderr, and they change no verdict and no exit code.
-The brief envelope, the hook's output and a run's report do not carry them. Keys inside
-`[series]`, `[governance]` and `[[prs]]` get no such advisory; under `[governance]` the series
-loader, which `validate` and `run` use, refuses an unknown key, and the gate loader ignores it.
+The brief envelope, the hook's output and a run's report do not carry them, and neither does a
+refusal, whose usage envelope has no advisories. So a check that says `phase = "core"` where
+`phases` was meant, in a gate asked for that phase, is answered by the refusal of the phase
+alone: `convoy gate` has named the key on stderr, and `convoy_gate` names it nowhere. Keys inside
+`[series]`, `[branches]`, `[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such
+advisory. Under `[governance]`, a full series with an unknown key is refused by `validate` and
+`run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
+`gate` ignores it in a full series too.
 
 `spec_path` / `spec_sha256` are the **spec pin**: the repo-relative path of the spec this
 series was decomposed from, and the SHA-256 of its contents at that moment. Optional, and
@@ -106,26 +114,40 @@ Per-PR governance follows four rules:
   checks that failed it.
 - **`phases_from = "<phase>"` stands for that phase and the ones after it.** It means the
   named phase and the phase of every `[[prs]]` table after the first one carrying it, **in
-  the order of the file**. A run executes PRs in `depends_on` order, so a series whose file
-  order goes against its dependencies would gate a PR on a phase that has not landed. A check
-  is selected by tag, so an earlier PR carrying the same tag as a later one is gated too. Both
+  the order of the file** (the tables it *reaches*). A run executes PRs in `depends_on` order,
+  so a PR written before them may still run after one of them. When such a PR, directly or
+  through others, depends on a reached one and the check does not gate its phase, it would be
+  integrated without the check: the file is refused at load, naming the check, the PR and the
+  reached PR it follows. Move its table after that one, or list its phase in `phases`. The
+  opposite case is allowed: a reached PR that `depends_on` runs before the named phase is
+  still gated, and is red there if the phase has not landed. A cycle or an unknown id is
+  left to who refuses it. A check is selected by tag, so an earlier PR carrying the same tag
+  as a later one is gated too. Both
   loaders resolve it when the file loads, into the check's `phases`: the listed tags first,
   then the others in file order, without repeats. Selection, the envelope and the hook see
   `phases` alone, and a dumped file holds the resolved list. It is refused at load, naming the
   check, when it names no `[[prs]].phase` or the file has no `[[prs]]` (the message gives the
   declared phases and, for a PR's `id`, that PR's phase), and when a later table's phase is
-  blank. A gate-only load reads the `id` and `phase` of `[[prs]]` for a file that carries
-  `phases_from`, and otherwise does not look at them.
+  blank. A gate-only load reads the `id`, `phase` and `depends_on` of `[[prs]]` for a file
+  that carries `phases_from` (a table without `depends_on` depends on nothing), and otherwise
+  does not look at them. The key therefore needs `[[prs]]`, and `convoy validate` then judges
+  the file as a full series, although `convoy gate` runs it.
+- **The gate knows the phases of `[[prs]]` in a file with `phases_from`.** Beside the tags the
+  checks list, `--phase` (`phases`, and the hook's marker) accepts every phase a `[[prs]]`
+  table declares, and takes the checks a run takes for it: a tag only `[[prs]]` declares runs
+  the unscoped checks, and is refused like any selection when none of them is blocking.
+  Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
+  dumped file holds no `phases_from`, so it no longer declares the others.
 - **A `phases` tag no PR declares is a load-time-adjacent pre-flight error.** A typo
   would reduce the check to gating nothing, and a check that never runs is worse than a
   missing one, because the series still looks gated. A PR that *no blocking check*
   gates is allowed — it integrates unverified, which is a legitimate authoring choice —
   and pre-flight reports it as a non-blocking **advisory**, not a problem.
-- **A phase no check lists is advised by `convoy validate`.** When at least one check is
-  scoped, each PR whose phase is in no check's `phases` gets an advisory of kind `gate`:
-  `convoy gate --phase` with that tag would be refused, although the unscoped checks gate the
-  PR in a run. A PR that no blocking check gates has its own advisory and is not named twice.
-  `validate` alone says this; `convoy run`, its dry run and the `run_start` line do not.
+- **A tag `--phase` would refuse is advised by `convoy validate`.** When at least one check is
+  scoped, each PR whose phase the gate does not know gets an advisory of kind `gate`: a phase
+  in no check's `phases`, in a file without `phases_from`. The unscoped checks gate the PR in
+  a run all the same. A PR that no blocking check gates has its own advisory and is not named
+  twice. `validate` alone says this; `convoy run`, its dry run and the `run_start` line do not.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -416,16 +438,18 @@ without parsing telemetry:
 
 `convoy gate` and `convoy_gate` run every check of the file unless the caller narrows it, by
 phase tag (`--phase`, `phases`) or by check name (`--check <name>`, repeatable; `checks` over
-MCP). Named checks run in the order the file declares them, each once, with the isolation
+MCP). The tags it knows are those the checks list and, in a file with `phases_from`, those
+`[[prs]]` declares; any other is refused. Named checks run in the order the file declares them, each once, with the isolation
 guard and the refusals of any gate. A name no check has, and a name together with a phase tag,
 are usage refusals (exit `3`, `error_kind: spec`) before any check runs; so is a selection with
 no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.
 
 The full envelope and the brief one carry `partial`: true exactly when the checks were selected
 by name, also when the names cover every check. `outcome`, `ok` and the exit code keep their
-meaning for the checks that ran, so a caller that needs the whole gate reads `partial` too. In
-plain text `convoy gate` says on stderr that the run was partial and how many of the file's
-checks ran. The usage envelope has no `partial`.
+meaning for the checks that ran. `partial: false` does not say that the whole gate ran: a run
+narrowed by phase answers false too, and the full envelope's `phases` and `counts` show it (the
+brief one has neither). In plain text `convoy gate` says on stderr that the run was partial and
+how many of the file's checks ran. The usage envelope has no `partial`.
 
 ## The environment of the checks
 
@@ -454,8 +478,9 @@ env = { PYTHONHASHSEED = "0" }
   repeats an `[env]` name in another case, the file's entry is dropped on every platform.
 - **Values** are TOML strings without a NUL character. `${CONVOY_*}` expands in them as it
   does in `run`, with the same refusals: an unset name, and a variable that carries shell
-  syntax. `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set.
-  Any other `${...}` is refused.
+  syntax. It reads the environment convoy was started in, never a name that `[env]` sets.
+  `$NAME` and `%NAME%` stay as written, since no shell reads the value when it is set. Any other
+  `${...}` is refused.
 - **Messages.** A refused table is a `SpecError` that names the key and what is wrong, and
   never the value. It may name the `${CONVOY_*}` variable a value refers to, and quotes no
   other part of the value; a `${...}` that is not one is not quoted, since it may be part of a
@@ -473,8 +498,13 @@ env = { PYTHONHASHSEED = "0" }
 - **Trust.** Over `convoy_gate` and the hook, a discovered file that this machine does not
   trust runs nothing and applies nothing. `convoy gate` runs the spec it discovers, with its
   note, and applies its `env`.
-- On a POSIX system whose locale is not UTF-8, a value that its encoding cannot write ends the
-  gate before that check's command, as a usage failure that names the variable.
+- **The WSL `bash` advisory** speaks from the host's `PATH`, so it is not given when every
+  selected check sets its own `PATH`, in any spelling. `environment.bash` stays the host's.
+- **What the system can hold.** A value that its encoding cannot write, which takes a POSIX
+  locale that is not UTF-8, is refused when the file loads, as a `SpecError` that names the
+  variable, so that nothing has run. Linux limits one variable, name and value together, to
+  128 KiB, and Windows does not at that size: a longer one loads, and stops the gate when its
+  check starts.
 
 ## Pinned files
 
@@ -532,8 +562,9 @@ A `convoy gate` or `convoy_gate` run that starts its checks writes a folder of i
 workspace ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)). `--log-dir DIR` (`log_dir` over
 MCP) names it; it is created with its parents, and a relative path resolves against the working
 directory of the process. Without it the folder is a new one, `convoy-gate-…`, in the system's
-temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. Convoy prints the path on stderr before
-the first check starts and never deletes the folder. The hook and `convoy run` write none.
+temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. The CLI prints the path on stderr before
+the first check starts; over MCP only the full answer has it, in `log_dir`. Convoy never deletes the
+folder. The hook and `convoy run` write none.
 
 | File | What it holds |
 |---|---|
@@ -595,7 +626,14 @@ removed after that gives an entry with the values above, except that `pin_failed
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
 any other reason leaves no folder. The default folder refuses nothing: when it would lie inside the
-workspace or cannot be made, the gate runs without a record.
+workspace or cannot be made, the gate runs without a record. Outside the workspace is not outside
+the repository: a folder named inside the repository that holds the workspace shows up in its status.
+
+A named folder and `CONVOY_GATE_LOG_ROOT` may begin with `~`, the home folder of the user convoy runs
+as, alone or before a separator. When that is not known the folder is one that cannot be made.
+Convoy expands nothing else, and `./~` counts as `~`: over MCP, and in `CONVOY_GATE_LOG_ROOT`,
+`$NAME`, `%NAME%` and `~name` are taken literally, while on Windows the command-line parser
+expands `~name`, `$NAME`, `%NAME%` and wildcards in every argument before convoy sees them.
 
 `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder in which the
 default folders are made, so that the records of many runs stand side by side:
@@ -612,10 +650,11 @@ default folders are made, so that the records of many runs stand side by side:
 - It refuses no gate. When the folder it names is the workspace or lies inside it, is a file, or
   cannot be made, the gate runs without a record and the advisory names the variable.
 
-An advisory of kind `record`, repeated on stderr, says why a gate ran without a folder, or which
+An advisory of kind `record`, which the CLI repeats on stderr, says why a gate ran without a folder, or which
 files of the folder are missing or incomplete, because a write failed or because a check removed or
 changed a log. Neither changes a verdict or an exit code. A check whose log could not be written has
-`output_path` `null`. An `envelope.json` that could not be written is said on stderr alone.
+`output_path` `null`. An `envelope.json` that could not be written is said on stderr alone by the CLI,
+and over MCP by a `record` advisory in the answer. The brief envelope has no advisories.
 
 ## Versioning discipline
 

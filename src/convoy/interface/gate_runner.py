@@ -74,21 +74,6 @@ def gate_env(
     return {**kept, **set_by_file}
 
 
-def _require_encodable(set_by_file: Mapping[str, str]) -> None:
-    """Refuse a value this system's encoding cannot write, naming the variable alone.
-
-    On POSIX under a locale that is not UTF-8, starting the command would raise an error that
-    carries a part of the value.
-    """
-    for name, value in set_by_file.items():
-        try:
-            os.fsencode(value)
-        except UnicodeError:
-            raise OSError(
-                f'the env value of {name!r} cannot be written in the encoding of this system'
-            ) from None
-
-
 class GateRunner(Protocol):
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]: ...
 
@@ -151,9 +136,7 @@ class SubprocessGateRunner:
         return tuple(results)
 
     def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
-        set_by_file = dict(check.env)
-        _require_encodable(set_by_file)
-        env = gate_env(set_by_file=set_by_file)
+        env = gate_env(set_by_file=dict(check.env))
         started = time.monotonic()
         result = run_with_timeout(check.run, workspace, self._timeout_seconds, env=env)
         duration_s = time.monotonic() - started
@@ -225,10 +208,11 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     """A short, useful reason a check went red.
 
     A timeout is reported as such (the command produced no verdict), with a note when the
-    kill left the check's own process alive or its output open, since what survived may still
-    be working in the workspace. Without the note a process that holds no output may still be
-    left: convoy does not notice that one. Otherwise the nonzero exit code is reported with a
-    bounded, labelled tail of **each** stream that said anything.
+    check's own process or its output outlasted it, since what survived may still be working in
+    the workspace. It names no kill, because on Windows a command that has exited gets none.
+    Without it a process that holds no output may still be left: convoy does not notice that
+    one. Otherwise the nonzero exit code is reported with a bounded, labelled tail of **each**
+    stream that said anything.
 
     Both streams, because the previous rule — stderr, falling back to stdout — chose by
     channel rather than by content, so any content at all on stderr meant stdout was never
@@ -242,10 +226,7 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     if result.timed_out:
         note = f'timed out after {timeout_seconds:g}s'
         if result.survivor:
-            note += (
-                '; a process the check started survived the kill, '
-                'and the recorded output stops there'
-            )
+            note += '; a process the check started survived it, and the recorded output stops there'
         return note
     tail, _ = _output_tail(result)
     if not tail:

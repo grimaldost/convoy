@@ -32,7 +32,9 @@ class EmptySelectionError(GateUsageError):
 
 
 class UnknownPhaseError(GateUsageError):
-    """A requested phase tag appears on no check — the named gate cannot run.
+    """A requested phase tag is not one the gate knows — the named gate cannot run.
+
+    The known tags are :func:`known_phases`.
 
     The run-side twin is pre-flight's ``check_phases`` problem: a tag typo silently
     disabling a check is worse than a missing check, because the result still looks
@@ -245,6 +247,16 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
     )
 
 
+def known_phases(checks: Sequence[Check], pr_phases: Sequence[str]) -> frozenset[str]:
+    """The phase tags a gate-only invocation may be asked for.
+
+    Those the checks list, and *pr_phases*: the ``[[prs]].phase`` tags of a file whose check
+    carries ``phases_from`` (``GateSpec.pr_phases``), empty otherwise. A tag only ``[[prs]]``
+    declares selects the unscoped checks, which is what a run takes for that PR.
+    """
+    return frozenset(pr_phases).union(*(check.phases for check in checks))
+
+
 def checks_for_names(checks: Sequence[Check], names: Sequence[str]) -> tuple[Check, ...]:
     """The checks named, in declaration order; no name selects the whole tuple.
 
@@ -288,7 +300,8 @@ def shell_advisories(
       when absent) is the WSL launcher: a ``bash.exe`` in the ``Windows`` ``System32`` folder
       on any drive, or one under a ``Microsoft`` ``WindowsApps`` folder (the WSL app alias),
       compared in any case and with either slash. A check that calls ``bash`` then runs a
-      Linux shell with a different filesystem, not Git's bash;
+      Linux shell with a different filesystem, not Git's bash. It speaks from the host's PATH,
+      so it is not given when every check sets its own ``PATH``, in any spelling;
     - one advisory per check whose ``run``, with leading whitespace stripped, opens with
       ``sh ``, ``bash `` or ``env ``: ``cmd.exe`` finds ``sh`` and ``env`` only when Git's
       ``usr/bin`` is on PATH, and a ``bash`` resolved this way may be the launcher above.
@@ -297,7 +310,8 @@ def shell_advisories(
         return ()
     found: list[Advisory] = []
     folder = None if bash is None else _wsl_bash_folder(bash)
-    if folder is not None:
+    own_path = [any(name.upper() == 'PATH' for name in check.env) for check in checks]
+    if folder is not None and not (own_path and all(own_path)):
         found.append(
             Advisory(
                 kind='shell',

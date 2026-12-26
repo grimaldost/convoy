@@ -1887,3 +1887,22 @@ def test_the_hook_refuses_a_bad_env_value_without_quoting_it(tmp_path: Path) -> 
     assert 'TOKEN' in result.stderr
     assert _PLANTED not in result.stderr
     assert _PLANTED not in json.dumps(result.record)
+
+
+@pytest.mark.parametrize('retry', [False, True])
+def test_a_phase_only_prs_declares_still_runs_the_unscoped_suite(
+    tmp_path: Path, retry: bool
+) -> None:
+    """Refused as unknown, the retry let the agent stop with the required suite never run."""
+    root = tmp_path / 'proj'
+    prs = ''.join(f'[[prs]]\nid = "pr-{name}"\nphase = "{name}"\n' for name in ('a', 'b'))
+    _project(root, _check('suite', _RED), _check('later', _OK) + 'phases_from = "b"\n' + prs)
+    transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: a]', 'Edit')
+    payload = _stop_payload(root, transcript, stop_hook_active=retry)
+
+    result = decide(payload, _env_trusting(tmp_path, root))
+
+    assert result.record is not None
+    assert result.record['outcome'] == 'blocked'
+    assert [check['name'] for check in result.record['checks']] == ['suite']
+    assert result.exit_code == (HOOK_EXIT_SILENT if retry else HOOK_EXIT_FEEDBACK)

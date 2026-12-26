@@ -19,7 +19,7 @@ What a run leaves is a folder outside the workspace, and only for a caller that 
 
 Six invocations are refused before anything executes, all mapped to a ``usage``
 outcome rather than a verdict (:class:`~convoy.core.gate.GateUsageError` and its
-subclasses carry the reasons): an empty selection, a phase tag no check declares, a
+subclasses carry the reasons): an empty selection, a phase tag the gate does not know, a
 check name no check has, a check name together with a phase tag, a selection with no
 blocking check, and a blocking independent check whose isolation cannot be backed. The
 common thread: a gate-only caller asked a question, and each of
@@ -56,6 +56,7 @@ from convoy.core.gate import (
     checks_for_names,
     checks_for_phases,
     decide,
+    known_phases,
     repair_brief,
     shell_advisories,
 )
@@ -851,15 +852,16 @@ def run_gate(
 
     - names given together with tags (:class:`~convoy.core.gate.MixedSelectionError`);
     - a name no check has (:class:`~convoy.core.gate.UnknownCheckError`);
-    - a tag no check declares (:class:`~convoy.core.gate.UnknownPhaseError`) — the
+    - a tag the gate does not know (:class:`~convoy.core.gate.UnknownPhaseError`; the known
+      ones are :func:`~convoy.core.gate.known_phases`) — the
       run-side pre-flight makes the same typo a blocking problem, because a check that
       never runs is worse than a missing one: the result still looks gated;
     - a selection with no blocking check
       (:class:`~convoy.core.gate.AdvisoryOnlySelectionError`) — nothing selected can
       say no, so ``completed`` would be vacuous;
-    - an empty selection (:class:`~convoy.core.gate.EmptySelectionError`) — unreachable
-      through the two guards above for any loader-produced spec, kept as the
-      fail-closed backstop for a directly constructed one;
+    - an empty selection (:class:`~convoy.core.gate.EmptySelectionError`) — a tag only
+      ``[[prs]]`` declares, in a file with no unscoped check, or a directly constructed spec
+      with no check at all;
     - a blocking independent check whose isolation is not backed
       (:class:`~convoy.core.gate.IsolationRefusedError`) — the run reports this
       identical defect as a pre-flight problem; classifying it as a red would point a
@@ -883,12 +885,14 @@ def run_gate(
     had = [check.name for check in spec.checks]
     missing = [name for name in dict.fromkeys(names) if name not in had]
     if missing:
+        # ``ascii``, not ``repr``: a Cyrillic letter prints as the Latin one it looks like, and
+        # a refusal that shows the same word twice says nothing.
         raise UnknownCheckError(
-            f'check name(s) {", ".join(map(repr, missing))} match no check (declared: '
-            f'{", ".join(map(repr, had)) or "none"}) — the gate you named cannot run, and a '
+            f'check name(s) {", ".join(map(ascii, missing))} match no check (declared: '
+            f'{", ".join(map(ascii, had)) or "none"}) — the gate you named cannot run, and a '
             f'green from the remaining checks would not be the one you asked for'
         )
-    declared = {phase for check in spec.checks for phase in check.phases}
+    declared = known_phases(spec.checks, spec.pr_phases)
     unknown = [phase for phase in phases if phase not in declared]
     if unknown:
         named = ', '.join(repr(phase) for phase in unknown)
@@ -1004,8 +1008,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     what the file sets for a check is in that check's ``env_names``.
     ``advisories`` is always present, empty when there is nothing to say — the same
     read-unconditionally guarantee every other convoy envelope gives — as located
-    ``{kind, where, message}`` items: first those of kind ``spec``, what the file holds that
-    convoy does not read (``GateSpec.advisories``); then
+    ``{kind, where, message}`` items: first those of kind ``spec``, the top-level names and
+    check keys convoy does not read (``GateSpec.advisories``); then
     :func:`~convoy.core.gate.shell_advisories` over the selected checks, of kind ``shell``;
     then those of kind ``record``: why a run has no folder, or which of its files are missing
     or incomplete.

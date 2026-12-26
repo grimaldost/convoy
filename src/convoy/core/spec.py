@@ -255,9 +255,13 @@ class GateSpec:
     id: str
     checks: tuple[Check, ...]
     timeout_seconds: int
-    # What the file holds that convoy does not read (``unread_key_advisories``). A remark
+    # Top-level names and check keys convoy does not read (``unread_key_advisories``). A remark
     # about the text, not part of the gate, so two specs that gate alike are equal.
     advisories: tuple[Advisory, ...] = field(default=(), compare=False)
+    # The ``[[prs]].phase`` tags, when a check carries ``phases_from``; empty otherwise. The gate
+    # knows them beside the tags its checks list (``core.gate.known_phases``). Outside equality
+    # because a dumped spec holds neither ``phases_from`` nor ``[[prs]]``.
+    pr_phases: tuple[str, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -305,6 +309,8 @@ class Series:
     # it is wrong on arrival.
     spec_path: str = ''
     spec_sha256: str = ''
+    # As ``GateSpec.pr_phases``, for what ``validate`` says of a tag the gate would refuse.
+    pr_phases: tuple[str, ...] = field(default=(), compare=False)
 
 
 # --- validation helpers ------------------------------------------------------
@@ -607,7 +613,7 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
     out-of-tree under that directory, and a check names them without baking one
     machine's path into the spec. An unset name is a ``SpecError`` naming the field and
     the variable, and so is a value carrying shell syntax (quotes, ``$``, ``;`` and the
-    like): the expansion is textual, into a string a shell will read, so the value must
+    like): the expansion is textual, into a string a shell reads or may read, so the value must
     be a path and nothing more.
     """
 
@@ -624,8 +630,8 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
         resolved = env[name]
         if _SHELL_SYNTAX.search(resolved):
             raise SpecError(
-                f'{where}: {key!r}: ${{{name}}} carries shell syntax and cannot be expanded '
-                f'into a command'
+                f'{where}: {key!r}: ${{{name}}} carries shell syntax, which no expanded value '
+                f'may hold'
             )
         return resolved
 
@@ -636,6 +642,20 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
 _ENV_NAME = re.compile('[A-Za-z_][A-Za-z0-9_]*')
 # Any ``${...}``, so that one which is not a ``${CONVOY_*}`` reference is seen.
 _ANY_REFERENCE = re.compile('[$][{]([^}]*)[}]')
+
+
+def _encodable(value: str) -> bool:
+    """Whether the system can write *value* into an environment.
+
+    Only a POSIX locale that is not UTF-8 cannot. Asked at load, since a check that could not
+    start would end a run after its agent was paid for. The error is not kept: it holds the
+    value.
+    """
+    try:
+        os.fsencode(value)
+    except UnicodeError:
+        return False
+    return True
 
 
 def _parse_env(
@@ -681,7 +701,10 @@ def _parse_env(
                     f'{table}: {name!r} holds a reference that is not expanded; only '
                     '${CONVOY_*} variables are'
                 )
-        parsed[name] = expand_env(value, env, table, name)
+        expanded = expand_env(value, env, table, name)
+        if not _encodable(expanded):
+            raise SpecError(f'{table}: {name!r} cannot be written in the encoding of this system')
+        parsed[name] = expanded
     return parsed
 
 
@@ -781,23 +804,33 @@ def _parse_pr(data: Mapping[str, Any], index: int) -> PR:
     )
 
 
-def _pr_phases(data: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """``(id, phase)`` of each ``[[prs]]`` table, in file order; empty for a file with none."""
+# What ``phases_from`` needs of one ``[[prs]]`` table: ``(id, phase, depends_on)``.
+_PRRow = tuple[str, str, tuple[str, ...]]
+
+
+def _pr_rows(data: Mapping[str, Any]) -> list[_PRRow]:
+    """A row for each ``[[prs]]`` table, in file order; empty for a file with none."""
     if 'prs' not in data:
         return []
     return [
         (
             _require_str(table, 'id', f'[[prs]][{index}]'),
             _require_str(table, 'phase', f'[[prs]][{index}]'),
+            _optional_str_tuple(table, 'depends_on', f'[[prs]][{index}]'),
         )
         for index, table in enumerate(_require_table_array(data, 'prs', 'series.toml'))
     ]
 
 
+def _pr_tags(prs: Sequence[_PRRow]) -> tuple[str, ...]:
+    """The phase tags of *prs*, in file order, without repeats and without blank ones."""
+    return tuple(dict.fromkeys(phase for _, phase, _ in prs if phase.strip()))
+
+
 def _resolve_phases_from(
     tables: Sequence[Mapping[str, Any]],
     checks: Sequence[Check],
-    prs: Sequence[tuple[str, str]],
+    prs: Sequence[_PRRow],
 ) -> tuple[Check, ...]:
     """*checks* with each ``phases_from`` of their *tables* written into their ``phases``."""
     return tuple(
@@ -806,9 +839,7 @@ def _resolve_phases_from(
     )
 
 
-def _phases_from(
-    table: Mapping[str, Any], check: Check, prs: Sequence[tuple[str, str]]
-) -> tuple[str, ...]:
+def _phases_from(table: Mapping[str, Any], check: Check, prs: Sequence[_PRRow]) -> tuple[str, ...]:
     """The phases *check* lists, then those its ``phases_from`` stands for, without repeats.
 
     ``phases_from`` stands for the phase it names and the phase of every ``[[prs]]`` table
@@ -818,27 +849,62 @@ def _phases_from(
     start = _require_str(table, 'phases_from', where)
     if not start.strip():
         raise SpecError(f'{where}: {"phases_from"!r} must be non-empty')
-    phases = [phase for _, phase in prs]
+    phases = [phase for _, phase, _ in prs]
     if start not in phases:
         declared = ', '.join(repr(phase) for phase in dict.fromkeys(phases)) or 'none'
         why = ''
         if not prs:
             why = ', and the file has no [[prs]]'
-        elif (own := next((phase for pr_id, phase in prs if pr_id == start), None)) is not None:
+        elif (own := next((phase for pr_id, phase, _ in prs if pr_id == start), None)) is not None:
             why = f' ({start!r} is a PR id, whose phase is {own!r})'
         raise SpecError(
             f'{where}: phases_from {start!r} names no [[prs]].phase{why}; '
             f'declared phases: {declared}'
         )
-    reached = prs[phases.index(start) :]
-    for pr_id, phase in reached:
+    first = phases.index(start)
+    reached = prs[first:]
+    for pr_id, phase, _ in reached:
         if not phase.strip():
             # A blank tag cannot stand in ``phases``, and dropping it would ungate that PR.
             raise SpecError(
                 f'{where}: phases_from {start!r} reaches a later table, and [[prs]] {pr_id!r} '
                 'has a blank phase; give it one'
             )
-    return tuple(dict.fromkeys((*check.phases, *(phase for _, phase in reached))))
+    gated = tuple(dict.fromkeys((*check.phases, *(phase for _, phase, _ in reached))))
+    _refuse_an_ungated_follower(where, start, gated, prs, first)
+    return gated
+
+
+def _refuse_an_ungated_follower(
+    where: str, start: str, gated: Sequence[str], prs: Sequence[_PRRow], first: int
+) -> None:
+    """Refuse a PR that ``depends_on`` puts after a reached one and the check does not gate.
+
+    ``phases_from`` cuts by the order of the file and a run follows ``depends_on``, so such a
+    PR would be integrated after the check began to hold, without it and without a word. The
+    reached PRs are ``prs[first:]``; only a table before them can be left out. A cycle, an
+    unknown id and a repeated one are not judged here.
+    """
+    # For each id that follows a reached PR, or is one: the reached PR it follows.
+    follows = {pr_id: pr_id for pr_id, _, _ in prs[first:]}
+    grew = True
+    while grew:
+        grew = False
+        for pr_id, _, depends_on in prs[:first]:
+            found = next((follows[other] for other in depends_on if other in follows), None)
+            if found is not None and pr_id not in follows:
+                follows[pr_id] = found
+                grew = True
+    for pr_id, phase, depends_on in prs[:first]:
+        followed = next((follows[other] for other in depends_on if other in follows), None)
+        if followed is not None and phase not in gated:
+            raise SpecError(
+                f'{where}: phases_from {start!r} leaves [[prs]] {pr_id!r} (phase {phase!r}) '
+                f'ungated, although depends_on runs it after a PR the check gates: it follows '
+                f'{followed!r}, and phases_from goes by the order of the file. Move the '
+                f'[[prs]] table of {pr_id!r} after that of {followed!r}, or list {phase!r} in '
+                f"the check's phases"
+            )
 
 
 _SHA256_HEX_LENGTH = 64
@@ -921,7 +987,9 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
                     f'[[prs]] {pr.id!r}: depends_on {dependency!r} is not a defined PR id'
                 )
 
-    checks = _resolve_phases_from(check_tables, checks, [(pr.id, pr.phase) for pr in prs])
+    rows = [(pr.id, pr.phase, pr.depends_on) for pr in prs]
+    checks = _resolve_phases_from(check_tables, checks, rows)
+    pr_phases = _pr_tags(rows) if any('phases_from' in table for table in check_tables) else ()
 
     spec_path, spec_sha256 = _parse_spec_pin(series_table)
     return Series(
@@ -935,6 +1003,7 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
         review=review,
         checks=checks,
         prs=prs,
+        pr_phases=pr_phases,
     )
 
 
@@ -973,12 +1042,12 @@ def _unread(
 
 
 def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
-    """What *text*, a file a loader has accepted, holds that convoy does not read.
+    """The top-level names and check keys of *text* that convoy does not read.
 
-    The top-level keys and tables and the keys of each ``[[checks]]`` table. Keys inside
-    ``[series]``, ``[governance]`` and ``[[prs]]`` are not looked at here. A gate spec
-    carries the same list (``GateSpec.advisories``); this is for a caller of
-    :func:`load_series`, which keeps it off the series and so off a run's report.
+    *text* is a file a loader has accepted. Keys inside any other table (``[series]``,
+    ``[branches]``, ``[paths]``, ``[governance]``, ``[review]``, ``[[prs]]``) are not looked
+    at here. A gate spec carries the same list (``GateSpec.advisories``); this is for a
+    caller of :func:`load_series`, which keeps it off the series and so off a run's report.
     """
     return _unread_keys(tomllib.loads(text))
 
@@ -989,8 +1058,9 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     Accepts a full series.toml unchanged — ``[[checks]]``, ``[env]`` and ``[governance]
     timeout_seconds`` are read, every *orchestration* field is ignored — and equally a
     minimal file carrying only ``[series] id`` and ``[[checks]]``. One exception: when a
-    check carries ``phases_from``, the ``id`` and ``phase`` of each ``[[prs]]`` table are
-    read to resolve it; without one, ``[[prs]]`` is not looked at. The check tables go
+    check carries ``phases_from``, the ``id``, ``phase`` and ``depends_on`` of each
+    ``[[prs]]`` table are read to resolve it, and the phases are kept as
+    ``GateSpec.pr_phases``; without one, ``[[prs]]`` is not looked at. The check tables go
     through the same parser as :func:`load_series`, so a check means exactly the same
     thing to ``gate`` as to ``run``. Raises ``SpecError`` on any invalid input,
     including malformed TOML, a missing id, an empty or absent ``[[checks]]``, a
@@ -1025,8 +1095,11 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
                 f'reports results by name, so a collision is silently ambiguous'
             )
         seen.add(check.name)
+    pr_phases: tuple[str, ...] = ()
     if any('phases_from' in table for table in check_tables):
-        checks = _resolve_phases_from(check_tables, checks, _pr_phases(data))
+        rows = _pr_rows(data)
+        checks = _resolve_phases_from(check_tables, checks, rows)
+        pr_phases = _pr_tags(rows)
 
     timeout = DEFAULT_GATE_TIMEOUT_SECONDS
     if 'governance' in data:
@@ -1039,6 +1112,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
         checks=checks,
         timeout_seconds=timeout,
         advisories=_unread_keys(data),
+        pr_phases=pr_phases,
     )
 
 
@@ -1111,7 +1185,9 @@ def _pr_table(pr: PR) -> dict[str, Any]:
 def dump_series(series: Series) -> str:
     """Serialize a ``Series`` back to TOML text.
 
-    Round-trips: ``load_series(dump_series(s)) == s`` for every valid ``s``.
+    Round-trips: ``load_series(dump_series(s)) == s`` for every valid ``s``, with one
+    exception: a value that expanded into another ``${...}`` (``$${CONVOY_X}`` where the
+    variable holds ``{a}``), which the dump writes as expanded and a load reads again.
     Optional ``None`` fields — on ``[governance]`` and on each ``[[prs]]`` table — are
     omitted (``tomli_w`` cannot encode ``None``) and re-parse as their ``None`` default.
     """

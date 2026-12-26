@@ -656,6 +656,14 @@ def test_the_formats_document_says_what_each_result_field_means_for_a_check_not_
 @pytest.mark.parametrize('where', ['skill', 'serving design', 'tool description'])
 def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
     """A client may drop a long call, and ``convoy_gate`` has no ``detach`` to answer that."""
+    flat = _long_gate_text(where)
+    assert '30 minutes' in flat
+    assert 'convoy gate --log-dir <dir>' in flat
+    assert 'results.jsonl' in flat
+
+
+def _long_gate_text(where: str) -> str:
+    """What *where* says of ``convoy_gate``, on one line."""
     if where == 'tool description':
         tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
         text = tools['convoy_gate'].description or ''
@@ -664,10 +672,29 @@ def test_a_long_gate_is_sent_to_a_background_shell(where: str) -> None:
         text = body.split('### `convoy_gate`', 1)[1].split('### `convoy_status`', 1)[0]
     else:
         text = _text('docs', 'design', '03-serving.md')
-    flat = ' '.join(text.split())
-    assert '30 minutes' in flat
-    assert 'convoy gate --log-dir <dir>' in flat
-    assert 'results.jsonl' in flat
+    return ' '.join(text.split())
+
+
+@pytest.mark.parametrize(
+    ('where', 'sentence'),
+    [
+        ('tool description', 'Pass ``log_dir`` to a call that may be dropped or is ``brief``'),
+        ('skill', 'pass `log_dir` to a call that may be dropped or is `brief`'),
+        ('serving design', 'learns only from a full answer, never from a brief one'),
+    ],
+)
+def test_a_caller_that_wants_the_record_is_told_to_name_the_folder(
+    where: str, sentence: str
+) -> None:
+    """The brief answer names neither the folder nor a record advisory."""
+    assert sentence in _long_gate_text(where)
+
+
+def test_the_brief_and_log_dir_arguments_say_the_brief_answer_names_no_folder() -> None:
+    tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+    properties = tools['convoy_gate'].input_schema['properties']
+    assert 'pass log_dir with brief to keep the record' in properties['brief']['description']
+    assert 'the brief one does not' in properties['log_dir']['description']
 
 
 def test_no_skill_text_puts_a_dollar_sign_before_a_digit() -> None:
@@ -723,3 +750,14 @@ def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() 
     section = flat.split('## The environment of the checks', 1)[1].split(' ## ', 1)[0]
     for said in ('`[env]`', '`env_names`', 'secret', 'Windows', '${CONVOY_*}', 'by code point'):
         assert said in section, said
+
+
+def test_the_manual_marks_as_required_what_the_tools_require() -> None:
+    """A model that reads ``series_file (required)`` under ``convoy_gate`` always passes it,
+    and so never meets the question of whether the project's own spec is trusted."""
+    body = _text('skills', 'convoy', 'SKILL.md')
+    arguments = body.split('\n## Arguments', 1)[1].split('\n## ', 1)[0]
+    for tool in asyncio.run(build_server().list_tools()):
+        section = arguments.split(f'### `{tool.name}`', 1)[1].split('\n### ', 1)[0]
+        marked = set(re.findall(r'^- `(\w+)` \(required\)', section, re.MULTILINE))
+        assert marked == set(tool.input_schema.get('required', [])), tool.name

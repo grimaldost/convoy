@@ -20,7 +20,7 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +28,6 @@ from convoy.core.advisory import Advisory
 from convoy.core.gate import CheckResult, LogDirError
 from convoy.interface.fs_probe import lies_inside
 from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
-from convoy.interface.streams import say
 
 # The folder default folders are made in, instead of the system's temporary one. A server that
 # keeps its results sets it, outside every workspace, and cleans that folder itself.
@@ -72,10 +71,18 @@ class GateRecorder:
 
     ``run_gate`` opens and closes it and the runner reports each check to it. The caller, who
     shapes the envelope, hands that over last. Without a folder every call does nothing.
+
+    *tell* is given each line somebody should read while the gate runs: the folder's path and
+    every advisory. Without it the recorder is silent and its caller has the advisories alone,
+    which is what a server needs: its host may never read what it writes to stderr, and once
+    that pipe is full a write waits for ever.
     """
 
-    def __init__(self, named: Path | None = None) -> None:
+    def __init__(
+        self, named: Path | None = None, *, tell: Callable[[str], None] | None = None
+    ) -> None:
         self._named = named
+        self._tell = tell
         self._folder: Path | None = None
         # Each log that was written, with its size.
         self._logs: dict[Path, int] = {}
@@ -92,7 +99,7 @@ class GateRecorder:
         return None if self._folder is None else str(self._folder)
 
     def open(self, workspace: Path) -> tuple[Advisory, ...]:
-        """Make the folder and name it on stderr; the advisory when the gate runs without one.
+        """Make the folder and tell its path; the advisory when the gate runs without one.
 
         Raises :class:`~convoy.core.gate.LogDirError` for a named folder that cannot be used,
         and ``NotADirectoryError`` for a workspace that is no directory, which would otherwise
@@ -108,8 +115,8 @@ class GateRecorder:
             try:
                 self._folder = _default_folder(Path(workspace))
             except OSError as exc:
-                return (_advise(f'the gate runs without a record: {exc}'),)
-        say(f'gate record: {self._folder}')
+                return (self._advise(f'the gate runs without a record: {exc}'),)
+        self._say(str(self._folder))
         return ()
 
     def save_output(self, position: int, name: str, stdout: str, stderr: str) -> str | None:
@@ -175,12 +182,12 @@ class GateRecorder:
         if not self._lost:
             return ()
         files = '; '.join(f'{name} ({reason})' for name, reason in sorted(self._lost.items()))
-        return (_advise(f'missing or incomplete, with no effect on any verdict: {files}'),)
+        return (self._advise(f'missing or incomplete, with no effect on any verdict: {files}'),)
 
-    def write_envelope(self, envelope: Mapping[str, Any]) -> None:
-        """Write the full envelope, whole or not at all; a failure is said on stderr."""
+    def write_envelope(self, envelope: Mapping[str, Any]) -> tuple[Advisory, ...]:
+        """Write the full envelope, whole or not at all; the advisory when that failed."""
         if self._folder is None:
-            return
+            return ()
         target = self._folder / _ENVELOPE
         partial = self._folder / f'{_ENVELOPE}.tmp'
         made = False
@@ -194,13 +201,22 @@ class GateRecorder:
             if made:
                 with contextlib.suppress(OSError):
                     partial.unlink()
-            say(f'gate record: {target} could not be written ({_reason(exc)})')
+            return (self._advise(f'{target} could not be written ({_reason(exc)})'),)
+        return ()
+
+    def _advise(self, message: str) -> Advisory:
+        self._say(message)
+        return Advisory(kind='record', where='log_dir', message=message)
+
+    def _say(self, message: str) -> None:
+        if self._tell is not None:
+            self._tell(f'gate record: {message}')
 
 
 def _named_folder(named: Path, workspace: Path) -> Path:
     """The folder the caller named, made ready for one run, or a refusal."""
     try:
-        folder = named.resolve()
+        folder = _from_home(named).resolve()
         if lies_inside(folder, workspace):
             raise LogDirError(
                 f'the log dir {named} is the workspace or lies inside it; name one outside, '
@@ -226,11 +242,27 @@ def _default_folder(workspace: Path) -> Path:
     if not root:
         return _new_folder(_outside(Path(tempfile.gettempdir()), workspace))
     try:
-        parent = _outside(Path(root), workspace)
+        parent = _outside(_from_home(Path(root)), workspace)
         parent.mkdir(parents=True, exist_ok=True)
         return _new_folder(parent)
     except OSError as exc:
         raise OSError(f'${LOG_ROOT_ENV}={root} cannot be used: {exc}') from exc
+
+
+def _from_home(folder: Path) -> Path:
+    """*folder* with a first part ``~`` replaced by the home folder; nothing else is expanded.
+
+    An environment's settings and an MCP call reach convoy without a shell to do it.
+    """
+    if folder.parts[:1] != ('~',):
+        return folder
+    try:
+        home = Path.home()
+    except RuntimeError as exc:
+        raise OSError(f'the home folder is not known: {exc}') from exc
+    if not home.is_absolute():
+        raise OSError(f'the home folder is not an absolute path: {home}')
+    return home.joinpath(*folder.parts[1:])
 
 
 def _outside(parent: Path, workspace: Path) -> Path:
@@ -250,11 +282,9 @@ def _lay_out(folder: Path) -> None:
     """Make what the checks will write into. Of two runs given one folder, the second fails."""
     (folder / _CHECKS).mkdir()
     (folder / _RESULTS).touch(exist_ok=False)
-
-
-def _advise(message: str) -> Advisory:
-    say(f'gate record: {message}')
-    return Advisory(kind='record', where='log_dir', message=message)
+    if not (folder / _CHECKS).is_dir():
+        # Windows lets a folder be made in a device such as ``nul``, and nothing is there.
+        raise OSError(f'{folder} is not there once it was made')
 
 
 def _reason(exc: OSError) -> str:
