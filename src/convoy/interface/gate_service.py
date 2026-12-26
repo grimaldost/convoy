@@ -909,10 +909,10 @@ def select_checks(
     unknown = [phase for phase in phases if phase not in declared]
     if unknown:
         named = ', '.join(repr(phase) for phase in unknown)
+        quoted = ', '.join(map(repr, sorted(declared))) or 'none'
         raise UnknownPhaseError(
-            f'phase tag(s) {named} appear on no check (declared: '
-            f'{", ".join(sorted(declared)) or "none"}) — the gate you named cannot run, '
-            f'and a green from the remaining checks would look gated while it never was'
+            f'phase tag(s) {named} appear on no check (declared: {quoted}) — the gate you named '
+            f'cannot run, and a green from the remaining checks would look gated while it never was'
         )
     _refuse_an_uncovered_phase(spec.checks, phases)
     selected = (

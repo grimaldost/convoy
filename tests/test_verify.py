@@ -422,7 +422,17 @@ def test_a_phase_only_a_pull_request_declares_is_known_as_the_gate_knows_it(
     assert project.verify('--phase', 'three').exit_code == 3
 
 
-def test_each_phase_asked_about_needs_a_blocking_check_of_its_own(project: Project) -> None:
+def test_two_covered_phases_are_asked_about_together(project: Project) -> None:
+    project.write_series(
+        project.check('a', more='phases = ["one"]'),
+        project.check('b', more='phases = ["two"]'),
+    )
+    project.gate('both', '--phase', 'one', '--phase', 'two')
+    report = project.report(0, '--phase', 'one', '--phase', 'two')
+    assert (list(_states(report)), report['phases']) == (['a', 'b'], ['one', 'two'])
+
+
+def test_each_phase_asked_about_must_be_covered_by_a_blocking_check(project: Project) -> None:
     project.write_series(project.check('late', more='phases_from = "two"'))
     text = project.series.read_text(encoding='utf-8')
     tables = [f'[[prs]]\nid = "{phase}"\nphase = "{phase}"\n' for phase in ('one', 'two')]
@@ -430,7 +440,7 @@ def test_each_phase_asked_about_needs_a_blocking_check_of_its_own(project: Proje
     project.gate('two', '--phase', 'two')
     base = [
         *('verify', str(project.series), '-w', str(project.repo)),
-        *('--results', str(project.results), '--phase', 'one', '--phase', 'two'),
+        *('--results', str(project.results), '--phase', 'two', '--phase', 'one'),
     ]
     _refused(base, "no check covers phase 'one'", 'spec')
 

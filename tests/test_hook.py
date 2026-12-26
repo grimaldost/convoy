@@ -139,6 +139,8 @@ def test_phase_markers_parse_in_order_without_duplicates() -> None:
     prompt = 'Implement it. [convoy-phase: core] then [convoy-phase: api, core] done'
     assert parse_phase_markers(prompt) == ('core', 'api')
     assert parse_phase_markers('no markers here') == ()
+    assert parse_phase_markers('[convoy-phase:  api , ]') == ('api',)
+    assert parse_phase_markers('[convoy-phase:  , ]') == ()
 
 
 # --- decide: the switches --------------------------------------------------------------------
@@ -2249,17 +2251,42 @@ def test_a_misspelt_tag_in_a_file_with_phases_from_is_not_passed_in_silence(
     assert "phases ['apii'] match no [[prs]].phase" in result.stderr
 
 
+@pytest.mark.parametrize('retry', [False, True], ids=['first stop', 'retry'])
 def test_a_marker_with_a_phase_no_check_covers_is_refused_beside_a_covered_one(
-    tmp_path: Path,
+    tmp_path: Path, retry: bool
 ) -> None:
-    """The union ran ``later`` for ``b`` and was green, with nothing said of ``a``."""
+    """The union ran ``later`` for ``b``, with nothing said of ``a``.
+
+    The refusal sends the agent back once; on the retry it stops with no check run.
+    """
     root = tmp_path / 'proj'
     prs = ''.join(f'[[prs]]\nid = "pr-{name}"\nphase = "{name}"\n' for name in ('a', 'b'))
-    _project(root, _check('later', _OK) + 'phases_from = "b"\n' + prs)
+    _project(root, _check('later', _RED) + 'phases_from = "b"\n' + prs)
+    transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: b, a]', 'Edit')
+    payload = _stop_payload(root, transcript, stop_hook_active=retry)
+
+    result = decide(payload, _env_trusting(tmp_path, root))
+
+    assert result.record is not None
+    assert result.record['outcome'] == 'usage'
+    assert "no check covers phase 'a'" in result.record['error']
+    if retry:
+        assert result.exit_code == HOOK_EXIT_SILENT
+        assert 'may stop' in result.record['reason']
+    else:
+        assert result.exit_code == HOOK_EXIT_FEEDBACK
+        assert 'could not run' in result.stderr
+        assert "no check covers phase 'a'" in result.stderr
+
+
+def test_a_marker_with_two_covered_phases_runs_the_checks_of_both(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('one', _OK, phases='"a"'), _check('two', _OK, phases='"b"'))
     transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: a, b]', 'Edit')
 
     result = decide(_stop_payload(root, transcript), _env_trusting(tmp_path, root))
 
-    assert result.exit_code == HOOK_EXIT_FEEDBACK
-    assert 'could not run' in result.stderr
-    assert "no check covers phase 'a'" in result.stderr
+    assert result.record is not None
+    assert [check['name'] for check in result.record['checks']] == ['one', 'two']
+    assert result.record['phases'] == ['a', 'b']
+    assert result.exit_code == HOOK_EXIT_SILENT

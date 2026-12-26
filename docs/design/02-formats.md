@@ -459,10 +459,12 @@ without parsing telemetry:
 `convoy gate` and `convoy_gate` run every check of the file unless the caller narrows it, by
 phase tag (`--phase`, `phases`) or by check name (`--check <name>`, repeatable; `checks` over
 MCP). The tags it knows are those the checks list and, in a file with `phases_from`, those
-`[[prs]]` declares; any other is refused. Each tag asked for is judged by itself too: a tag no
-blocking check covers is refused by name, also beside tags that are covered. Named checks run in
-the order the file declares them, each once, with the isolation guard and the refusals of any
-gate. A name no check has, and a name together with a phase tag, are usage refusals (exit `3`,
+`[[prs]]` declares; any other is refused first, and that refusal names only the unknown ones.
+Each tag asked for is then judged by itself: a tag no blocking check covers is refused by name,
+also beside tags that are covered. The hook reads each tag of its `[convoy-phase: <tag>]` marker
+without the spaces at its ends, so a marker cannot ask for a phase that has them, and a tag left
+empty counts for none. Named checks run in the order the file declares them, each once, with the
+isolation guard and the refusals of any gate. A name no check has, and a name together with a phase tag, are usage refusals (exit `3`,
 `error_kind: spec`) before any check runs; so is a selection with no blocking check. An empty `checks` list names nothing, as an empty `phases` list does.
 
 The full envelope and the brief one carry `partial`: true exactly when the checks were selected

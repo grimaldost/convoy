@@ -1608,11 +1608,28 @@ def test_convoy_gate_judges_each_phase_asked_for_by_itself(tmp_path: Path) -> No
     )
 
     result = asyncio.run(
-        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a', 'b'])
+        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['b', 'a'])
     )
 
     assert (result['outcome'], result['error_kind']) == ('usage', 'spec')
     assert "no check covers phase 'a'" in result['error']
+
+
+def test_convoy_gate_runs_the_checks_of_two_covered_phases(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        '[series]\nid = "mcp-gate"\n'
+        '[[checks]]\nname = "one"\nrun = "exit 0"\nblocking = true\nphases = ["a"]\n'
+        '[[checks]]\nname = "two"\nrun = "exit 0"\nblocking = true\nphases = ["b"]\n',
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(
+        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a', 'b'])
+    )
+
+    assert [check['name'] for check in result['checks']] == ['one', 'two']
+    assert result['phases'] == ['a', 'b']
 
 
 def test_convoy_gate_says_what_leaving_a_pr_out_on_purpose_costs(tmp_path: Path) -> None:

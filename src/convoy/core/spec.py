@@ -1172,7 +1172,8 @@ def lookalike_phase_advisories(prs: Sequence[tuple[str, str]]) -> tuple[Advisory
         )
         message = (
             f'phases {named} differ only in case or in the spaces at their ends, and are '
-            'taken as different phases: a check of one does not gate the other'
+            'taken as different phases: a check that lists only one of them does not gate '
+            'the other'
         )
         found.append(Advisory(kind='spec', where='[[prs]]', message=message))
     return tuple(found)

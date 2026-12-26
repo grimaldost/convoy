@@ -157,9 +157,13 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 - **(consumer-affecting) Each phase asked for must be covered by a blocking check (CONV-B95).**
   `--phase a --phase b`, `phases=['a', 'b']` and `[convoy-phase: a, b]` ran the union of their
   checks and judged it as one, so a phase no blocking check covers, scoped to it or unscoped,
-  passed unseen beside one that was covered. The gate is now refused (exit 3) naming every such
-  phase, whether it has no check or only advising ones, as each is refused when asked alone;
-  `convoy verify --phase` refuses the same way. A request an earlier convoy answered green can now be refused.
+  passed unseen beside one that was covered. The gate is now refused, naming every such phase,
+  whether it has no check or only advising ones, as each is refused when asked alone. A tag the
+  gate does not know is still refused first, and that refusal names only the unknown tags; it now
+  quotes the declared ones, so that a space at the end of one shows. `convoy gate` and
+  `convoy verify` exit 3, and `convoy_gate` answers `usage`. Under the hook the marker's refusal
+  is exit 2 at the first stop, and on the retry the agent ends without a judgement, with `usage`
+  in `hook.log`. A request an earlier convoy answered green can now be refused.
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
   because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,
