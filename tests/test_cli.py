@@ -362,6 +362,26 @@ def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_t
 
 
 @pytest.mark.parametrize(
+    ('checks', 'timeout', 'killed'),
+    [
+        (6, 300, True),  # 1800 s of limits, 90 s to end the checks, 30 s for the hook
+        (40, 30, True),  # 1830 s, inside the budget
+        (1, 1756, True),  # 1801 s
+        (1, 1755, False),  # 1800 s
+        (47, 22, False),  # 1769 s
+        (7, 300, True),  # the limits alone are too much
+    ],
+)
+def test_the_budget_warning_says_when_claude_code_may_kill_the_hook(
+    checks: int, timeout: int, killed: bool
+) -> None:
+    """The limits may fit the hook timeout, and not fit once each check has to be ended."""
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert warning
+    assert ('Claude Code kills a hook' in warning) == killed, warning
+
+
+@pytest.mark.parametrize(
     ('checks', 'timeout', 'says'),
     [
         (40, 30, ['1200 s', 'within the 1500 s', '600 s to end', 'does not wait']),
@@ -2074,6 +2094,52 @@ def test_gate_unknown_phase_tag_is_usage_not_a_narrowed_green(tmp_path: Path) ->
     assert "'cores'" in result.stderr
 
 
+def _a_gate_with_a_check_per_phase(tmp_path: Path) -> Path:
+    """``one`` blocks for phase ``a``, ``two`` for ``b``, and ``c`` has advice alone."""
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        _gate_toml(
+            _gate_check('one', _GATE_OK, phases='"a"'),
+            _gate_check('two', _GATE_OK, phases='"b"'),
+            _gate_check('advice', _GATE_OK, blocking=False, phases='"c"'),
+        ),
+        encoding='utf-8',
+    )
+    return series_file
+
+
+def test_gate_runs_the_checks_of_two_phases_asked_together(tmp_path: Path) -> None:
+    series_file = _a_gate_with_a_check_per_phase(tmp_path)
+
+    result = runner.invoke(
+        cli.app,
+        [
+            *('gate', str(series_file), '--workspace', str(tmp_path), '--json'),
+            *('--phase', 'a', '--phase', 'b'),
+        ],
+    )
+
+    assert result.exit_code == EXIT_OK
+    envelope = json.loads(result.stdout)
+    assert [check['name'] for check in envelope['checks']] == ['one', 'two']
+    assert envelope['phases'] == ['a', 'b']
+
+
+def test_gate_refuses_a_second_phase_that_no_blocking_check_covers(tmp_path: Path) -> None:
+    series_file = _a_gate_with_a_check_per_phase(tmp_path)
+
+    result = runner.invoke(
+        cli.app,
+        [
+            *('gate', str(series_file), '--workspace', str(tmp_path)),
+            *('--phase', 'a', '--phase', 'c'),
+        ],
+    )
+
+    assert result.exit_code == EXIT_USAGE
+    assert "covers phase 'c'" in result.stderr
+
+
 def test_gate_json_usage_paths_still_emit_one_object(tmp_path: Path) -> None:
     """Under --json the failure case is the one a machine consumer most needs to classify."""
     series_file = tmp_path / 'gate.toml'
@@ -2587,6 +2653,20 @@ def test_validate_names_two_phases_that_differ_only_in_case(tmp_path: Path) -> N
     [line] = [line for line in result.stderr.splitlines() if "'Core' (PR 'pr-2')" in line]
     assert '[spec]' in line
     assert "'core' (PR 'pr-1')" in line
+
+
+def test_validate_says_nothing_of_look_alike_phases_without_phases_from(tmp_path: Path) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    (prompts / 'pr2.md').write_text('more')
+    series_file = tmp_path / 'series.toml'
+    second = '[[prs]]\nid = "pr-2"\nbranch = "pr-2"\nprompt = "pr2.md"\nphase = "Core"\n'
+    series_file.write_text(_series_toml(prompts, outputs) + second, encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert (result.exit_code, result.stdout.strip()) == (EXIT_OK, 'ok')
+    assert 'differ only in case' not in result.stderr
 
 
 def test_validate_names_a_misspelt_tag_before_the_follower_it_leaves_out(

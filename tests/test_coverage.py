@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from convoy.core import coverage as coverage_module
 from convoy.core.coverage import (
     Acceptance,
     AcceptanceError,
@@ -50,6 +51,23 @@ def _loaded(
 
 def test_a_definition_is_a_sha256_in_hexadecimal() -> None:
     assert re.fullmatch('[0-9a-f]{64}', definition(_loaded()))
+
+
+def test_a_definition_is_the_one_that_was_recorded() -> None:
+    """Fixed digests: another value for one voids every result and acceptance on disk."""
+    assert definition(_loaded()) == (
+        '35e22f2abcf2819acf1b7955ed55b8759bfecfa7868187b034871bf8b2b24564'
+    )
+    held = _loaded(
+        run='python ${CONVOY_ORACLES}/t.py',
+        check=(
+            'independent = true\nasset = "${CONVOY_ORACLES}/t.py"\nenv = { OWN = "2" }\n'
+            f'pins = {{ "${{CONVOY_ORACLES}}/t.py" = "{_PIN}" }}'
+        ),
+        top='[env]\nSHARED = "1"',
+        env={'CONVOY_ORACLES': '/o'},
+    )
+    assert definition(held) == '1f41ad20ed6941974f32ea385f0ece82ad036688364d6526a2dfadf4f6aca4c7'
 
 
 @pytest.mark.parametrize(
@@ -229,8 +247,12 @@ def _entry(check: Check, passed: bool = True, **over: Any) -> dict[str, Any]:
 def _envelope(*entries: dict[str, Any], **over: Any) -> dict[str, Any]:
     truncated = over.get('truncated')
     unlisted = truncated.get('checks', 0) if isinstance(truncated, dict) else 0
+    red = any(
+        isinstance(entry, dict) and entry.get('blocking') is True and entry.get('passed') is False
+        for entry in entries
+    )
     envelope = {
-        'outcome': 'completed',
+        'outcome': 'blocked' if red else 'completed',
         'series_id': 's',
         'checks': list(entries),
         'left_out': [],
@@ -262,12 +284,46 @@ def _gate(
     return read_envelope(data, source or f'{on}-{at}/envelope.json', _ASKED)
 
 
-@pytest.mark.parametrize('outcome', ['completed', 'blocked'])
-def test_a_full_envelope_of_the_series_and_the_tree_is_read(outcome: str) -> None:
-    gate = read_envelope(_envelope(_entry(_A), outcome=outcome), 'x/envelope.json', _ASKED)
+@pytest.mark.parametrize(('outcome', 'passed'), [('completed', True), ('blocked', False)])
+def test_a_full_envelope_of_the_series_and_the_tree_is_read(outcome: str, passed: bool) -> None:
+    data = _envelope(_entry(_A, passed), outcome=outcome)
+    gate = read_envelope(data, 'x/envelope.json', _ASKED)
     assert (gate.source, gate.platform) == ('x/envelope.json', 'linux')
-    assert [(result.name, result.passed) for result in gate.results] == [('a', True)]
+    assert [(result.name, result.passed) for result in gate.results] == [('a', passed)]
     assert gate.clean is True
+
+
+_ADVICE = Check(name='advice', run='run it', blocking=False)
+
+
+@pytest.mark.parametrize(
+    ('data', 'said'),
+    [
+        (_envelope(_entry(_A), outcome='blocked'), 'no blocking check is red'),
+        (
+            _envelope(_entry(_A), _entry(_ADVICE, False), outcome='blocked'),
+            'no blocking check is red',
+        ),
+        (_envelope(_entry(_A, False), outcome='completed'), "the blocking check 'a' is red"),
+        (_envelope(_entry(_A), _entry(_A)), "the check 'a' is there more than once"),
+        (
+            _envelope(_entry(_A), _entry(_A), truncated={'any': True, 'checks': 1}),
+            "the check 'a' is there more than once",
+        ),
+    ],
+    ids=['no red', 'a red that does not block', 'a red', 'twice', 'twice in a cut list'],
+)
+def test_an_envelope_that_contradicts_itself_is_left_aside(data: Any, said: str) -> None:
+    with pytest.raises(NotCountedError, match='contradicts itself') as left:
+        read_envelope(data, 'x.json', _ASKED)
+    assert said in str(left.value)
+
+
+def test_an_outcome_a_cut_list_does_not_explain_is_no_contradiction() -> None:
+    data = _envelope(_entry(_A), outcome='blocked', truncated={'any': True, 'checks': 1})
+    assert read_envelope(data, 'x.json', _ASKED).cut is True
+    advice = _envelope(_entry(_ADVICE, False), outcome='completed')
+    assert read_envelope(advice, 'x.json', _ASKED).cut is False
 
 
 def test_the_folder_asked_about_is_the_one_an_envelope_has_to_name() -> None:
@@ -364,7 +420,8 @@ def _line(check: Check, passed: bool = True, **over: Any) -> dict[str, Any]:
 
 
 def test_the_lines_are_read_instead_of_a_cut_list() -> None:
-    gate = with_lines(_gate(_entry(_A), truncated=_CUT), [_line(_A), _line(_B, False)])
+    gate = _gate(_entry(_A), truncated=_CUT, outcome='blocked')
+    gate = with_lines(gate, [_line(_A), _line(_B, False)])
     assert [(result.name, result.passed) for result in gate.results] == [('a', True), ('b', False)]
 
 
@@ -384,6 +441,24 @@ def test_lines_that_are_not_of_the_envelope_are_refused(
     lines: list[dict[str, Any]], said: str
 ) -> None:
     gate = _gate(_entry(_A), truncated=_CUT, source='r/envelope.json')
+    with pytest.raises(BrokenLinesError, match='not the lines of r/envelope.json') as refused:
+        with_lines(gate, lines)
+    assert said in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ('outcome', 'lines', 'said'),
+    [
+        ('completed', [_line(_A), _line(_A)], "the check 'a' is there more than once"),
+        ('completed', [_line(_A), _line(_B, False)], "the blocking check 'b' is red"),
+        ('blocked', [_line(_A), _line(_B)], 'no blocking check is red'),
+    ],
+    ids=['twice', 'a red', 'no red'],
+)
+def test_whole_lines_that_do_not_fit_the_envelope_are_refused(
+    outcome: str, lines: list[dict[str, Any]], said: str
+) -> None:
+    gate = _gate(_entry(_A), truncated=_CUT, outcome=outcome, source='r/envelope.json')
     with pytest.raises(BrokenLinesError, match='not the lines of r/envelope.json') as refused:
         with_lines(gate, lines)
     assert said in str(refused.value)
@@ -516,6 +591,29 @@ def test_a_verdict_from_another_definition_does_not_count_and_is_told() -> None:
     assert 'another definition' in (check.note or '')
 
 
+@pytest.mark.parametrize(
+    'red',
+    [
+        _entry(replace(_A, run='run a, once'), False),
+        _entry(_A, False, duration_s=None),
+        _entry(replace(_A, blocking=False), False),
+    ],
+    ids=['another definition', 'did not run', 'did not block'],
+)
+def test_the_note_says_which_of_the_results_that_do_not_count_were_red_and_where(
+    red: dict[str, Any],
+) -> None:
+    gates = [_gate(red, on='win32'), _gate(red, at=9, on='win32'), _gate(red, at=9, on='plan9')]
+    check = _only(cover([_A], [*gates, _gate(_entry(_A), at=11)], _TREE))
+    assert check.state == 'green'
+    assert '3 result(s)' in (check.note or '')
+    assert '(3 red, on plan9, win32)' in (check.note or '')
+    passed = {**red, 'passed': True}
+    alone = _only(cover([_A], [_gate(passed), _gate(_entry(_A), at=11)], _TREE))
+    assert '1 result(s)' in (alone.note or '')
+    assert 'red' not in (alone.note or '')
+
+
 def test_a_check_whose_command_did_not_run_gives_no_evidence_and_is_told() -> None:
     check = _only(cover([_A], [_gate(_entry(_A, False, duration_s=None))], _TREE, [_accept(_A)]))
     assert (check.state, check.results) == ('never_run', 0)
@@ -590,6 +688,15 @@ def test_a_red_on_an_unclean_tree_is_told_when_it_follows_its_own_platform() -> 
     assert check.decided is not None
     assert check.decided.platform == 'win32'
     assert 'linux-11/envelope.json' in (check.note or '')
+
+
+def test_a_red_on_an_unclean_tree_is_told_from_a_platform_without_evidence_too() -> None:
+    red = _entry(_A, False)
+    later = _only(cover([_A], [_gate(_entry(_A)), _unclean(red, at=11, on='win32')], _TREE))
+    assert later.state == 'green'
+    assert 'win32-11/envelope.json' in (later.note or '')
+    earlier = _only(cover([_A], [_gate(_entry(_A)), _unclean(red, at=9, on='win32')], _TREE))
+    assert (earlier.state, earlier.note) == ('green', None)
 
 
 def test_a_check_only_an_unclean_tree_passed_never_ran() -> None:
@@ -684,6 +791,98 @@ def test_a_check_a_cut_envelope_left_out_or_holds_in_its_lines_is_not_lost() -> 
     in_lines = with_lines(_cut(10), [_line(_B), _line(_A)])
     for gate in (out, in_lines):
         assert _only(cover([_A], [_gate(_entry(_A), at=9), gate], _TREE)).state == 'green'
+
+
+def test_whole_lines_without_a_check_say_that_it_was_not_there_and_not_that_it_is_lost() -> None:
+    added = replace(_A, name='added')
+    gate = with_lines(_gate(_entry(_A), truncated=_CUT, on='win32'), [_line(_A), _line(_B)])
+    check = _only(cover([added], [gate, _gate(_entry(added), at=11)], _TREE))
+    assert (check.state, check.note) == ('green', None)
+
+
+def test_a_lost_result_leaves_no_older_red_to_accept() -> None:
+    gates = [_gate(_entry(_A, False), at=9), _cut(10)]
+    coverage = cover([_A], gates, _TREE, [_accept(_A)])
+    assert _only(coverage).state == 'never_run'
+    ((_, why),) = coverage.unused
+    assert why == 'the result on linux is lost'
+
+
+# --- a red nobody asked about ---------------------------------------------------------------
+
+
+def _unasked(
+    gates: list[RecordedGate], declared: list[Check], asked: list[Check] | None = None
+) -> list[tuple[str, str, str]]:
+    found = coverage_module.unasked_reds(declared, declared if asked is None else asked, gates)
+    return [(each.name, each.platform, each.source) for each in found]
+
+
+def test_a_red_under_the_name_a_check_had_before_is_told_with_the_name_it_has_now() -> None:
+    now = replace(_A, name='renamed')
+    gates = [_gate(_entry(_A, False), on='win32'), _gate(_entry(now), at=11)]
+    assert cover([now], gates, _TREE).outcome == 'covered'
+    (red,) = coverage_module.unasked_reds([_B, now], [_B, now], gates)
+    assert (red.name, red.platform, red.source) == ('a', 'win32', 'win32-10/envelope.json')
+    assert red.finished_at == '2026-12-25T10:00:00.000+00:00'
+    assert (red.definition, red.same_definition) == (definition(_A), 'renamed')
+    assert 'no check of that name' in red.reason
+
+
+@pytest.mark.parametrize(
+    ('declared', 'said', 'same'),
+    [
+        ([_B], 'no check of that name', None),
+        ([_B, replace(_A, blocking=False)], 'does not block now', 'a'),
+        ([replace(_A, name='z'), _A], 'another phase', 'a'),
+        ([replace(_A, run='run a, once'), _B], 'another phase', None),
+    ],
+    ids=['gone', 'advisory now', 'another phase', 'another phase and definition'],
+)
+def test_a_red_that_was_not_asked_about_says_why(
+    declared: list[Check], said: str, same: str | None
+) -> None:
+    gates = [_gate(_entry(_A, False), _entry(_B))]
+    (red,) = coverage_module.unasked_reds(declared, [_B], gates)
+    assert red.name == 'a'
+    assert said in red.reason
+    assert red.same_definition == same
+
+
+def test_the_latest_result_of_a_name_on_each_platform_says_whether_a_red_is_told() -> None:
+    red, green = _entry(_A, False), _entry(_A)
+    first = [_gate(red), _gate(red, on='win32')]
+    assert _unasked([*first, _gate(green, at=11)], [_B]) == [
+        ('a', 'win32', 'win32-10/envelope.json')
+    ]
+    assert _unasked([_gate(green, at=9), _gate(red)], [_B]) == [
+        ('a', 'linux', 'linux-10/envelope.json')
+    ]
+    # Of two that ended together the red one is the latest, as for a check asked about.
+    assert _unasked([_gate(green, source='z'), _gate(red, source='b')], [_B]) == [
+        ('a', 'linux', 'b')
+    ]
+    # Whatever its definition was: nobody asked for one.
+    fixed = _entry(replace(_A, run='run a, fixed'))
+    assert _unasked([_gate(red), _gate(fixed, at=11)], [_B]) == []
+
+
+@pytest.mark.parametrize(
+    'over', [{'duration_s': None}, {'blocking': False}, 'unclean'], ids=['unrun', 'advice', 'tree']
+)
+def test_what_does_not_count_neither_is_an_unasked_red_nor_clears_one(over: Any) -> None:
+    clean = over != 'unclean'
+    more = over if clean else {}
+    red = _gate(_entry(_A, False, **more), at=11, clean=clean)
+    assert _unasked([red], [_B]) == []
+    green = _gate(_entry(_A, **more), at=11, clean=clean)
+    assert _unasked([_gate(_entry(_A, False)), green], [_B]) == [
+        ('a', 'linux', 'linux-10/envelope.json')
+    ]
+
+
+def test_a_check_that_was_asked_about_is_no_unasked_red() -> None:
+    assert _unasked([_gate(_entry(_A, False), _entry(_B, False))], [_A, _B]) == []
 
 
 # --- an accepted red ------------------------------------------------------------------------

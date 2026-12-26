@@ -57,19 +57,31 @@ worse source of wrong answers than the load it is there to prevent.
 
 - A gate that starts while another runs takes longer to answer, and the answer says so in
   `waited_s`. Over MCP the wait counts towards what a client allows a call.
-- A gate that hangs holds the others of its user until its checks reach their limits, and one that is
-  suspended with a slot until it goes on. `wait_seconds` bounds that.
+- A gate that hangs holds the others of its user until its checks reach their limits, one that is
+  suspended with a slot until it goes on, and a `convoy_gate` call cancelled after its turn had come
+  until its checks end. `wait_seconds` bounds that. On Windows the time the machine sleeps counts
+  towards it.
 - A gate that asked for a slot and got none may again have shared the machine. It says so in an
-  advisory of kind `slot`, and a timeout in it is worth a second look.
+  advisory of kind `slot`. The gate it ran beside is not told, so `waited_s` 0 does not prove that a
+  gate ran alone, and a timeout in either is worth a second look.
 - The limit is per user, and per machine on a home that several machines mount. Two users of one
-  machine do not wait for each other.
+  machine do not wait for each other. The machine is known by its network name, so a change of that
+  name while gates run splits the queue.
+- The number of slots holds for the gate that reads it. One set to fewer does not see a gate that
+  holds a higher slot, as after the number was lowered.
 - Only gates take turns. A suite started by hand, a build or a `convoy run` still slows them.
 - The hook may leave its waits less time than before, since its plan now also counts the time to end
   each check that passes its limit. A firing that finds the machine busy for longer than that runs
   beside the other gate. Many short checks can leave no time at all, which `convoy validate` says of
   a gate-only file.
+- With more than one slot, a firing that waits for the judge lock of its tree keeps its slot, for at
+  most ten minutes, while no check of it runs.
+- A `convoy_gate` call that waits keeps a thread of its server, and one that finds no thread is not
+  in the queue yet (CONV-B93).
 - A check that clears its environment and starts a gate waits for its own outer gate until
   `wait_seconds` or its limit.
+- A `convoy gate` that a check of `convoy run` starts waits inside that check's limit and can make
+  it red. The `env` of the check can set either variable to prevent that.
 
 ## Alternatives considered
 

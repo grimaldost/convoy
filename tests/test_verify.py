@@ -29,9 +29,14 @@ _MARK = 'ran.txt'
 
 
 def _git(repo: Path, *args: str) -> str:
-    identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false')
+    identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com')
+    unsigned = ('-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false')
     done = subprocess.run(
-        ['git', *identity, *args], cwd=repo, check=True, capture_output=True, encoding='utf-8'
+        ['git', *identity, *unsigned, *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        encoding='utf-8',
     )
     return done.stdout.strip()
 
@@ -89,6 +94,11 @@ class Project:
         target = self.results / to if to else source
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(data), encoding='utf-8')
+
+    def gate_long_ago(self, folder: str) -> None:
+        """An older gate, whatever the clock does between it and the next."""
+        self.gate(folder)
+        self.edit(folder, lambda data: data.update(finished_at='2020-01-01T00:00:00.000+00:00'))
 
     def verify(self, *args: str) -> Result:
         return runner.invoke(
@@ -170,11 +180,12 @@ def test_two_partial_gates_cover_a_tree_and_every_commit_that_has_it(project: Pr
 def test_the_report_has_the_keys_the_formats_document_lists(project: Project) -> None:
     recorded = project.gate('one', '--check', 'a')
     report = project.report(1)
-    assert set(report) >= {
+    assert set(report) == {
         *('ok', 'outcome', 'exit_code', 'series_file', 'spec_sha256', 'series_id', 'commit'),
         *('tree', 'phases', 'checks', 'not_asked', 'left_aside', 'unused_acceptances'),
-        *('platform_asked', 'convoy_version'),
+        *('unasked_reds', 'platform_asked', 'convoy_version'),
     }
+    assert report['unasked_reds'] == []
     assert report['series_file'] == str(project.series)
     assert report['spec_sha256'] == sha256(project.series.read_bytes()).hexdigest()
     assert (report['series_id'], report['convoy_version']) == ('s', __version__)
@@ -320,7 +331,7 @@ def test_a_result_from_when_the_check_did_not_block_does_not_count(project: Proj
 def test_a_later_red_on_a_tree_not_known_to_be_clean_is_told_beside_the_green_it_leaves(
     project: Project, clean: bool | None
 ) -> None:
-    project.gate('one')
+    project.gate_long_ago('one')
     leaves = 'open("report.txt", "w").close()\n'
     if clean is None:
         leaves = ''
@@ -422,7 +433,17 @@ def test_a_phase_only_a_pull_request_declares_is_known_as_the_gate_knows_it(
     assert project.verify('--phase', 'three').exit_code == 3
 
 
-def test_each_phase_asked_about_needs_a_blocking_check_of_its_own(project: Project) -> None:
+def test_two_covered_phases_are_asked_about_together(project: Project) -> None:
+    project.write_series(
+        project.check('a', more='phases = ["one"]'),
+        project.check('b', more='phases = ["two"]'),
+    )
+    project.gate('both', '--phase', 'one', '--phase', 'two')
+    report = project.report(0, '--phase', 'one', '--phase', 'two')
+    assert (list(_states(report)), report['phases']) == (['a', 'b'], ['one', 'two'])
+
+
+def test_each_phase_asked_about_must_be_covered_by_a_blocking_check(project: Project) -> None:
     project.write_series(project.check('late', more='phases_from = "two"'))
     text = project.series.read_text(encoding='utf-8')
     tables = [f'[[prs]]\nid = "{phase}"\nphase = "{phase}"\n' for phase in ('one', 'two')]
@@ -430,7 +451,7 @@ def test_each_phase_asked_about_needs_a_blocking_check_of_its_own(project: Proje
     project.gate('two', '--phase', 'two')
     base = [
         *('verify', str(project.series), '-w', str(project.repo)),
-        *('--results', str(project.results), '--phase', 'one', '--phase', 'two'),
+        *('--results', str(project.results), '--phase', 'two', '--phase', 'one'),
     ]
     _refused(base, "no check covers phase 'one'", 'spec')
 
@@ -441,6 +462,7 @@ def test_one_platform_can_be_asked_about(project: Project) -> None:
     def elsewhere(data: dict[str, Any]) -> None:
         data['environment']['platform'] = 'plan9'
         data['checks'][0]['passed'] = False
+        data['outcome'] = 'blocked'
 
     project.edit('here', elsewhere, to='there/envelope.json')
     both = project.report(1)
@@ -449,6 +471,48 @@ def test_one_platform_can_be_asked_about(project: Project) -> None:
     one = project.report(0, '--platform', sys.platform)
     assert one['platform_asked'] == sys.platform
     assert "'plan9'" in _aside(one)['there/envelope.json']
+
+
+@pytest.mark.parametrize('now', ['gone', 'advisory'])
+def test_a_red_of_a_check_the_file_no_longer_asks_about_is_told_beside_the_answer(
+    project: Project, now: str
+) -> None:
+    broken = project.check('a', 'bad')
+    project.write_series(broken, project.check('b'))
+    recorded = project.gate('one')
+    assert recorded['outcome'] == 'blocked'
+    advice = broken.replace('blocking = true', 'blocking = false')
+    project.write_series(*([] if now == 'gone' else [advice]), project.check('b'))
+
+    report = project.report(0)
+    assert (report['outcome'], list(_states(report))) == ('covered', ['b'])
+    assert (report['not_asked'], report['left_aside']) == ([], [])
+    (red,) = report['unasked_reds']
+    reason = red.pop('reason')
+    assert ('no check of that name' if now == 'gone' else 'does not block now') in reason
+    assert red == {
+        'name': 'a',
+        'platform': sys.platform,
+        'finished_at': recorded['finished_at'],
+        'source': 'one/envelope.json',
+        'definition': recorded['checks'][0]['definition'],
+        'same_definition': None if now == 'gone' else 'a',
+    }
+    done = project.verify()
+    assert (done.exit_code, done.stdout) == (0, 'covered\n')
+    (line,) = [line for line in done.stderr.splitlines() if 'not asked about' in line]
+    assert line.startswith(f"red and not asked about: 'a' on {sys.platform}, ended at ")
+    assert line.endswith(f'(one/envelope.json): {reason}')
+
+
+def test_a_red_under_an_earlier_name_is_told_with_the_name_of_now(project: Project) -> None:
+    project.write_series(project.check('a', 'bad'), project.check('b'))
+    project.gate('one')
+    project.write_series(project.check('renamed', 'bad'), project.check('b'))
+    report = project.report(1)
+    assert _states(report) == {'renamed': 'never_run', 'b': 'green'}
+    assert [red['same_definition'] for red in report['unasked_reds']] == ['renamed']
+    assert "no check of that name, and 'renamed' has the same definition" in project.verify().stderr
 
 
 # --- an accepted red ----------------------------------------------------------------------------
@@ -558,6 +622,7 @@ def test_an_extension_in_capitals_is_read_too(project: Project) -> None:
     project.gate('one')
 
     def red(data: dict[str, Any]) -> None:
+        data['outcome'] = 'blocked'
         data['checks'][0]['passed'] = False
         data['finished_at'] = '2999-01-01T00:00:00+00:00'
 
@@ -667,7 +732,7 @@ def _cut(data: dict[str, Any]) -> None:
 @pytest.fixture
 def cut(project: Project) -> Project:
     """An older gate that ran both checks, and a later one whose envelope lists only the first."""
-    project.gate('old')
+    project.gate_long_ago('old')
     project.gate('one')
     project.edit('one', _cut)
     return project
@@ -714,7 +779,7 @@ def test_a_copy_of_an_envelope_changes_no_state_unless_it_lacks_the_lines_it_nee
 def test_a_list_that_is_short_without_saying_so_loses_a_result_too(
     project: Project, counts: dict[str, int] | None
 ) -> None:
-    project.gate('old')
+    project.gate_long_ago('old')
     assert project.gate('one')['truncated']['any'] is False
     _lines(project).unlink()
     project.edit('one', lambda data: data.update(checks=data['checks'][:1], counts=counts))
@@ -724,21 +789,38 @@ def test_a_list_that_is_short_without_saying_so_loses_a_result_too(
 
 
 @pytest.mark.parametrize(
-    'broken',
+    ('broken', 'reason'),
     [
-        lambda data: data[:-1],
-        lambda data: data + b'{"schema_version": 1\n',
-        lambda data: data.replace(b'"passed": true', b'"passed": 1'),
+        (lambda data: data[:-1], 'there are 1, and 2 check(s) ran'),
+        (lambda data: data + b'{"schema_version": 1\n', 'a line that is not JSON'),
+        (lambda data: data.replace(b'"passed": true', b'"passed": 1'), "line 1: 'passed' is 1"),
     ],
     ids=['last line not ended', 'not JSON', 'no result'],
 )
 def test_lines_that_cannot_be_read_do_not_bring_the_result_back(
-    cut: Project, broken: Callable[[bytes], bytes]
+    cut: Project, broken: Callable[[bytes], bytes], reason: str
 ) -> None:
     _lines(cut).write_bytes(broken(_lines(cut).read_bytes()))
     report = cut.report(1)
     assert _states(report)['b'] == 'never_run'
-    assert set(_aside(report)) <= {'one/results.jsonl'}
+    assert list(_aside(report)) == ['one/results.jsonl']
+    assert reason in _aside(report)['one/results.jsonl']
+
+
+def test_lines_that_cannot_be_opened_are_told_and_the_envelope_still_counts(
+    cut: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_read = Path.read_bytes
+
+    def read(path: Path) -> bytes:
+        if path.name == 'results.jsonl':
+            raise PermissionError(13, 'Permission denied', str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(Path, 'read_bytes', read)
+    report = cut.report(1)
+    assert _states(report) == {'a': 'green', 'b': 'never_run'}
+    assert _aside(report) == {'one/results.jsonl': 'cannot be opened: Permission denied'}
 
 
 def _other_verdict(lines: list[dict[str, Any]]) -> None:
@@ -908,6 +990,31 @@ def test_a_folder_that_is_not_in_the_tree_is_refused(project: Project) -> None:
     _refused([*base, '-w', docs, '--commit', old], 'docs', 'git')
 
 
+def test_a_commit_whose_tree_a_partial_clone_lacks_is_refused_and_nothing_is_fetched(
+    project: Project,
+) -> None:
+    if subprocess.run(['git', '--no-lazy-fetch', 'version'], capture_output=True).returncode != 0:
+        pytest.skip('this git cannot be told not to fetch')
+    first = _git(project.repo, 'rev-parse', 'HEAD')
+    first_tree = project.tree
+    (project.repo / 'a.txt').write_bytes(b'two\n')
+    _git(project.repo, 'commit', '-q', '-am', 'two')
+    _git(project.repo, 'config', 'uploadpack.allowFilter', 'true')
+    clone = project.top / 'clone'
+    _git(project.top, 'clone', '-q', '--filter=tree:0', project.repo.as_uri(), str(clone))
+    before = _all_files(clone / '.git')
+    base = [
+        *('verify', str(project.series), '-w', str(clone)),
+        *('--results', str(project.results)),
+    ]
+    _refused([*base, '--commit', first], 'cannot read its tree', 'git')
+    assert runner.invoke(cli.app, base).exit_code == 1
+    assert _all_files(clone / '.git') == before
+    # git itself would have fetched it.
+    assert _git(clone, 'rev-parse', f'{first}^{{tree}}') == first_tree
+    assert _all_files(clone / '.git') != before
+
+
 def test_a_commit_or_a_workspace_git_cannot_answer_for_is_refused(project: Project) -> None:
     base = ['verify', str(project.series), '--results', str(project.results)]
     here = [*base, '-w', str(project.repo)]
@@ -933,17 +1040,24 @@ def test_a_selection_that_asks_nothing_is_refused(project: Project) -> None:
 
 
 @pytest.mark.parametrize(
-    'text',
-    ['', '[series]\nid = 1', 'a = ' + '[' * 100_000, 'a = ' + '1' * 10_000],
+    ('text', 'said'),
+    [
+        ('', '[series]'),
+        ('[series]\nid = 1', '[[checks]]'),
+        ('a = ' + '[' * 100_000, 'series.toml cannot be read'),
+        ('a = ' + '1' * 10_000, 'series.toml cannot be read'),
+    ],
     ids=['empty', 'no checks', 'too deep', 'too long a number'],
 )
-def test_a_series_file_that_cannot_be_read_is_refused(project: Project, text: str) -> None:
+def test_a_series_file_that_cannot_be_read_is_refused(
+    project: Project, text: str, said: str
+) -> None:
     project.series.write_text(text, encoding='utf-8')
     base = [
         *('verify', str(project.series), '-w', str(project.repo)),
         *('--results', str(project.results)),
     ]
-    _refused(base, '', 'spec')
+    _refused(base, said, 'spec')
 
 
 @pytest.mark.parametrize(

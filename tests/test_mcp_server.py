@@ -1137,6 +1137,19 @@ def test_convoy_gate_unknown_phase_is_a_usage_result(tmp_path: Path) -> None:
     assert "'nope'" in result['error']
 
 
+@pytest.mark.parametrize('name', ['CONVOY_GATE_SLOTS', 'CONVOY_GATE_WAIT_SECONDS'])
+def test_convoy_gate_wrong_slot_variable_is_a_usage_result_not_an_exception(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_only_toml(), encoding='utf-8')
+    monkeypatch.setenv(name, 'two')
+    result = asyncio.run(srv.convoy_gate(workspace=str(tmp_path), series_file=str(series_file)))
+    assert (result['outcome'], result['error_kind'], result['exit_code']) == ('usage', 'spec', 3)
+    assert name in result['error']
+    assert result['log_dir'] is None, 'it came as far as the checks'
+
+
 def test_convoy_gate_bad_workspace_is_a_usage_result_not_an_exception(tmp_path: Path) -> None:
     """A missing workspace (or one that is a file) surfaces from Popen as OSError.
 
@@ -1609,11 +1622,28 @@ def test_convoy_gate_judges_each_phase_asked_for_by_itself(tmp_path: Path) -> No
     )
 
     result = asyncio.run(
-        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a', 'b'])
+        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['b', 'a'])
     )
 
     assert (result['outcome'], result['error_kind']) == ('usage', 'spec')
     assert "no check covers phase 'a'" in result['error']
+
+
+def test_convoy_gate_runs_the_checks_of_two_covered_phases(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        '[series]\nid = "mcp-gate"\n'
+        '[[checks]]\nname = "one"\nrun = "exit 0"\nblocking = true\nphases = ["a"]\n'
+        '[[checks]]\nname = "two"\nrun = "exit 0"\nblocking = true\nphases = ["b"]\n',
+        encoding='utf-8',
+    )
+
+    result = asyncio.run(
+        srv.convoy_gate(str(tmp_path), series_file=str(series_file), phases=['a', 'b'])
+    )
+
+    assert [check['name'] for check in result['checks']] == ['one', 'two']
+    assert result['phases'] == ['a', 'b']
 
 
 def test_convoy_gate_says_what_leaving_a_pr_out_on_purpose_costs(tmp_path: Path) -> None:

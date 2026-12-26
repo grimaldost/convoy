@@ -561,14 +561,19 @@ def _gate(
 ) -> tuple[GateOutcome, int, str] | HookResult:
     """Run the gate: the outcome, its wall-clock and the spec id, or the loud result.
 
-    The waits come after every refusal of the gate, and its wall-clock leaves them out.
+    The waits come after every refusal of the gate. Its wall-clock begins once both are over, and
+    is 0 for a gate that did not come that far.
     A judge lock another firing still holds when the wait runs out is answered like a gate
     that could not run, but recorded as ``busy``, not ``usage``: nothing is wrong with the
     spec or the tree, another firing was gating it.
     """
     spec_path, workspace = tree.spec, tree.workspace
-    started = time.monotonic()
+    started: float | None = None
     granted = Turn()
+
+    def gate_ms() -> int:
+        return 0 if started is None else round((time.monotonic() - started) * 1000)
+
     try:
         # Loaded before the waits: how long a firing may wait depends on the checks of the file.
         spec = load_gate_spec_file(spec_path, env, root=tree.oracles_root)
@@ -577,14 +582,12 @@ def _gate(
         def turn(_series_id: str, judged: Path) -> Generator[Turn]:
             nonlocal started, granted
             with waits.slot(spec, judged) as granted:
-                started = time.monotonic()
                 waits.judge(spec, tree.lock)
                 started = time.monotonic()
                 yield granted
 
         outcome = run_gate(spec, workspace, phases, turn=turn)
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError, JudgeBusyError) as exc:
-        elapsed = round((time.monotonic() - started) * 1000)
         return HookResult(
             HOOK_EXIT_FEEDBACK,
             f'convoy hook: the gate could not run ({spec_path}): {exc}\n',
@@ -593,11 +596,11 @@ def _gate(
                 outcome='busy' if isinstance(exc, JudgeBusyError) else 'usage',
                 error=str(exc),
                 phases=list(phases),
-                gate_ms=elapsed,
+                gate_ms=gate_ms(),
                 **_slot_fields(granted.waited_s, granted.advisories),
             ),
         )
-    return outcome, round((time.monotonic() - started) * 1000), spec.id
+    return outcome, gate_ms(), spec.id
 
 
 def _slot_fields(waited_s: float | None, advisories: Sequence[Advisory]) -> dict[str, Any]:

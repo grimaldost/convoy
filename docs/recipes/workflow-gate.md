@@ -278,10 +278,12 @@ Each firing appends one JSON line to `.convoy/hook.log` in the project root; an 
 worktree of the project is logged there too, not in the worktree. Count the lines with
 `"leg": "judge"`; the `messenger` leg does not fire for Workflow agents. Below, fields that do not
 help in reading the verdict (`session_id`, `tool_name`, `tool_use_id`, `model`, `cwd`,
-`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, and `anchor`,
-`agent_tree` and `tree_mismatch`, which [Worktree-isolated agents](#worktree-isolated-agents)
-describes) are left out. Timestamps
-and ids are from the run that produced them.
+`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, `waited_s`,
+`advisories`, and `anchor`, `agent_tree` and `tree_mismatch`, which
+[Worktree-isolated agents](#worktree-isolated-agents) describes) are left out. Timestamps
+and ids are from the run that produced them. When a check timed out, look at two of them: `waited_s`
+`null` with an advisory of kind `slot` says that the gate ran beside another one, so run it again
+before you raise a limit.
 
 **Pass.** `outcome` `completed`, no red, hook exit code 0:
 
@@ -316,7 +318,7 @@ Other `outcome` values on a judge line, all from `hook.py`:
 | `outcome` | Meaning | Hook exit |
 |---|---|---|
 | `skipped` | Read-only subagent; not gated. `reason` says so. | 0 |
-| `usage` | The gate could not run: an unknown phase tag, an invalid spec, a dead workspace. `error` has the reason; on the retry the agent may stop. A workspace a `convoy run` is driving is also `usage`, but refused with exit 2 on every firing. | 2, then 0 on the retry |
+| `usage` | The gate could not run: an unknown phase tag, a phase no blocking check covers, an invalid spec, a dead workspace. `error` has the reason; on the retry the agent may stop. A workspace a `convoy run` is driving is also `usage`, but refused with exit 2 on every firing. | 2, then 0 on the retry |
 | `busy` | Another firing held `.convoy/judge.lock` past the wait bound. On the retry the agent stops ungated, with its own `reason`. | 2, then 0 on the retry |
 | `spec_changed` | The spec no longer matches the trusted hash. Re-run `convoy gate --trust`. | 2 |
 | `untrusted` | Written only for an agent in a worktree of a trusted project, when the worktree carries a spec nothing trusted vouches for and the project has no spec of its own (next section). Nothing ran. `reason` says so. | 0 |

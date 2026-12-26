@@ -112,6 +112,29 @@ def test_a_lock_given_back_is_free_while_a_child_still_shares_the_opening(tmp_pa
         release(mine)
 
 
+def test_a_removed_file_is_gone_and_one_that_cannot_be_removed_is_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / 'a.lock'
+    held = open_file(path, create=True)
+    assert try_lock(held) is True
+    file_lock.remove(held, path)
+    assert not path.exists()
+
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, 'not yours to delete', str(self))
+
+    held, mine = open_file(path, create=True), open_file(path)
+    assert try_lock(held) is True
+    monkeypatch.setattr(Path, 'unlink', refuse)
+    try:
+        with pytest.raises(PermissionError):
+            file_lock.remove(held, path)
+        assert try_lock(mine) is True
+    finally:
+        release(mine)
+
+
 def test_the_content_of_a_locked_file_can_be_read_and_written(tmp_path: Path) -> None:
     path = tmp_path / 'a.lock'
     held = open_file(path, create=True)
