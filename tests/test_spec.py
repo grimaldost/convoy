@@ -1271,6 +1271,22 @@ def test_a_file_without_env_gives_every_check_an_empty_one(load: Callable) -> No
 
 
 @pytest.mark.parametrize('load', _LOADERS)
+def test_on_linux_a_variable_is_measured_after_its_references_expand(
+    load: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(spec_module.sys, 'platform', 'linux')
+    text = _with_env(tail='\n[env]\nT = "${CONVOY_LONG}"\n')
+    fits = 'q' * (131_072 - 3)
+    assert load(text, env={'CONVOY_LONG': fits}).checks[0].env['T'] == fits
+    with pytest.raises(SpecError) as refused:
+        load(text, env={'CONVOY_LONG': f'{fits}q'})
+    message = str(refused.value)
+    assert "[env]: 'T'" in message
+    assert 'too long' in message
+    assert 'qqqq' not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
 def test_a_check_s_name_in_another_case_drops_the_file_s_entry(load: Callable) -> None:
     text = _with_env(check='env = { PATH = "check" }', tail='\n[env]\nPath = "file"\n')
     assert _envs(load(text)) == [{'PATH': 'check'}, {'Path': 'file'}]

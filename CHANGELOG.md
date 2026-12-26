@@ -89,9 +89,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   that `;` is taken. Refused when the file loads, with no message quoting a value: a name that is
   not an ASCII identifier, a NUL, any other `${...}`, a `PATH` that names itself (the file
   replaces it whole; extend it in `run`), a value the system cannot encode or, on Linux, a
-  variable over 131072 bytes, and two names that differ only in case with two values (with one
-  value both are kept, and Windows is given one). On Windows a file's name replaces the host's in
-  any case, and the WSL `bash` advisory is judged by the `PATH` each check runs with. Each check
+  variable over 131072 bytes, and two names of one table that differ only in case with two
+  values (with one value both are kept, and Windows is given one). On Windows a file's name
+  replaces the host's in any case, and the WSL `bash` advisory is judged by the host's `PATH`,
+  or by the one the file sets for the check. Each check
   entry gains `env_names`, the sorted names the file set, the hook's log gains it when a check that
   ran has any, and `environment` gains `lc_all` and `lc_ctype`. `env` under `[series]` is told as
   unread, and `convoy validate` gives the gate loader's reason for a file with `[[checks]]` and

@@ -523,6 +523,25 @@ def test_gate_env_gives_windows_the_first_spelling_by_code_point_of_a_check_s_en
     assert gate_env({}, dict(check.env), windows=True) == {'HTTP_PROXY': 'file'}
 
 
+@pytest.mark.parametrize(
+    ('windows', 'seen'),
+    [
+        (False, {'HTTP_PROXY': 'host', 'http_proxy': 'check'}),
+        (True, {'http_proxy': 'check'}),
+    ],
+)
+def test_where_a_check_s_name_drops_the_file_s_entry_posix_sees_the_host_s_again(
+    windows: bool, seen: dict[str, str]
+) -> None:
+    text = (
+        '[series]\nid = "s"\n[env]\nHTTP_PROXY = "file"\n'
+        '[[checks]]\nname = "c"\nrun = "x"\nblocking = true\n'
+        'env = { http_proxy = "check" }\n'
+    )
+    (check,) = load_gate_spec(text, env={}).checks
+    assert gate_env({'HTTP_PROXY': 'host'}, dict(check.env), windows=windows) == seen
+
+
 def _dump_env(tmp_path: Path, env: dict[str, str]) -> dict[str, str]:
     """What a check whose file sets *env* finds in its environment."""
     (tmp_path / 'dump.py').write_text(

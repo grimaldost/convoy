@@ -388,9 +388,10 @@ def validate(
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
     would refuse while a check is scoped, a name in the file that convoy tells as
-    unread, a pinned file that is not as pinned for a check that does not block, and with
-    ``phases_from`` phases that differ only in case or end spaces) print to
-    stderr and do NOT change the exit code: stdout stays ``ok`` and the exit stays 0,
+    unread (``env`` under ``[series]`` among them), a pinned file that is not as pinned for a
+    check that does not block, and with ``phases_from`` phases that differ only in case or end
+    spaces) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the exit
+    stays 0,
     because an advisory describes an unusual series, not an invalid one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
@@ -638,8 +639,8 @@ def gate(
     governed run applies after every PR. ``series_file`` may be a full series.toml or a
     minimal file carrying only ``[series] id`` and ``[[checks]]``.
 
-    A top-level name or check key convoy does not read is told on stderr, before the
-    checks, and in the envelope's ``advisories``; it changes no verdict.
+    A top-level name or check key convoy does not read, or ``env`` under ``[series]``, is told on
+    stderr, before the checks, and in the envelope's ``advisories``; it changes no verdict.
 
     ``--check`` runs the named checks alone, with the guards and refusals of the whole
     gate. The envelope then says ``partial: true``, and plain output says so on stderr:

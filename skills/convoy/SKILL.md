@@ -174,7 +174,8 @@ neither a `model` nor a known `tier`.
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
-name in the file it tells as unread, one for each check that does not block and
+name in the file it tells as unread (`env` under `[series]` among them), one for each check that
+does not block and
 pins a file that changed and, when a check is scoped, one for
 each PR whose tag `--phase` would refuse, all of which the dry run leaves out). Today
 there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
@@ -337,10 +338,11 @@ gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 Windows, `/bin/sh` elsewhere — the host's `bash`, `LANG`, `LC_ALL` and `LC_CTYPE`, `null`
 when absent or unset, and its system: `linux`, `win32`), `advisories`
 (always present, empty when there is nothing to say; located `{kind, where, message}` items:
-`spec` about a name convoy does not read (a misspelt key, for one, there or in `machine.toml`) or,
+`spec` about a name convoy does not read (a misspelt key, `env` under `[series]`, or a key of
+`machine.toml`, for instance) or,
 in a file with `phases_from`, about `[[prs]]` phases that differ only in case or end spaces, which
 changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL launcher (judged by the
-`PATH` each check runs with) and for a check whose command opens with
+host's `PATH`, or by the one the file sets for the check) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing; `slot` for a gate that asked for a slot of
 the machine and got none, for one that a gate started by its checks cannot recognise, and for a

@@ -508,7 +508,8 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   one table that differ only in case, as `http_proxy` and `HTTP_PROXY`, are accepted with one
   value and refused with two, on every platform, and Windows is given one of the spellings. A
   check's name that differs only in case from one of `[env]` drops that entry when its value
-  differs, and both stay when it is the same.
+  differs, and both stay when it is the same. On POSIX, where the entry is dropped, the check
+  sees the host's variable of that name again, if there is one.
 - **`PATH`** is replaced whole. A `PATH` that holds `$PATH`, `${PATH}` or `%PATH%`, the name in
   any case, is refused, since nothing expands it there. Extend it in `run`:
   `export PATH="/opt/tools/bin:$PATH" && command` on POSIX,
@@ -543,7 +544,7 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   note, and applies its `env`.
 - **The WSL `bash` advisory** is judged by the `PATH` each check runs with, the file's where
   the file sets one; a folder that comes from the file is named by its kind, never quoted.
-  `environment.bash` stays the host's.
+  A `PATH` changed inside `run` is not seen by it. `environment.bash` stays the host's.
 - **What the system can hold.** A value that its encoding cannot write, which takes a POSIX
   locale that is not UTF-8, and on Linux a variable over 131072 bytes, its name, `=` and
   closing NUL included (what Linux passes with 4 KiB pages), are refused when the file
