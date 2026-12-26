@@ -13,6 +13,25 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-26
+
+**Minor**, by the test in `docs/design/02-formats.md`: ten entries below carry
+**(consumer-affecting)**. They add series keys, envelope fields, advisory kinds, options, a command and
+an exit code, and some change what an existing file or request does.
+
+What changes for whoever changes nothing. Gates of one user on one machine run one at a time, so a gate
+that starts beside another waits for it, the hook for part of its time limit; `[gate] slots` in
+`~/.convoy/machine.toml` changes the number, and `slots = 0` lets them run side by side as before. Each `convoy gate` and `convoy_gate` run leaves a
+folder with its record in the system's temporary folder, which convoy does not delete. A request for
+several phases is refused when no blocking check covers one of them. A `timeout_seconds` above 30 days
+is refused. A key convoy does not read is named in an advisory, and `timeout_seconds`, `phases_from`,
+`env` or `pins` on a check, or a top-level `[env]`, ignored until now, is applied or refused. A check
+that times out always ends, and is red also when the system cannot start the kill command.
+
+What is new and used only when asked for: `convoy verify`, `--check`, `--log-dir`, and those keys. The
+runner stays frozen. It takes no slot and leaves no such folder, but it loads its series and runs its
+checks with the code of the gate, so those keys, the ceiling and the end of a check hold there too.
+
 ### Added
 
 - **(consumer-affecting) A check can have a limit of its own, and gates of one machine take turns
