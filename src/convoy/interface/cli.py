@@ -51,6 +51,7 @@ from convoy.interface.gate_service import (
     load_gate_spec_file,
     machine_slots,
     oracles_root_for,
+    project_root_of,
     resolve_gate_spec,
     run_gate,
     trust_hint,
@@ -202,7 +203,7 @@ def _declares_a_gate(text: str) -> bool:
 
 
 def _validate_gate_only_or_exit(
-    text: str, workspace: Path | None, series_error: SpecError, series_file: Path | None = None
+    text: str, workspace: Path | None, series_error: SpecError, series_file: Path
 ) -> None:
     """Validate ``text`` as a gate-only file, or report the series failure it really is.
 
@@ -234,10 +235,12 @@ def _validate_gate_only_or_exit(
         say(str(series_error))
         raise typer.Exit(EXIT_USAGE)
     try:
-        # A project spec is entitled to the same environment `convoy gate` gives it,
-        # or validate would blame a missing table for an unset CONVOY_ORACLES.
-        env = gate_spec_env(series_file, os.environ) if series_file is not None else os.environ
-        spec = load_gate_spec(text, env=env)
+        # A project spec is entitled to the same environment `convoy gate` gives it when it
+        # finds the file, or validate would blame a missing table for an unset CONVOY_ORACLES. In a
+        # linked worktree that is the held-out folder of the worktree's anchor.
+        project = project_root_of(series_file.absolute())
+        root = None if project is None else oracles_root_for(project, os.environ)
+        spec = load_gate_spec(text, env=gate_spec_env(series_file, os.environ, root=root))
     except SpecError as exc:
         say(str(exc if declares_a_gate else series_error))
         raise typer.Exit(EXIT_USAGE) from exc
@@ -393,11 +396,11 @@ def validate(
 
     Advisories (a PR that phase-scoped checks leave ungated, a PR whose tag ``--phase``
     would refuse while a check is scoped, a name in the file that convoy tells as
-    unread (``env`` under ``[series]`` among them), a pinned file that is not as pinned for a
-    check that does not block, and with ``phases_from`` phases that differ only in case or end
-    spaces) print to stderr and do NOT change the exit code: stdout stays ``ok`` and the exit
-    stays 0,
-    because an advisory describes an unusual series, not an invalid one.
+    unread (``env`` under ``[series]`` among them), a pinned file outside the workspace that is
+    not as pinned for a check that does not block, and with ``phases_from`` phases that differ
+    only in case or end spaces) print to stderr and do NOT change the exit code: stdout stays
+    ``ok`` and the exit stays 0, because an advisory describes an unusual series, not an invalid
+    one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
     input ``convoy gate`` accepts — is validated as the gate it is rather than rejected
@@ -681,7 +684,7 @@ def gate(
     if init:
         try:
             written = scaffold_gate(target, os.environ, independent=independent)
-        except (OSError, GateScaffoldError) as exc:
+        except (OSError, SpecError, GateScaffoldError) as exc:
             say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
         for path in written:

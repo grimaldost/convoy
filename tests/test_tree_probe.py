@@ -10,11 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, let_the_kill_finish
+from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, refuse_the_kill
 from survivors import surviving_process, wait_for_file
 
 from convoy.core.spec import Check, GateSpec
-from convoy.interface import tree_probe
+from convoy.interface import proc, tree_probe
 from convoy.interface.gate_service import GateOutcome, gate_envelope, head_commit, run_gate
 from convoy.interface.proc import kill_process_tree, process_is_alive
 from convoy.interface.tree_probe import TreeWatch, is_clean, resolve_object
@@ -259,7 +259,7 @@ def _git_hangs(
     monkeypatch.setattr(tree_probe, 'DRAIN_LIMIT_SECONDS', drain)
     monkeypatch.setattr(tree_probe, 'GIT', (sys.executable, str(script)))
     monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 0.5)
-    monkeypatch.setattr(tree_probe, 'kill_process_tree', kill)
+    monkeypatch.setattr(proc, 'kill_process_tree', kill)
 
 
 def test_a_git_that_hangs_gives_none_and_dies_with_its_child(
@@ -313,14 +313,11 @@ def test_a_kill_that_cannot_start_leaves_the_answer_open_and_ends_git_itself(
         started.append(real_popen(argv, **kwargs))
         return started[-1]
 
-    def refused(pid: int) -> None:
-        raise OSError('no process can be started')
-
     sleep = f'import time; time.sleep({HANG_GUARD_SECONDS})'
     monkeypatch.setattr(tree_probe, 'GIT', (_PY, '-c', sleep))
     monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 0.5)
-    monkeypatch.setattr(tree_probe, 'kill_process_tree', refused)
     monkeypatch.setattr(subprocess, 'Popen', popen)
+    refuse_the_kill(monkeypatch)
     assert is_clean(tmp_path) is None
     (git,) = started
     assert git.wait(timeout=HANG_GUARD_SECONDS) != 0

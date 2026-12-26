@@ -14,8 +14,9 @@ and its system, and every question is answered by the lock of a file
   names the holder, for the line another gate prints, and nothing else.
 - ``wait-<order>-<made>-<slots>-<token>.lock``: a gate waits while this is locked. *order* sorts
   the queue, *made* is the clock when the file was made, *slots* is how many slots that gate
-  may choose from. The gate dates the file anew every few seconds. One that is locked and has an
-  old date belongs to a gate that was suspended: it is passed over until the gate goes on.
+  may choose from. The gate dates the file anew every few seconds, and makes it again under the
+  same name when somebody deleted it. One that is locked and has an old date belongs to a gate
+  that was suspended: it is passed over until the gate goes on.
 - ``run-<made>-<token>.lock``: a gate runs its checks while this is locked. Its path is what a
   check is told in ``CONVOY_GATE_RUN``, so that a gate the check starts can see that it runs
   inside another one, and does not wait for it.
@@ -75,8 +76,8 @@ SUSPENDED_AFTER_SECONDS = 30.0
 OPEN_RETRY_SECONDS = 3.0
 _SHORT_PAUSE_SECONDS = 0.01
 
-# How often a slot is locked whose file loses its name in that moment, before that is a fault.
-_SLOT_TRIES = 5
+# How often a file is locked that loses its name in that moment, before that is a fault.
+_NAME_TRIES = 5
 
 # More slots than any machine has gates; it keeps the number short in a file name.
 _MOST_SLOTS = 1_000_000
@@ -274,33 +275,57 @@ def _date_of(fd: int) -> int:
 
 
 def _has_its_name(fd: int, path: Path) -> bool:
-    """Whether *path* still names the file open as *fd*, and not another one or none."""
+    """Whether *path* still names the file open as *fd*, and not another one or none.
+
+    An error that says anything else than that the file is gone is raised, and leaves *fd* open.
+    """
     try:
         return os.path.samestat(os.fstat(fd), os.stat(path))
-    except OSError:
-        return False
+    except OSError as exc:
+        if is_gone(exc):
+            return False
+        raise
 
 
 def _make_locked(path: Path) -> int:
     """Make the new file *path* and lock it.
 
-    Another gate may be asking in the same moment whether it is locked, which takes the lock for
-    an instant, so this tries for a while. It also makes sure that nobody removed the file
-    between the two steps, as they may once it looks abandoned.
+    Others may remove it between the two steps, once it looks abandoned. Then it is made again.
     """
-    fd = open_file(path, new=True)
+    for _ in range(_NAME_TRIES):
+        fd = open_file(path, new=True)
+        locked = False
+        try:
+            locked = _lock_new(fd, path)
+        finally:
+            if not locked:
+                _leave(fd, path)
+        if locked:
+            return fd
+    raise _never_keeps_its_name(path)
+
+
+def _lock_new(fd: int, path: Path) -> bool:
+    """Lock the gate's own new file; ``False`` when it was removed before that.
+
+    Another gate may be asking in the same moment whether it is locked, which takes the lock for
+    an instant, so this tries for a while.
+    """
+    since = time.monotonic()
     try:
-        since = time.monotonic()
         while not try_lock(fd):
             if time.monotonic() - since >= OPEN_RETRY_SECONDS:
                 raise OSError(f'{path} could not be locked')
             time.sleep(_SHORT_PAUSE_SECONDS)
-        if not _has_its_name(fd, path):
-            raise OSError(f'{path} was removed or replaced')
-    except BaseException:
-        _leave(fd, path)
+    except OSError as exc:
+        if is_gone(exc):
+            return False
         raise
-    return fd
+    return _has_its_name(fd, path)
+
+
+def _never_keeps_its_name(path: Path) -> OSError:
+    return OSError(f'{path} is removed or replaced each time it is locked')
 
 
 def _leave(fd: int, path: Path) -> None:
@@ -339,15 +364,26 @@ def _queue(folder: Path) -> list[_Waiting]:
 
 
 @contextmanager
-def _in_line(folder: Path, slots: int) -> Generator[_Waiting]:
-    """Stand at the end of the queue for the ``with`` block."""
+def _in_line(folder: Path, slots: int) -> Generator[tuple[_Waiting, Callable[[], None]]]:
+    """Stand at the end of the queue for the ``with`` block: the place, and what keeps it.
+
+    The second is for each look. When somebody deleted the gate's file it makes it again, under the
+    same name and so at the same place.
+    """
     now = time.time_ns()
     # Behind everybody, also behind a gate that came before the clock was set back.
     order = max([now, *(waiting.order + 1 for waiting in _queue(folder))])
     path = folder / f'wait-{order}-{now}-{slots}-{secrets.token_hex(6)}.lock'
     fd = _make_locked(path)
+
+    def keep() -> None:
+        nonlocal fd
+        if not _has_its_name(fd, path):
+            nameless, fd = fd, _make_locked(path)
+            release(nameless)
+
     try:
-        yield _Waiting(order, now, slots, path)
+        yield _Waiting(order, now, slots, path), keep
     finally:
         _leave(fd, path)
 
@@ -387,9 +423,10 @@ def _still_waits(waiting: _Waiting, patience: _Patience) -> bool:
     if not free:
         return abs(time.time_ns() - dated) <= SUSPENDED_AFTER_SECONDS * 1e9
     if not _is_abandoned(waiting.made, time.time_ns()):
-        about_to_be_locked = _has_its_name(fd, waiting.path)
-        release(fd)
-        return about_to_be_locked
+        try:
+            return _has_its_name(fd, waiting.path)
+        finally:
+            release(fd)
     with contextlib.suppress(OSError):
         remove(fd, waiting.path)
     return False
@@ -405,14 +442,19 @@ def _lock_slot(path: Path, patience: _Patience) -> int | None:
     A file that lost its name between the opening and the lock is no slot: the next gate would
     make a new one and hold that. So this one opens it again, and an ``OSError`` ends the trying.
     """
-    for _ in range(_SLOT_TRIES):
+    for _ in range(_NAME_TRIES):
         fd = patience.open(path, create=True)
         if fd is None or not _lock_if_free(fd):
             return None
-        if _has_its_name(fd, path):
+        named = False
+        try:
+            named = _has_its_name(fd, path)
+        finally:
+            if not named:
+                release(fd)
+        if named:
             return fd
-        release(fd)
-    raise OSError(f'{path} is removed or replaced each time it is locked')
+    raise _never_keeps_its_name(path)
 
 
 def _try_slots(folder: Path, mine: _Waiting, patience: _Patience) -> int | None:
@@ -580,10 +622,11 @@ class GateSlots:
         if slot is not None:
             held.callback(_give_back, slot)
         else:
-            with _in_line(folder, self._slots) as mine:
+            with _in_line(folder, self._slots) as (mine, keep):
                 shown = 0
                 while True:
                     self._stop_if_the_caller_left()
+                    keep()
                     shown = _show_life(mine.path, shown)
                     slot = _try_slots(folder, mine, patience)
                     waited = time.monotonic() - began

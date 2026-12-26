@@ -41,11 +41,12 @@ no other red is there, and says that the implementer never edits the pin.
 
 **`convoy validate` looks at the files outside the workspace, and a run does not.** Those do not
 change with the work. When the check blocks, a drifted one makes the gate red whatever the work is, so
-it is a problem; when the check does not, the gate can still pass, so it is an advisory. A pinned file
-inside the workspace may still have to be written by the work and is judged at gate time alone. A run
-finds a drifted file at its gate, after the spawn before it was paid for: the runner is frozen
-([ADR-0011](0011-the-runner-is-frozen-the-gate-is-the-product.md)), and a new refusal at its start is
-a new behaviour and not a fix.
+it is a problem; when the check does not, the gate can still pass, so it is an advisory. It looks
+before any check runs, so a file that an earlier check of the gate writes is told too, though the gate
+may pass. A pinned file inside the workspace may still have to be written by the work and is judged at
+gate time alone. A run finds a drifted file at its gate, after the spawn before it was paid for: the
+runner is frozen ([ADR-0011](0011-the-runner-is-frozen-the-gate-is-the-product.md)), and a new refusal
+at its start is a new behaviour and not a fix.
 
 ## Consequences
 
@@ -64,10 +65,11 @@ a new behaviour and not a fix.
 - The bytes are judged just before the command, and a change after that is not seen. Hashing again
   after it would make `pin_failed` true of a check that ran.
 - The bytes are those on disk, and git may convert line endings in any checkout, that of a held-out
-  folder included. Pinned files kept in one are marked `-text`, or a pin made on Windows is red on
+  folder included. Pinned files kept in one are marked `-text` and, when they were there before the
+  mark, deleted and checked out again before the digest is taken, or a pin made on Windows is red on
   Linux.
-- The brief shows the implementer a held-out file's path and both digests. The operator needs them,
-  and a digest gives no content.
+- The brief shows the implementer a held-out file's path and both digests, because the operator needs
+  them. A digest does not show the content, but it confirms a guess at a short or predictable one.
 - A file shared by several checks is listed in each of them, and changing it on purpose means new
   digests in each. That is the cost of naming what each check rests on.
 

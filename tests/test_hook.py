@@ -745,6 +745,34 @@ def test_a_missing_env_named_spec_is_loud(tmp_path: Path) -> None:
     assert 'CONVOY_GATE_SPEC' in result.stderr
 
 
+@pytest.mark.parametrize('vouched', [False, True], ids=['no list to read', 'vouched for'])
+def test_an_unknown_home_folder_is_a_gate_that_could_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vouched: bool
+) -> None:
+    """Silence would read as a project nobody armed, and the list that says so was not found."""
+
+    def unknown() -> Path:
+        raise RuntimeError('Could not determine home directory.')
+
+    monkeypatch.setattr(Path, 'home', unknown)
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = {'CONVOY_TRUSTED_ROOTS': str(root)} if vouched else {}
+    transcript = _transcript(tmp_path / 't.jsonl', 'work', 'Edit')
+
+    first = decide(_stop_payload(root, transcript), env)
+    assert first.exit_code == HOOK_EXIT_FEEDBACK
+    assert first.stderr.startswith('convoy hook: the gate could not run (')
+    assert 'set CONVOY_HOME' in first.stderr
+    assert first.record is not None and first.record['outcome'] == 'usage'
+    # Nothing is written into a project that this machine may not trust.
+    assert (first.log_path is not None) == vouched
+
+    retry = decide(_stop_payload(root, transcript, stop_hook_active=True), env)
+    assert (retry.exit_code, retry.stderr) == (HOOK_EXIT_SILENT, '')
+    assert retry.record is not None and retry.record['outcome'] == 'usage'
+
+
 # --- the review's cases -------------------------------------------------------------------
 
 

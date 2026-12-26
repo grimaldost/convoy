@@ -33,10 +33,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   advisory. The envelope gains `waited_s`, the seconds waited for a slot, 0 when one was free and
   `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate` says on
   stderr when a wait begins and ends. The system frees a slot when its gate ends, however it ends; a
-  waiting gate that was suspended is passed over until it goes on; a gate that a check starts does
+  waiting gate that was suspended is passed over until it goes on; one whose file in the queue was
+  deleted makes it again and keeps its place; a gate that a check starts does
   not wait for the one around it, which it knows by the variable `CONVOY_GATE_RUN`, but one that a
   check of `convoy run` starts does, inside that check's limit; and when no slot can be managed the
-  gate runs without one. A fault of the queue changes no verdict and no exit code. The hook takes
+  gate runs without one, with an advisory that gives the error, as when the file system fails on a
+  file's name. A fault of the queue changes no verdict and no exit code. The hook takes
   the judge lock of the tree after the slot, and writes `waited_s` and `advisories` to its log line,
   whose `gate_ms` leaves the waits out and is 0 for a gate that never started. Its plan now counts
   the time to end each check that passes its limit, so a firing may have less time to wait than
@@ -57,10 +59,11 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   workspace. A result counts when `clean` was true, the `definition` is still the same, the check
   blocked then and its command ran. The latest one on each platform decides, and a red on one is not
   hidden by a green on another; a red whose command did not run, as after a failed pin, does not
-  count and hides none. A red of a check the file no longer asks about is listed in `unasked_reds`
-  and changes no answer. An envelope that contradicts itself does not count. What else a verdict
-  depends on is not compared: `[governance] timeout_seconds`, an environment value, what a check
-  reads from the commit or a remote, the version of a tool. [02-formats](docs/design/02-formats.md)
+  count and hides none. A red of a check the file no longer asks about is listed in `unasked_reds`,
+  with a reason that says so when its command did not run, and changes no answer. An envelope that
+  contradicts itself does not count, and the `note` of a check it lists says when it is the newer
+  one. What else a verdict depends on is not compared: a time limit, an environment value, what a
+  check reads from the commit or a remote, the version of a tool. [02-formats](docs/design/02-formats.md)
   has the list. Exit codes: 0 `covered`, 1 `uncovered`, 3 `usage`, and the new 5, `accepted`, when
   every check that is not green is a red somebody signed for in the file `--accepted` names;
   `--pass-accepted` makes it 0. Envelopes of earlier versions name no tree and do not count. The
@@ -78,9 +81,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `results.jsonl`, gains `pin_failed`, such a red does not count towards `independent_red`, and
   `repair_brief` lists it for the operator, apart from what the implementer repairs; the one thing
   it asks of the implementer is to put back a pinned file it changed itself. When no other blocking
-  red is there, neither header of `convoy hook` asks for a fix; `hook.log` has `pin_failed` for each
-  check of a gate that has pins. `convoy validate` reports a pin that fails on a file outside the
-  workspace with the new kind `pins`: a problem when the check blocks, an advisory when it does not.
+  red is there, neither header of `convoy hook` asks for a fix; a line of `hook.log` has `pin_failed`
+  for each check when one that its gate selected has pins. `convoy validate` reports a pin that fails
+  on a file outside the workspace with the new kind `pins`: a problem when the check blocks, an
+  advisory when it does not.
   `run` and `gate` apply pins alike, and a run does not look at them before its gate. The formats
   document says what each field means for a check that did not run, what a pin is worth, and that git
   may change a pinned file's line endings
@@ -177,6 +181,11 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `convoy verify` exit 3, and `convoy_gate` answers `usage`. Under the hook the marker's refusal
   is exit 2 at the first stop, and on the retry the agent ends without a judgement, with `usage`
   in `hook.log`. A request an earlier convoy answered green can now be refused.
+- **(consumer-affecting) A `timeout_seconds` above 2592000, 30 days, is refused at load (CONV-B97).**
+  It holds for `[governance]` and for a check. A larger number loaded; one too large for a wait then
+  ended the gate in a traceback when the command had started already, and left the command running.
+  `convoy run` reads the same table, so a series with such a value does not start, one that a longer
+  wait would have taken included.
 - **The `convoy_gate` description and the skill say how to run a long gate (CONV-B83).** One whose
   checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell,
   because an MCP client may drop a call that long. A call that may be dropped, or is `brief`,
@@ -184,6 +193,27 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **With no home folder known, convoy says to set `CONVOY_HOME` (CONV-B96).** Without that variable,
+  and where Python cannot tell the user's home folder, `convoy gate`, `convoy verify`, `convoy
+  validate` of a project's gate file, `gate --trust` and `gate --init --independent` ended in a
+  traceback with exit 1, which reads as a blocking red. They exit 3 with a message, and
+  `convoy_gate` answers `usage`. The hook exits 2 at the first stop, as for any gate that could not
+  run, and lets the agent stop on the retry. With `CONVOY_ORACLES` set `convoy gate` runs, without a
+  slot of the machine.
+- **`convoy validate .convoy/gate.toml` in a linked worktree looks in the folder of held-out files
+  that the gate uses.** It looked in one named after the worktree, and reported as missing an oracle
+  or a pinned file that a gate which finds that file by itself has. A worktree with a spec of its own
+  still has a folder of its own.
+- **A kill command that cannot start no longer ends the gate.** On Windows convoy ends a check that
+  timed out through a command of the system, which one short of memory may refuse to start. The gate
+  then ended as a usage refusal, with no envelope. The check is now red and timed out as always, its
+  first process is ended directly, and the next check runs. What that process had started may live
+  on, and the `detail` says so when it holds the check's output. An agent spawn of `convoy run` that
+  times out gets the same: its `infrastructure` result and what it spent are recorded, where the run
+  used to end with a usage error and the agent still alive.
+- **Phases that look alike are told apart in a refusal.** A letter of another alphabet can look like
+  a Latin one, and the refusal showed the same word as asked for and as declared. A phase that is not
+  plain ASCII is now followed by its escaped form.
 - **`--phase` and `--check` say what they do in `convoy gate --help`, and `--phase` in `convoy verify
   --help` (CONV-B95).** The text was written and never shown, for `--phase` since it exists; the
   options themselves worked.

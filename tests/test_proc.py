@@ -21,6 +21,7 @@ import pytest
 from clocks import (
     HANG_GUARD_SECONDS,
     let_the_kill_finish,
+    refuse_the_kill,
     start_timeouts_when,
 )
 from survivors import PRINTED, surviving_process, wait_for_file
@@ -32,6 +33,7 @@ from convoy.interface.proc import (
     kill_process_tree,
     process_is_alive,
     run_with_timeout,
+    wait_with_timeout,
 )
 
 # ``sys.executable`` (the venv python) is reused for every spawned process so the tree is
@@ -340,6 +342,94 @@ def test_a_timeout_ends_beside_a_kill_command_that_never_does(
             process.wait()
     assert (result.exit_code, result.timed_out, result.survivor) == (-1, True, True)
     assert still_running == [True, True], 'the timeout returned only once one of them had ended'
+
+
+def test_a_kill_that_cannot_start_leaves_a_timeout_and_the_command_is_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refuse_the_kill(monkeypatch)
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    child = _start([_PY, '-c', f'import time; time.sleep({HANG_GUARD_SECONDS * 2})'])
+    try:
+        result = wait_with_timeout(child, 0.5)
+        still_running = child.poll() is None
+    finally:
+        child.kill()
+        child.wait()
+    assert result == ProcResult(exit_code=-1, stdout='', stderr='', timed_out=True)
+    assert not still_running
+
+
+def test_output_that_comes_between_the_limit_and_the_end_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command writes and ends only once the kill has returned, so the drain is waited for."""
+    limit = tmp_path / 'limit'
+    printed = tmp_path / 'printed'
+    script = tmp_path / 'late.py'
+    script.write_text(
+        'import os, sys, time\n'
+        "print('before the limit', flush=True)\n"
+        f'open({str(printed)!r}, "w", encoding="utf-8").close()\n'
+        f'guard = time.monotonic() + {HANG_GUARD_SECONDS}\n'
+        f'while not os.path.exists({str(limit)!r}) and time.monotonic() < guard:\n'
+        '    time.sleep(0.02)\n'
+        "print('after it', flush=True)\n"
+        "print('after it too', file=sys.stderr, flush=True)\n",
+        encoding='utf-8',
+    )
+
+    def kill(pid: int) -> None:
+        limit.touch()
+
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    monkeypatch.setattr(proc_module, 'kill_process_tree', kill)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(printed))
+    result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, timeout_seconds=0.5)
+    assert result == ProcResult(
+        exit_code=-1,
+        stdout='before the limit\nafter it\n',
+        stderr='after it too\n',
+        timed_out=True,
+        survivor=False,
+    )
+
+
+def test_a_command_that_outlives_the_kill_with_its_output_closed_is_a_survivor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Started with no shell and no launcher around it: either would hold the output open too.
+
+    A virtual environment's own ``python`` is such a launcher on Windows.
+    """
+    closed = tmp_path / 'closed'
+    quiet = (
+        'import os, time; os.close(1); os.close(2); '
+        f'open({str(closed)!r}, "w", encoding="utf-8").close(); time.sleep({HANG_GUARD_SECONDS})'
+    )
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    monkeypatch.setattr(proc_module, 'kill_process_tree', lambda pid: None)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(closed))
+    child = _start([sys._base_executable, '-c', quiet])
+    try:
+        result = wait_with_timeout(child, 0.5)
+        assert child.poll() is None, 'the command was to outlive the wait'
+    finally:
+        child.kill()
+        child.wait()
+    assert (result.timed_out, result.survivor) == (True, True)
+
+
+def _start(argv: list[str]) -> subprocess.Popen[bytes]:
+    """A command as :func:`wait_with_timeout` takes it, with no shell around it."""
+    return subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+        start_new_session=sys.platform != 'win32',
+    )
 
 
 def test_a_timeout_ends_within_the_margin_the_hook_keeps() -> None:

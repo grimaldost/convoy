@@ -119,6 +119,7 @@ from convoy.interface.gate_service import (
     HOOK_TIMEOUT_SECONDS,
     JUDGE_MIN_WAIT_SECONDS,
     GateOutcome,
+    HomeUnknownError,
     find_gate_spec,
     gate_root,
     gated_tree,
@@ -882,6 +883,22 @@ def decide(
         # tree that was gated going silent (gate_service.fallback_gate).
         target = judged_target(spec_path, cwd, env)
         trust_advice = refusal_reason(target, env)
+    except HomeUnknownError as exc:
+        # Unlike a trust list that cannot be read, which trusts nothing: the list is not found, so
+        # this may be an armed project, and its gate must not go missing without a word.
+        retry = event == 'SubagentStop' and bool(payload.get('stop_hook_active'))
+        return _finish(
+            HookResult(
+                HOOK_EXIT_SILENT if retry else HOOK_EXIT_FEEDBACK,
+                '' if retry else f'convoy hook: the gate could not run ({spec_path}): {exc}\n',
+                _record(
+                    payload,
+                    outcome='usage',
+                    error=str(exc),
+                    **_stamp(spec_path, gate_root(spec_path, cwd)),
+                ),
+            )
+        )
     except SpecError as exc:
         workspace = gate_root(spec_path, cwd)
         return _finish(

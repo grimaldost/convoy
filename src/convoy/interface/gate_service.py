@@ -65,7 +65,7 @@ from convoy.core.gate import (
     repair_brief,
     shell_advisories,
 )
-from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
+from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec, spelled
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_record import GateRecorder, check_entry
@@ -130,6 +130,10 @@ JUDGE_MIN_WAIT_SECONDS = HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS - GATE_BUDGE
 
 class GateSpecNotFoundError(SpecError):
     """No series file was given and no project gate spec could be found."""
+
+
+class HomeUnknownError(SpecError):
+    """Convoy's per-user directory cannot be found: no ``CONVOY_HOME``, and no home folder."""
 
 
 class SessionProjectError(SpecError):
@@ -324,9 +328,21 @@ def main_checkout_of(root: Path) -> Path | None:
 
 
 def convoy_home(env: Mapping[str, str]) -> Path:
-    """Convoy's per-user directory: ``$CONVOY_HOME``, else ``~/.convoy``."""
+    """Convoy's per-user directory: ``$CONVOY_HOME``, else ``~/.convoy``.
+
+    Raises :class:`HomeUnknownError` without the variable when the user has no home folder
+    that Python can find.
+    """
     explicit = env.get(HOME_ENV)
-    return Path(explicit) if explicit else Path.home() / '.convoy'
+    if explicit:
+        return Path(explicit)
+    try:
+        return Path.home() / '.convoy'
+    except RuntimeError as exc:
+        raise HomeUnknownError(
+            "the user's home folder is not known, so convoy's own folder in it is not either: "
+            f'set {HOME_ENV} to the folder convoy is to use'
+        ) from exc
 
 
 def oracles_dir_for(root: Path, env: Mapping[str, str]) -> Path:
@@ -788,7 +804,7 @@ def machine_slots(
     """
     try:
         home = convoy_home(env).absolute()
-    except OSError, RuntimeError:
+    except OSError, HomeUnknownError:
         home = None
     settings = read_settings(home, env)
     return GateSlots(home, settings, run=env.get(RUN_ENV, ''), tell=tell, left=left)
@@ -910,8 +926,8 @@ def select_checks(
     declared = known_phases(spec.checks, spec.pr_phases)
     unknown = [phase for phase in phases if phase not in declared]
     if unknown:
-        named = ', '.join(repr(phase) for phase in unknown)
-        quoted = ', '.join(map(repr, sorted(declared))) or 'none'
+        named = ', '.join(map(spelled, unknown))
+        quoted = ', '.join(map(spelled, sorted(declared))) or 'none'
         raise UnknownPhaseError(
             f'phase tag(s) {named} appear on no check (declared: {quoted}) — the gate you named '
             f'cannot run, and a green from the remaining checks would look gated while it never was'

@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -28,7 +29,7 @@ from typer.testing import CliRunner, Result
 import convoy.interface.cli as cli
 from convoy import __version__
 from convoy.core.governance import GovernanceError
-from convoy.core.spec import load_gate_spec, load_series
+from convoy.core.spec import SpecError, load_gate_spec, load_series
 from convoy.interface.drivers.headless import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
@@ -2309,6 +2310,161 @@ def test_gate_project_spec_expands_the_oracles_dir(
     _project_spec(project, _gate_check('probe', run))
     result = runner.invoke(cli.app, ['gate', '--workspace', str(project)])
     assert result.exit_code == EXIT_OK, result.stderr
+
+
+# --- the project's held-out folder, by default --------------------------------------------
+
+
+def _worktree_of_a_project_with_an_oracle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A linked worktree of ``proj``, whose committed gate runs a held-out file of that project."""
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    monkeypatch.delenv('CONVOY_ORACLES', raising=False)
+    (home / 'oracles' / 'proj').mkdir(parents=True)
+    (home / 'oracles' / 'proj' / 'probe.py').write_text('raise SystemExit(0)', encoding='utf-8')
+    project, worktree = tmp_path / 'proj', tmp_path / 'agent'
+    check = _gate_check('probe', f'"{sys.executable}" "${{CONVOY_ORACLES}}/probe.py"')
+    asset = 'independent = true\nasset = "${CONVOY_ORACLES}/probe.py"'
+    _project_spec(project, check.replace('independent = false', asset))
+    who = ('-c', 'user.name=Test', '-c', 'user.email=test@example.com')
+    for args in (
+        ('init', '-q', '-b', 'main'),
+        ('add', '-A'),
+        ('commit', '-q', '-m', 'gate'),
+        ('worktree', 'add', '-q', '-b', 'agent', str(worktree)),
+    ):
+        subprocess.run(['git', *who, *args], cwd=project, check=True, capture_output=True)
+    return worktree
+
+
+@pytest.mark.parametrize('spelled', ['absolute', '.convoy/gate.toml', 'gate.toml'])
+def test_validate_in_a_worktree_looks_in_the_held_out_folder_the_gate_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelled: str
+) -> None:
+    """The project's folder, not one named after the worktree, where nothing is held."""
+    worktree = _worktree_of_a_project_with_an_oracle(tmp_path, monkeypatch)
+    spec = worktree / '.convoy' / 'gate.toml'
+    monkeypatch.chdir(spec.parent if spelled == 'gate.toml' else worktree)
+    named = str(spec) if spelled == 'absolute' else spelled
+
+    gated = runner.invoke(cli.app, ['gate', '-w', str(worktree)])
+    assert (gated.exit_code, gated.stdout.strip()) == (EXIT_OK, 'completed')
+    told = runner.invoke(cli.app, ['validate', named, '-w', str(worktree)])
+    assert (told.exit_code, told.stdout.strip()) == (EXIT_OK, 'ok (gate-only)'), told.stderr
+
+
+def test_validate_of_a_worktrees_own_spec_looks_in_its_own_held_out_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktree = _worktree_of_a_project_with_an_oracle(tmp_path, monkeypatch)
+    spec = worktree / '.convoy' / 'gate.toml'
+    spec.write_text(spec.read_text(encoding='utf-8') + '# its own\n', encoding='utf-8')
+    for args in (['gate'], ['validate', str(spec)]):
+        result = runner.invoke(cli.app, [*args, '-w', str(worktree)])
+        assert result.exit_code == EXIT_USAGE
+        assert 'agent/probe.py' in result.stderr
+
+
+# --- no home folder -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def _no_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unknown() -> Path:
+        raise RuntimeError('Could not determine home directory.')
+
+    monkeypatch.delenv('CONVOY_HOME')
+    monkeypatch.delenv('CONVOY_ORACLES', raising=False)
+    monkeypatch.setattr(Path, 'home', unknown)
+
+
+@pytest.mark.usefixtures('_no_home')
+@pytest.mark.parametrize(
+    'args',
+    [
+        ['gate', '--json'],
+        ['gate', '--trust'],
+        ['verify', '--results', '.', '--json'],
+        ['validate', '.convoy/gate.toml'],
+        ['gate', '--init', '--independent', 'held'],
+    ],
+    ids=['gate', 'trust', 'verify', 'validate', 'init'],
+)
+def test_an_unknown_home_folder_is_usage_and_says_what_to_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    if '--init' not in args:
+        _project_spec(tmp_path, _gate_check('ok', _GATE_OK))
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(cli.app, args)
+    assert result.exit_code == EXIT_USAGE
+    assert 'set CONVOY_HOME' in result.stderr
+    if '--json' in args:
+        envelope = json.loads(result.stdout)
+        assert (envelope['outcome'], envelope['error_kind']) == ('usage', 'spec')
+        assert 'set CONVOY_HOME' in envelope['error']
+    if '--init' in args:
+        assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.usefixtures('_no_home')
+def test_gate_needs_no_home_folder_once_the_held_out_one_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It runs without a slot, since those are files in convoy's own folder."""
+    monkeypatch.setenv('CONVOY_ORACLES', str(tmp_path / 'held'))
+    _project_spec(tmp_path / 'proj', _gate_check('ok', _GATE_OK))
+    result = runner.invoke(cli.app, ['gate', '-w', str(tmp_path / 'proj'), '--json'])
+    assert result.exit_code == EXIT_OK, result.output
+    envelope = json.loads(result.stdout)
+    assert envelope['waited_s'] is None
+    assert 'slot' in [advisory['kind'] for advisory in envelope['advisories']]
+
+
+# --- the longest limit --------------------------------------------------------------------
+
+_THIRTY_DAYS = 30 * 24 * 60 * 60
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+@pytest.mark.parametrize('table', ['[governance]', '[[checks]]'])
+def test_both_loaders_take_a_limit_of_thirty_days_and_none_above(
+    load: Callable[[str], object], table: str
+) -> None:
+    text = _series_toml(Path('prompts'), Path('outputs')).replace('timeout_seconds = 60\n', '')
+    if table == '[[checks]]':
+        text = text.replace('[governance]\n', '[governance]\ntimeout_seconds = 60\n')
+
+    def limited(seconds: int) -> str:
+        return text.replace(f'{table}\n', f'{table}\ntimeout_seconds = {seconds}\n', 1)
+
+    load(limited(_THIRTY_DAYS))
+    for seconds in (_THIRTY_DAYS + 1, 10**400):
+        with pytest.raises(SpecError, match='must be at most 2592000') as refused:
+            load(limited(seconds))
+        assert len(str(refused.value)) < 200
+
+
+def test_the_longest_limit_is_one_a_wait_takes(tmp_path: Path) -> None:
+    """Past ``TIMEOUT_MAX`` Windows ends the wait for a process early."""
+    assert _THIRTY_DAYS <= threading.TIMEOUT_MAX
+    series_file = tmp_path / 'gate.toml'
+    limit = f'\ntimeout_seconds = {_THIRTY_DAYS}'
+    series_file.write_text(_gate_toml(_gate_check('ok', _GATE_OK) + limit), encoding='utf-8')
+    result = runner.invoke(cli.app, ['gate', str(series_file), '-w', str(tmp_path)])
+    assert result.exit_code == EXIT_OK, result.output
+
+
+def test_gate_refuses_an_absurd_limit_before_it_starts_a_command(tmp_path: Path) -> None:
+    started = tmp_path / 'started'
+    command = f'"{sys.executable}" -c "open(r\'{started}\', \'w\')"'
+    series_file = tmp_path / 'gate.toml'
+    limit = f'\ntimeout_seconds = {10**400}'
+    series_file.write_text(_gate_toml(_gate_check('long', command) + limit), encoding='utf-8')
+    result = runner.invoke(cli.app, ['gate', str(series_file), '-w', str(tmp_path), '--json'])
+    assert result.exit_code == EXIT_USAGE
+    assert "'timeout_seconds' must be at most" in json.loads(result.stdout)['error']
+    assert not started.exists()
 
 
 def test_gate_brief_prints_the_compact_envelope(tmp_path: Path) -> None:

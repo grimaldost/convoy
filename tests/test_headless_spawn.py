@@ -19,7 +19,12 @@ import time
 from pathlib import Path
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, start_timeouts_when
+from clocks import (
+    HANG_GUARD_SECONDS,
+    let_the_kill_finish,
+    refuse_the_kill,
+    start_timeouts_when,
+)
 from survivors import PRINTED, surviving_process, wait_for_file
 
 import convoy.interface.proc as proc_module
@@ -409,6 +414,80 @@ def test_the_agent_finds_its_standard_input_closed(tmp_path: Path) -> None:
     assert (got.exit_code, got.classification) == (0, 'ok')
 
 
+# A process of its own around one spawn. The timeout starts counting once the file named last
+# exists. Given: the folder of the tests, the agent, its timeout and that file.
+_HOST = """\
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import pytest
+from clocks import let_the_kill_finish, start_timeouts_when
+from survivors import wait_for_file
+from test_headless_spawn import HeadlessSpawn, _request
+agent, seconds, ready = sys.argv[2:]
+patch = pytest.MonkeyPatch()
+let_the_kill_finish(patch, drain_seconds=0.5)
+start_timeouts_when(patch, lambda: wait_for_file(Path(ready)))
+spawn = HeadlessSpawn(claude_bin=agent)
+got = spawn.spawn(_request(timeout_seconds=int(seconds)), cwd=Path(agent).parent)
+print(got.output, end='', flush=True)
+"""
+
+
+def _host(agent: str, *, timeout_seconds: int, ready: Path) -> list[str]:
+    tests = str(Path(__file__).parent)
+    return [sys.executable, '-c', _HOST, tests, agent, str(timeout_seconds), str(ready)]
+
+
+def test_the_agent_does_not_read_what_its_caller_can(tmp_path: Path) -> None:
+    """The caller's own standard input is an open pipe with a byte in it, as under a server.
+
+    An agent that had it would take the byte; one that reads to the end would then wait there.
+    """
+    agent = _write_stub(tmp_path, 'print("agent read", sys.stdin.buffer.read(1))\nsys.exit(0)\n')
+    theirs, ours = os.pipe()
+    try:
+        os.write(ours, b'x')
+        host = subprocess.run(
+            _host(agent, timeout_seconds=int(HANG_GUARD_SECONDS), ready=Path(agent)),
+            stdin=theirs,
+            capture_output=True,
+            encoding='utf-8',
+            timeout=HANG_GUARD_SECONDS,
+        )
+    finally:
+        os.close(theirs)
+        os.close(ours)
+    assert (host.stdout, host.returncode) == ("agent read b''\n", 0), host.stderr
+
+
+@pytest.mark.parametrize('then', ['ends', 'times out'])
+def test_both_streams_of_the_agent_are_in_the_output_and_stderr_comes_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """It writes on stderr first, so the order is that of the streams and not of time."""
+    written = tmp_path / 'written'
+    body = (
+        'import time\n'
+        "sys.stderr.buffer.write(b'on stderr \\xc3\\xa9 \\x81\\n')\n"
+        'sys.stderr.flush()\n'
+        "sys.stdout.buffer.write(b'on stdout \\xe2\\x9c\\x93\\n')\n"
+        'sys.stdout.flush()\n'
+        f'open({str(written)!r}, "w", encoding="utf-8").close()\n'
+    )
+    if then == 'times out':
+        body += f'time.sleep({HANG_GUARD_SECONDS})\n'
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(written))
+    spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+
+    seconds = 1 if then == 'times out' else int(HANG_GUARD_SECONDS)
+    got = spawn.spawn(_request(timeout_seconds=seconds), cwd=tmp_path)
+
+    assert got.exit_code == (-1 if then == 'times out' else 0)
+    assert got.output == 'on stdout \u2713\non stderr \u00e9 \ufffd\n'
+
+
 # ---------------------------------------------------------------------------
 # Timeout
 # ---------------------------------------------------------------------------
@@ -576,6 +655,122 @@ def test_a_kill_command_that_never_ends_does_not_hold_the_spawn(
         for agent in agents:
             kill_process_tree(agent.pid)
             agent.wait()
+
+
+def test_a_kill_that_cannot_start_leaves_the_spawn_its_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run then records what the agent spent, and that something of it is still there."""
+    over = tmp_path / 'over'
+    refuse_the_kill(monkeypatch)
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    with surviving_process(tmp_path) as survivor:
+        body = (
+            'import subprocess, time\n'
+            f'print({_result_line()!r}, flush=True)\n'
+            f'subprocess.run({survivor.exits!r}, shell=True)\n'
+            f'guard = time.monotonic() + {HANG_GUARD_SECONDS}\n'
+            f'while not os.path.exists({str(over)!r}) and time.monotonic() < guard:\n'
+            '    time.sleep(0.02)\n'
+        )
+        start_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
+        spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+        try:
+            got = spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
+        finally:
+            over.touch()
+
+    assert (got.exit_code, got.classification) == (-1, 'infrastructure')
+    assert 'the agent or a process it started survived it' in got.diagnosis
+    assert got.economy.cost_usd == 0.0123
+
+
+def test_a_process_ends_while_a_survivor_of_its_spawn_holds_the_output(tmp_path: Path) -> None:
+    """The abandoned readers are still blocked, and they do not hold up the exit."""
+    orphaned = tmp_path / 'orphaned'
+    with surviving_process(tmp_path) as survivor:
+        agent = _write_stub(
+            tmp_path,
+            'import subprocess, time\n'
+            f'subprocess.run({survivor.exits!r}, shell=True)\n'
+            f'time.sleep({HANG_GUARD_SECONDS})\n',
+        )
+        host = subprocess.Popen(
+            _host(agent, timeout_seconds=1, ready=orphaned),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            survivor.wait_until_orphaned(host)
+            orphaned.touch()
+            stdout, stderr = host.communicate(timeout=HANG_GUARD_SECONDS)
+        finally:
+            host.kill()
+        assert survivor.answers(), 'the process ended only once the survivor was gone'
+    assert host.returncode == 0, stderr
+    assert stdout.split() == PRINTED.encode().split()
+
+
+# As ``_HOST``, around one spawn or one check on a console of its own, whose Ctrl+C it presses and
+# takes. A process that ignores Ctrl+C hands that down, and this one may have been handed it by
+# whatever runs the suite: it is undone first, or the test would show nothing.
+_ON_A_CONSOLE = """\
+import ctypes, signal, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import pytest
+from clocks import HANG_GUARD_SECONDS, start_timeouts_when
+from survivors import wait_for_file
+from convoy.interface.proc import run_with_timeout
+from test_headless_spawn import HeadlessSpawn, _request
+what, script, agent = sys.argv[2:]
+folder = Path(script).parent
+taken = []
+ctypes.windll.kernel32.SetConsoleCtrlHandler(None, False)
+signal.signal(signal.SIGINT, lambda *_: taken.append(1))
+def press():
+    wait_for_file(folder / 'running')
+    assert ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)
+    guard = time.monotonic() + HANG_GUARD_SECONDS
+    while not taken:
+        assert time.monotonic() < guard, 'the console never passed it on'
+        time.sleep(0.02)
+    (folder / 'pressed').touch()
+start_timeouts_when(pytest.MonkeyPatch(), press)
+if what == 'check':
+    print(run_with_timeout(f'"{sys.executable}" "{script}"', folder, HANG_GUARD_SECONDS).stdout)
+else:
+    print(HeadlessSpawn(claude_bin=agent).spawn(_request(timeout_seconds=30), cwd=folder).output)
+"""
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='a session of its own has no terminal at all')
+@pytest.mark.parametrize('what', ['check', 'spawn'])
+def test_a_ctrl_c_on_the_console_is_convoys_and_does_not_reach_a_command(
+    tmp_path: Path, what: str
+) -> None:
+    """What its own process group is for: whoever pressed it meant convoy, which decides."""
+    body = (
+        'import os, time\n'
+        f'open({str(tmp_path / "running")!r}, "w", encoding="utf-8").close()\n'
+        f'guard = time.monotonic() + {HANG_GUARD_SECONDS}\n'
+        f'while not os.path.exists({str(tmp_path / "pressed")!r}) and time.monotonic() < guard:\n'
+        '    time.sleep(0.02)\n'
+        'time.sleep(0.5)\n'
+        "print('went on')\n"
+    )
+    agent = _write_stub(tmp_path, body)
+    host = subprocess.run(
+        [sys.executable, '-c', _ON_A_CONSOLE, str(Path(__file__).parent)]
+        + [what, str(tmp_path / 'stub_cli.py'), agent],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        encoding='utf-8',
+        timeout=HANG_GUARD_SECONDS,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert host.stdout.split() == ['went', 'on'], host.stdout + host.stderr
 
 
 def test_effective_model_falls_back_to_request_when_stream_has_none(tmp_path: Path) -> None:

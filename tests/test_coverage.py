@@ -1,7 +1,9 @@
 """Tests for the pure half of ``convoy verify``: what a check is, and what a tree passed."""
 
+import json
 import re
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,6 +26,7 @@ from convoy.core.coverage import (
     with_lines,
 )
 from convoy.core.spec import Check, dump_series, load_gate_spec, load_series
+from convoy.interface.verify_service import read_results
 
 _GATE = """
 [series]
@@ -711,6 +714,60 @@ def test_a_check_that_never_ran_tells_what_was_left_aside() -> None:
     assert 'the tree changed' in (check.note or '')
 
 
+def _with_a_file_left_aside(
+    folder: Path, *entries: dict[str, Any], at: int = 11, on: str = 'linux', outcome: str
+) -> CheckCoverage:
+    """The answer for a check that passed at 10, with another envelope beside that one."""
+    told = {
+        'old': _envelope(_entry(_A)),
+        'new': _envelope(
+            *entries,
+            outcome=outcome,
+            finished_at=f'2026-12-25T{at:02d}:00:00.000+00:00',
+            environment={'platform': on},
+        ),
+    }
+    for name, envelope in told.items():
+        (folder / name).mkdir()
+        (folder / name / 'envelope.json').write_text(json.dumps(envelope), encoding='utf-8')
+    gates, left = read_results(folder, _ASKED)
+    assert [each.path for each in left] == ['new/envelope.json']
+    return _only(cover([_A], gates, _TREE, left_aside=left))
+
+
+@pytest.mark.parametrize('on', ['linux', 'win32'])
+@pytest.mark.parametrize(
+    ('entries', 'outcome', 'said'),
+    [
+        ([_entry(_A, False)], 'completed', "the blocking check 'a' is red"),
+        ([_entry(_A, False), _entry(_A)], 'blocked', "the check 'a' is there more than once"),
+    ],
+    ids=['a red in a completed gate', 'twice'],
+)
+def test_the_note_tells_a_newer_envelope_that_contradicts_itself(
+    tmp_path: Path, entries: list[dict[str, Any]], outcome: str, said: str, on: str
+) -> None:
+    """It decides nothing, so an older green stands, and the reader of the check has to know."""
+    check = _with_a_file_left_aside(tmp_path, *entries, outcome=outcome, on=on)
+    assert (check.state, check.results, check.red_results) == ('green', 1, 0)
+    note = check.note or ''
+    assert '1 newer file(s) about the check left aside' in note
+    assert 'the last is new/envelope.json (contradicts itself: ' in note
+    assert said in note
+
+
+@pytest.mark.parametrize(
+    ('entry', 'at'),
+    [(_entry(_A, False), 9), (_entry(_A, False), 10), (_entry(_B, False), 11)],
+    ids=['earlier', 'at the same time', 'another check'],
+)
+def test_the_note_says_nothing_of_another_contradiction(
+    tmp_path: Path, entry: dict[str, Any], at: int
+) -> None:
+    check = _with_a_file_left_aside(tmp_path, entry, at=at, outcome='completed')
+    assert (check.state, check.note) == ('green', None)
+
+
 def test_an_asset_that_nothing_pins_is_told_in_every_state() -> None:
     held = replace(_A, asset='/o/a.py')
     for gates in ([], [_gate(_entry(held))]):
@@ -867,14 +924,35 @@ def test_the_latest_result_of_a_name_on_each_platform_says_whether_a_red_is_told
     assert _unasked([_gate(red), _gate(fixed, at=11)], [_B]) == []
 
 
+def test_an_unasked_red_whose_command_did_not_run_is_told_with_that_reason() -> None:
+    unrun = _gate(_entry(_A, False, duration_s=None), _entry(_B))
+    assert cover([_B], [unrun], _TREE).outcome == 'covered'
+    (red,) = coverage_module.unasked_reds([_B], [_B], [unrun])
+    assert (red.name, red.source) == ('a', 'linux-10/envelope.json')
+    assert red.reason == (
+        'the series file has no check of that name; its command did not run, as after a failed pin'
+    )
+
+
+def test_an_unasked_red_that_did_not_run_hides_no_other_and_ends_with_a_later_green() -> None:
+    unrun = _gate(_entry(_A, False, duration_s=None), at=11)
+    ran = _gate(_entry(_A, False))
+    (red,) = coverage_module.unasked_reds([_B], [_B], [ran, unrun])
+    assert (red.source, 'did not run' in red.reason) == ('linux-10/envelope.json', False)
+    assert _unasked([unrun, _gate(_entry(_A), at=12)], [_B]) == []
+    # A green before it says nothing of the file that changed since.
+    assert _unasked([_gate(_entry(_A)), unrun], [_B]) == [('a', 'linux', 'linux-11/envelope.json')]
+
+
 @pytest.mark.parametrize(
     'over', [{'duration_s': None}, {'blocking': False}, 'unclean'], ids=['unrun', 'advice', 'tree']
 )
-def test_what_does_not_count_neither_is_an_unasked_red_nor_clears_one(over: Any) -> None:
+def test_what_does_not_count_clears_no_unasked_red(over: Any) -> None:
     clean = over != 'unclean'
     more = over if clean else {}
-    red = _gate(_entry(_A, False, **more), at=11, clean=clean)
-    assert _unasked([red], [_B]) == []
+    if 'duration_s' not in more:
+        red = _gate(_entry(_A, False, **more), at=11, clean=clean)
+        assert _unasked([red], [_B]) == []
     green = _gate(_entry(_A, **more), at=11, clean=clean)
     assert _unasked([_gate(_entry(_A, False)), green], [_B]) == [
         ('a', 'linux', 'linux-10/envelope.json')

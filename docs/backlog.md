@@ -1604,8 +1604,10 @@ be written. [triage: design question of the 2026-12-25 delta, answered by the ow
   help, the skill and the formats document say that the answer is coverage and not authorship, and
   that whoever merges passes a series file the implementer cannot write, or compares its digest; the
   last lists what a verdict depends on and `verify` does not notice.
-- `unasked_reds` lists each red of a check the file does not ask about: it left the file, was
-  renamed, stopped blocking or belongs to another phase. It changes no answer.
+- `unasked_reds` lists, by name and platform, the latest red of a check the file does not ask about:
+  it left the file, was renamed, stopped blocking or belongs to another phase. A red whose command
+  did not run is listed with that reason, unless a red that ran stands or the check passed since.
+  It changes no answer.
 
 **Done when.** Two gates on one clean tree, each with part of the blocking checks, together give
 `covered`, also for another commit with that tree; without one of them the answer is `uncovered`; an
@@ -1719,6 +1721,45 @@ and on a check, with what convoy removes today stated beside it.
 Windows in any case of the name, and the envelope names what was removed.
 
 **Status.** Proposed.
+
+**Effort** S · **Source** [review]
+
+### CONV-B96 — With no home folder known, the gate and `verify` end in a traceback.
+
+**Cause / evidence.** `gate_service.convoy_home` asks Python for the user's home folder when
+`CONVOY_HOME` is not set, and lets its `RuntimeError` through. No command catches that, so
+`convoy gate`, `gate --trust`, `gate --init --independent`, `verify` and `validate` of a project's
+gate file ended with exit 1, which reads as a blocking red, and with no word on stdout; the hook
+ended with exit 1 too. [review: 2026-12-26 reading of CONV-B90]
+
+**Change.** `convoy_home` raises a `SpecError` that says to set `CONVOY_HOME`, so each command answers
+as for any usage failure. The hook answers as for a gate that could not run (exit 2, and on the retry
+the subagent may stop) and not as for a project nobody trusts, since the list that says so was not
+found. A gate that needs nothing else from that folder still runs, without a slot (ADR-0016).
+
+**Done when.** Each of those commands exits 3 with a message that names `CONVOY_HOME`, under `--json`
+with the usage envelope; the hook exits 2 once; a gate with `CONVOY_ORACLES` set runs without a slot.
+
+**Status.** Built; unreleased.
+
+**Effort** S · **Source** [review]
+
+### CONV-B97 — A `timeout_seconds` too large for a wait ends the gate in a traceback and leaves the command running. (consumer-affecting)
+
+**Cause / evidence.** The loaders took any whole number above 0. Above 9223372036 s the wait for a
+check raises, when the command has started already: the gate ends and the command goes on. On Windows
+the wait for a process above 4294967 s is cut to what 32 bits of milliseconds hold, so a check can read
+as timed out at once (measured on Python 3.14.3 there; the first on Linux too). `[governance]
+timeout_seconds` always could do it, and since CONV-B91 a check's own can. [review: 2026-12-26 reading
+of CONV-B91]
+
+**Change.** Both loaders refuse a value above 2592000, 30 days, in the one function that reads the key
+for `[governance]` and for a check. `convoy run` loads the same table, so it refuses it too.
+
+**Done when.** `convoy gate` on such a file exits 3 and starts no command, and 30 days still load and
+run.
+
+**Status.** Built; unreleased.
 
 **Effort** S · **Source** [review]
 
@@ -2321,7 +2362,8 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 ### Built in the 2026-12-25 round (unreleased; served by the next tag)
 
 Built from the rows the 2026-12-25 triage delta marked certain, those of the three questions the
-owner answered that day, and CONV-B95, from a review of CONV-B85, one branch per row.
+owner answered that day, and CONV-B95, from a review of CONV-B85, one branch per row. CONV-B96 and
+CONV-B97, from the reviews of the others, share the last branch.
 
 | Row | Promotion | Shipped by |
 |---|---|---|
@@ -2336,6 +2378,8 @@ owner answered that day, and CONV-B95, from a review of CONV-B85, one branch per
 | CONV-B90 (T122a, T122b, T102b) | A command says which checks a tree has passed. Cause: the answer was worked out by hand from several envelopes, none of which said whether the work was committed, what the run left out, or whether a check was still the same. Change: the full envelope gains `tree`, `path_in_tree`, `clean` and `left_out`, `environment` gains `platform`, and each check entry a `definition`, a digest of its `run`, `independent`, `asset`, `pins` and environment names; `convoy verify` reads the envelopes under a folder and answers for the tree of a commit and the folder of the workspace, by the latest result that counts on each platform (`core/coverage.py`, `interface/verify_service.py`, `interface/tree_probe.py`). One whose command did not run, as after a failed pin, does not count, and a changed time limit, environment value or tool is not noticed ([02-formats.md](design/02-formats.md)). A red of a check the file no longer asks about is listed in `unasked_reds` and changes no answer. A red somebody signed for in an acceptance file has an exit code of its own, 5, which `--pass-accepted` turns into 0. It runs nothing of the series, writes nothing, and is no proof of who ran a gate ([ADR-0015](adr/0015-verify-answers-for-a-tree.md)). **(consumer-affecting: envelope fields, a command, an exit code)** | unreleased |
 | CONV-B91 (T92a) | Gates of one machine take turns, and a check can have its own limit. Cause: gates that ran side by side slowed each other until a limit ended checks that pass alone, and the one limit of the file had to fit its slowest check. Change: `timeout_seconds` on a check replaces `[governance] timeout_seconds` for it, in both loaders; each check entry carries the limit that applied; the hook's plan and the budget warning of `convoy validate` add up the limits. `convoy gate`, `convoy_gate` and `convoy hook` run their checks inside a slot (`interface/gate_slot.py`), one gate at a time by default and first come first served, held with a lock of the operating system on an open file (`interface/file_lock.py`: `flock` on POSIX, `msvcrt.locking` on Windows), which the system frees when the process ends. `machine.toml` and two variables set the number of slots and the longest wait. The envelope gains `waited_s` and advisories of kind `slot`; the CLI says a wait on stderr, and MCP and the hook do not. A gate inside a gate knows by `CONVOY_GATE_RUN` and does not wait; a cancelled MCP call leaves the queue; when no slot can be managed the gate runs without one. The hook takes the slot before the judge lock, inside one plan that also counts the time to end each check. The run driver takes no slot ([ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md)). **(consumer-affecting: a series key, envelope fields, an advisory kind, a settings file, environment variables)** | unreleased |
 | CONV-B95 | A gate asked for several phases judges each by itself. Cause: a selection by tags is the union of their checks and was judged as one, so a phase no blocking check covers passed beside one that was covered. Change: `gate_service.select_checks`, which `convoy verify` shares, refuses the request and names every phase that no blocking check covers, whether it has no check or only advising ones; a tag the gate does not know is still refused first. With it, for CONV-B85: the refusal of a tag no `[[prs]]` declares says the fact and the ways out, both loaders name it for the check with `phases_from` before they judge followers, the refusal of a follower says what leaving a PR out costs, and, in a file with `phases_from`, `[[prs]]` phases that differ only in case or end spaces get a `spec` advisory. **(consumer-affecting: a request answered green before can be refused)** | unreleased |
+| CONV-B96 | With no home folder known, the commands say what to set. Cause: `convoy_home` let Python's `RuntimeError` through, so the gate, `verify`, `validate` and the hook ended in a traceback with exit 1. Change: it raises a `SpecError` that names `CONVOY_HOME`; the commands exit 3, the hook answers as for a gate that could not run, and a gate that needs that folder for its slot alone runs without one. | unreleased |
+| CONV-B97 | A `timeout_seconds` has a ceiling. Cause: a value too large for a thread's wait loaded, and ended the gate in a traceback with the command still running. Change: both loaders refuse more than 2592000 (30 days), for `[governance]` and for a check. **(consumer-affecting: a file with a larger value loaded before, in `run` too)** | unreleased |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
 

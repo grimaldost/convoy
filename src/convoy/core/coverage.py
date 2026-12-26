@@ -34,6 +34,8 @@ WHY_NOT_CLEAN = {
 }
 # How much of what was left aside the note of a check that never ran repeats.
 _TOLD_ASIDE = 3
+# Added to the reason of a red nobody asked about when it is no verdict on the work.
+_DID_NOT_RUN = '; its command did not run, as after a failed pin'
 
 
 def definition(check: Check) -> str:
@@ -65,6 +67,9 @@ class AcceptanceError(GateUsageError):
 
 class NotCountedError(ValueError):
     """An envelope is no evidence for the tree asked about; the message is the reason."""
+
+    # The gate it records, for one that is of the tree asked about and contradicts itself.
+    gate: RecordedGate | None = None
 
 
 class BrokenLinesError(ValueError):
@@ -122,6 +127,8 @@ class LeftAside:
 
     path: str
     reason: str
+    # What the file says it recorded, when it is a gate of the tree that contradicts itself.
+    gate: RecordedGate | None = None
 
 
 @dataclass(frozen=True)
@@ -295,9 +302,7 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     # Whatever it says of itself: a result that is not there must not go unnoticed.
     cut = cut or selected is None or len(results) < selected
     blocked = outcome == 'blocked'
-    if wrong := _contradiction(results, blocked=blocked, cut=cut):
-        raise NotCountedError(f'contradicts itself: {wrong}')
-    return RecordedGate(
+    gate = RecordedGate(
         source=source,
         platform=platform,
         finished_at=data['finished_at'],
@@ -310,6 +315,11 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
         listed=tuple(data['checks']),
         selected=selected,
     )
+    if wrong := _contradiction(results, blocked=blocked, cut=cut):
+        error = NotCountedError(f'contradicts itself: {wrong}')
+        error.gate = gate
+        raise error
+    return gate
 
 
 def _end(value: Any) -> datetime:
@@ -526,8 +536,9 @@ def _cover_one(
         found.advisory,
         'from when the check did not block do not count, since its isolation was not enforced',
     )
-    if decided is not None and (told := _told_unclean(found.unclean, platforms, decided)):
-        notes.append(told)
+    if decided is not None:
+        notes += _told_unclean(found.unclean, platforms, decided)
+        notes += _told_contradictions(check.name, left_aside, platforms, decided)
     if state == NEVER_RUN and left_aside:
         notes.append(_told_aside(left_aside))
     if check.asset and check.asset not in dict(check.pins):
@@ -573,26 +584,50 @@ def _deciding(platforms: Sequence[PlatformResult]) -> PlatformResult:
     return max(platforms, key=lambda each: (rank.get(each.state, 0), each.ended))
 
 
+def _is_later(
+    gate: RecordedGate, platforms: Sequence[PlatformResult], decided: PlatformResult
+) -> bool:
+    """Whether *gate*, which decides nothing, ended after a result that did.
+
+    That is the one the answer rests on, or the one of the gate's own platform.
+    """
+    return gate.ended > min(
+        each.ended for each in platforms if each is decided or each.platform == gate.platform
+    )
+
+
 def _told_unclean(
     reds: Sequence[RecordedGate], platforms: Sequence[PlatformResult], decided: PlatformResult
-) -> str:
-    """The reds on a tree not known to be clean, when they ended after a result that decided.
-
-    That is the one the answer rests on, or the one of the red's own platform.
-    """
-    later = [
-        gate
-        for gate in reds
-        if gate.ended
-        > min(each.ended for each in platforms if each is decided or each.platform == gate.platform)
-    ]
+) -> list[str]:
+    """The later reds on a tree not known to be clean, if any."""
+    later = [gate for gate in reds if _is_later(gate, platforms, decided)]
     if not later:
-        return ''
+        return []
     last = max(later, key=lambda gate: gate.ended)
-    return (
+    return [
         f'{len(later)} later red(s) left aside, since the tree was not known to be clean; the last '
         f'ended at {last.finished_at} ({last.source})'
-    )
+    ]
+
+
+def _told_contradictions(
+    name: str,
+    left_aside: Sequence[LeftAside],
+    platforms: Sequence[PlatformResult],
+    decided: PlatformResult,
+) -> list[str]:
+    """The last of the later envelopes that list the check *name* and contradict themselves."""
+    later = [
+        (each.gate.ended, each.path, each.reason)
+        for each in left_aside
+        if each.gate is not None
+        and any(result.name == name for result in each.gate.results)
+        and _is_later(each.gate, platforms, decided)
+    ]
+    if not later:
+        return []
+    _, path, reason = max(later)
+    return [f'{len(later)} newer file(s) about the check left aside; the last is {path} ({reason})']
 
 
 def _told_aside(left_aside: Sequence[LeftAside]) -> str:
@@ -609,13 +644,14 @@ def unasked_reds(
 
     *declared* are the checks the series file has. A red stands as in :func:`cover`: it is the
     latest result of that name on that platform, of those on a clean tree whose command ran and
-    that blocked. Its definition may be any, since nobody asked for one.
+    that blocked. Its definition may be any, since nobody asked for one. Where none stands, the
+    red of a command that did not run is told, when no result of that name and platform is later.
     """
     left = {check.name for check in asked}
     recorded: dict[str, list[_Recorded]] = {}
     for gate in gates:
         for result in gate.results if gate.clean else ():
-            if result.name not in left and result.ran and result.blocking:
+            if result.name not in left and result.blocking:
                 recorded.setdefault(result.name, []).append((gate, result))
     now = {check.name: check for check in declared}
     return tuple(
@@ -625,13 +661,20 @@ def unasked_reds(
             finished_at=gate.finished_at,
             source=gate.source,
             definition=result.definition,
-            reason=_why_unasked(now.get(name)),
+            reason=_why_unasked(now.get(name)) + ('' if result.ran else _DID_NOT_RUN),
             same_definition=_named_now(name, result.definition, declared),
         )
         for name, results in sorted(recorded.items())
-        for platform, (gate, result) in sorted(_latest(results).items())
+        for platform, (gate, result) in sorted(_standing(results).items())
         if not result.passed
     )
+
+
+def _standing(results: Sequence[_Recorded]) -> dict[str, _Recorded]:
+    """The latest of *results* on each platform, but a red that ran before one that did not."""
+    ran = _latest(each for each in results if each[1].ran)
+    reds = {platform: each for platform, each in ran.items() if not each[1].passed}
+    return {**_latest(results), **reds}
 
 
 def _why_unasked(check: Check | None) -> str:

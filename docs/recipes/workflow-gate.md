@@ -103,7 +103,7 @@ To start from the project's own toolchain instead of by hand, `convoy gate --ini
 `CONVOY_ORACLES`. The scaffold does not arm the hook. Edit it, then arm it as below. The project's
 own suite is what an implementer can satisfy by self-report; the defects the gate exists to catch
 need a check the implementer cannot reach, written before the implementer is dispatched
-(see `docs/authoring-series.md`, "Gate granularity", and `skills/convoy/SKILL.md`, "The
+(see `docs/authoring-series.md`, "Judge before defendant", and `skills/convoy/SKILL.md`, "The
 per-project gate").
 
 Check the file and run it once by hand:
@@ -282,8 +282,8 @@ help in reading the verdict (`session_id`, `tool_name`, `tool_use_id`, `model`, 
 `advisories`, and `anchor`, `agent_tree` and `tree_mismatch`, which
 [Worktree-isolated agents](#worktree-isolated-agents) describes) are left out. Timestamps
 and ids are from the run that produced them. When a check timed out, look at two of them: `waited_s`
-`null` with an advisory of kind `slot` says that the gate ran beside another one, so run it again
-before you raise a limit.
+`null` with an advisory of kind `slot` says that the gate may have run beside another one, so run it
+again before you raise a limit.
 
 **Pass.** `outcome` `completed`, no red, hook exit code 0:
 

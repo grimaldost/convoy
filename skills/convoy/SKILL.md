@@ -176,9 +176,9 @@ The dry run also returns **`advisories`** — located `{kind, where, message}` r
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
 name in the file it tells as unread (`env` under `[series]` among them), one for each check that
-does not block and
-pins a file that changed and, when a check is scoped, one for
-each PR whose tag `--phase` would refuse, all of which the dry run leaves out). Today
+does not block and pins a file outside the workspace that changed, when a check is scoped one for
+each PR whose tag `--phase` would refuse, and with `phases_from` one for `[[prs]]` phases that differ
+only in case or end spaces, all of which the dry run leaves out). Today
 there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
 declaring an `asset` on a lane that will never read it; a blocking gate that is
 path-scoped away from test files present in the workspace, so a green gate is a narrower
@@ -390,8 +390,8 @@ keeps that file at `.convoy/gate.toml`, where both surfaces find it without an a
 validate` accepts such a file too: it applies the refusals that stay decidable without a
 run — the selection must contain a blocking check, every blocking independent check
 must back its isolation, and a file outside the workspace that a blocking check pins must be
-as pinned (kind `pins`; of a full series too, and no run or dry run looks) — and
-prints `ok (gate-only)`, which is how you learn a gate file is sound before its check commands
+as pinned (kind `pins`; of a full series too; a run's pre-flight does not look, its gate does) —
+and prints `ok (gate-only)`, which is how you learn a gate file is sound before its check commands
 cost anything. A file carrying `[branches]`, `[paths]`,
 `[review]` or `[[prs]]` is a full series and is validated as one, so a series that lost a
 section is never answered with a gate's narrower yes.
@@ -702,8 +702,9 @@ at least one entry.
 - **`pins`** holds a check to the files it runs, helpers included:
   `pins = { "${CONVOY_ORACLES}/probe.py" = "<sha256>" }`. They are hashed just before the
   check; when one changed, that check is a red without running and the others run. Pin files
-  outside the workspace, marked `-text` when they are in a git checkout (it may convert line
-  endings), and only from a gate file the implementer cannot edit; re-run `--trust` after.
+  outside the workspace, and only from a gate file the implementer cannot edit; re-run `--trust`
+  after. In a git checkout, which may convert line endings, mark them `-text`, then delete them and
+  check them out again before you take the digest.
 - **Scoping checks by phase.** By default every check runs after every PR, which makes
   an *incremental* series impossible: if PR1 lands a core slice and PR4 completes it,
   the full suite is red until PR4, so PR1 cannot pass its own gate. Give a check

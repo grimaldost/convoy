@@ -34,10 +34,11 @@ def _git(repo: Path, *args: str) -> str:
     done = subprocess.run(
         ['git', *identity, *unsigned, *args],
         cwd=repo,
-        check=True,
         capture_output=True,
         encoding='utf-8',
     )
+    if done.returncode != 0:
+        pytest.fail(f'git {" ".join(args)} exited {done.returncode}: {done.stderr}')
     return done.stdout.strip()
 
 

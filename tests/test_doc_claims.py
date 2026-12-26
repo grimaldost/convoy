@@ -37,7 +37,7 @@ import typer
 
 import convoy.interface.cli as cli
 from convoy.core import coverage
-from convoy.core.spec import _KNOWN_CHECK_KEYS, Check, GateSpec
+from convoy.core.spec import _KNOWN_CHECK_KEYS, MAX_TIMEOUT_SECONDS, Check, GateSpec
 from convoy.interface.gate_runner import _ENV_STRIP
 from convoy.interface.gate_slot import MACHINE_FILE, RUN_ENV, SLOTS_ENV, WAIT_ENV
 from convoy.interface.mcp.server import build_server
@@ -638,6 +638,8 @@ def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth(
         'in any checkout, that of a held-out folder included',
         '`-text`',
         '`.gitattributes`',
+        # Git does not rewrite a file it holds for unchanged when only its attributes changed.
+        'delete such files, check them out again, and only then take the digests',
         'no checkout',
         'convoy gate --trust` again',
         'out of reach, or trusted by hash where the hash is enforced',
@@ -648,10 +650,33 @@ def test_the_formats_document_says_how_files_are_pinned_and_what_a_pin_is_worth(
         'to put that file back as it was',
         "A run's telemetry does not carry `pin_failed`",
         "shown a pinned file's path and both digests",
+        'can confirm the guess',
+        'when one of those its gate selected has pins',
+        'before any check runs, so a file that an earlier check of the gate writes is reported',
         'does not look at pins',
     ):
         assert said in section, said
-    assert 'neither the conversion' not in section
+    for wider in ('neither the conversion', 'give no content'):
+        assert wider not in section, wider
+
+
+def test_the_texts_on_validate_say_which_pinned_files_it_looks_at() -> None:
+    """Silence of ``validate`` is no word on a pinned file inside the workspace."""
+    skill = ' '.join(_text('skills', 'convoy', 'SKILL.md').split())
+    assert 'pins a file outside the workspace that changed' in skill
+    assert "a run's pre-flight does not look, its gate does" in skill
+    assert 'then delete them and check them out again before you take the digest' in skill
+    told = ' '.join((cli.validate.__doc__ or '').split())
+    assert 'a pinned file outside the workspace that is not as pinned for a check' in told
+    record = ' '.join(_text('docs', 'adr', '0014-held-out-files-are-pinned-per-check.md').split())
+    assert 'It looks before any check runs' in record
+    assert 'deleted and checked out again before the digest is taken' in record
+    assert 'gives no content' not in record
+
+
+def test_the_formats_document_says_the_longest_limit() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    assert f'above 0 and at most {MAX_TIMEOUT_SECONDS} (30 days' in flat
 
 
 def test_the_command_the_formats_document_gives_for_a_digest_prints_it(tmp_path: Path) -> None:
@@ -988,6 +1013,14 @@ def test_the_formats_document_says_what_verify_does_not_notice() -> None:
     assert 'assume unchanged' not in unnoticed
 
 
+def test_the_formats_document_says_what_verify_tells_and_does_not_count() -> None:
+    section = _verify_section()
+    assert 'an envelope that was left aside because it contradicts itself' in section
+    assert 'when it is the red of a command that did not run' in section
+    # Where the held-out folder of a copy of the series file comes from.
+    assert 'its path in `$CONVOY_GATE_SPEC`' in section
+
+
 def test_the_formats_document_says_which_state_a_lost_result_gives() -> None:
     table = _verify_section().split('**The state of a check**', 1)[1].split('**Exit codes**', 1)[0]
     rows = dict(re.findall(r'\| `(\w+)` \| ([^|]+) \|', table))
@@ -1109,19 +1142,22 @@ def test_the_authoring_guide_says_how_to_prove_an_independent_check() -> None:
     (found,) = [p for p in paragraphs if p.startswith('**Judge before defendant.**')]
     flat = ' '.join(found.split())
     for rule in (
-        'on the base',
-        '`pin_failed` true did not run',
-        'invariant',
-        'written another way',
-        'repository declares',
-        'behaviour',
-        '`write_bytes`',
+        'Write the independent checks before dispatching any implementer',
+        'takes one name and refuses an existing file, in which you declare the check by hand',
+        'on the base, where each is red or is named as an invariant',
+        '`pin_failed` true did not run, and proves nothing ("Pinned files"',
+        'written another way, where each is green',
+        'accepts the literal or the value the repository declares',
+        'Prefer behaviour to wording',
+        'bytes matter with `write_bytes`',
     ):
         assert rule in flat, rule
     # The recipe sends its reader there before the first dispatch.
     step = _text('docs', 'recipes', 'workflow-gate.md').split('## Step 1')[1].split('\n## ')[0]
     assert '../authoring-series.md' in step
     assert 'Judge before defendant' in step
+    # The other section is about how often to gate, and says nothing of these checks.
+    assert 'Gate granularity' not in step
 
 
 @pytest.mark.parametrize(
@@ -1141,6 +1177,14 @@ def test_the_authoring_guide_says_how_to_prove_an_independent_check() -> None:
         (
             ('skills', 'convoy', 'SKILL.md'),
             'each must be covered by a blocking check, scoped to it or unscoped',
+        ),
+        (
+            ('docs', 'design', '02-formats.md'),
+            'split at commas, ends at `]` and is read without the spaces around a tag',
+        ),
+        (
+            ('skills', 'convoy', 'SKILL.md'),
+            'with `phases_from` one for `[[prs]]` phases that differ only in case or end spaces',
         ),
         (('docs', 'backlog.md'), 'bring with it the refusal of a tag no `[[prs]]` declares'),
         (('CHANGELOG.md',), 'Each phase asked for must be covered by a blocking check'),
