@@ -941,11 +941,21 @@ def test_the_authoring_guide_says_how_to_prove_an_independent_check() -> None:
     [
         (('docs', 'design', '02-formats.md'), 'a spec error and no `dag` problem'),
         (('docs', 'design', '02-formats.md'), 'known when another check lists it'),
-        (('docs', 'design', '02-formats.md'), 'the gate then forgets the phase of the PR left out'),
-        (('docs', 'recipes', 'workflow-gate.md'), 'each tag needs a blocking check of its own'),
-        (('skills', 'convoy', 'SKILL.md'), 'each needs a blocking check of its own'),
+        (
+            ('docs', 'design', '02-formats.md'),
+            'the gate then forgets the phase of the PR left out, unless a check lists it or '
+            'another check keeps `phases_from`',
+        ),
+        (
+            ('docs', 'recipes', 'workflow-gate.md'),
+            'each tag must be covered by a blocking check, scoped to it or unscoped',
+        ),
+        (
+            ('skills', 'convoy', 'SKILL.md'),
+            'each must be covered by a blocking check, scoped to it or unscoped',
+        ),
         (('docs', 'backlog.md'), 'bring with it the refusal of a tag no `[[prs]]` declares'),
-        (('CHANGELOG.md',), 'Each phase asked for needs a blocking check of its own'),
+        (('CHANGELOG.md',), 'Each phase asked for must be covered by a blocking check'),
     ],
     ids=lambda value: value[-1] if isinstance(value, tuple) else None,
 )

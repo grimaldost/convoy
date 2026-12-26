@@ -125,9 +125,10 @@ Per-PR governance follows four rules:
   the check: the file is refused, naming the check, the PR and the reached PR it follows. Move
   its table after that one or list its phase in `phases`; where leaving it out is meant, list
   the wanted tags in `phases` and drop `phases_from` (the gate then forgets the phase of the PR
-  left out, unless a check lists it). A check that does not block refuses no follower. A tag the
-  check lists that no `[[prs]]` declares is refused first, by both loaders. The opposite case is allowed: a reached PR that `depends_on` runs before the named
-  phase is still gated, and is red there if the phase has not landed. A check is selected by
+  left out, unless a check lists it or another check keeps `phases_from`). A check that does not
+  block refuses no follower. A tag the check lists that no `[[prs]]` declares is refused first,
+  by both loaders. The opposite case is allowed: a reached PR that `depends_on` runs before the
+  named phase is still gated, and is red there if the phase has not landed. A check is selected by
   tag, so an earlier PR carrying the same tag as a later one is gated too. Both loaders resolve
   the key when the file loads, into the check's `phases`: the listed tags first, then the others
   in file order, without repeats. Selection, the envelope and the hook see `phases` alone, and a
@@ -143,9 +144,10 @@ Per-PR governance follows four rules:
   table declares, and takes the checks a run takes for it: a tag only `[[prs]]` declares runs
   the unscoped checks, and is refused like any selection when none of them is blocking.
   Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
-  dumped file holds no `phases_from`, so it no longer declares the others. Phases of `[[prs]]`
-  that differ only in case or in spaces at their ends are different phases; the gate's envelope
-  and `convoy validate` name them, and their PRs, in a `spec` advisory.
+  dumped file holds no `phases_from`, so it no longer declares the others. Phases of
+  `[[prs]]` that differ only in case or in spaces at their ends are different phases; in a file
+  with the key, the gate's envelope and `convoy validate` name them, and their PRs, in a `spec`
+  advisory.
 - **A `phases` tag no PR declares is a load-time-adjacent pre-flight error.** A typo
   would reduce the check to gating nothing, and a check that never runs is worse than a
   missing one, because the series still looks gated. In a file with `phases_from` the gate

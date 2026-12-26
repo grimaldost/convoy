@@ -1571,6 +1571,7 @@ def test_a_pr_that_follows_a_reached_one_without_being_gated_is_refused(
     assert "list 'c' in the check's phases" in message
     assert "drop phases_from and list the wanted tags in 'phases'" in message
     assert "the gate then forgets that PR's phase unless a check lists it" in message
+    assert 'or another check keeps phases_from' in message
 
 
 @pytest.mark.parametrize('load', [load_series, load_gate_spec])
@@ -1689,6 +1690,16 @@ def test_a_gate_spec_with_phases_from_knows_the_phases_of_the_prs() -> None:
     reloaded = load_gate_spec(dump_gate_spec(spec))
     assert reloaded == spec
     assert hash(reloaded) == hash(spec)
+
+
+@pytest.mark.parametrize('load', [load_series, load_gate_spec])
+def test_another_check_with_phases_from_keeps_the_phase_of_a_pr_left_out(
+    load: Callable[[str], Series | GateSpec],
+) -> None:
+    """The check that dropped the key lists 'b' alone, and no check lists 'a'."""
+    other = '\n[[checks]]\nname = "last"\nrun = "true"\nblocking = true\nphases_from = "b"'
+
+    assert load(_from_file('phases = ["b"]' + other)).pr_phases == ('a', 'b', 'c')
 
 
 def test_a_file_without_phases_from_declares_no_phase_through_its_prs() -> None:

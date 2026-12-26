@@ -1394,6 +1394,20 @@ def _advising(name: str, extra: str = '') -> str:
     return _table(name, extra).replace('blocking = true', 'blocking = false')
 
 
+def test_an_unscoped_blocking_check_covers_every_tag_asked_for(tmp_path: Path) -> None:
+    """The checks scoped to the tags only advise; the unscoped one is what covers them."""
+    spec = _phased_file(
+        _table('suite'),
+        _advising('api', 'phases = ["a"]\n'),
+        _advising('cli', 'phases = ["c"]\n'),
+    )
+
+    outcome = run_gate(spec, tmp_path, phases=('a', 'c'))
+
+    assert _ran(outcome) == ['suite', 'api', 'cli']
+    assert outcome.exit_code == EXIT_OK
+
+
 def test_a_phase_no_check_covers_is_refused_beside_one_that_is_covered(tmp_path: Path) -> None:
     spec = _phased_file(_table('later', 'phases_from = "b"\n'))
 

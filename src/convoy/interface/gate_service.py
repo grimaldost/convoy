@@ -22,14 +22,13 @@ What a run leaves is a folder outside the workspace, and only for a caller that 
 Six invocations are refused before anything executes, all mapped to a ``usage``
 outcome rather than a verdict (:class:`~convoy.core.gate.GateUsageError` and its
 subclasses carry the reasons): an empty selection, a phase tag the gate does not know, a
-check name no check has, a check name together with a phase tag, a selection (or one of
-the phases asked for) with no blocking check, and a blocking independent check whose
-isolation cannot be backed. The
-common thread: a gate-only caller asked a question, and each of
-these is an invocation that cannot produce a meaningful answer — the run path handles
-the same conditions with pre-flight problems and author-declared advisories, which a
-standalone invocation does not have. One more concerns the record alone: a named folder
-that cannot be used.
+check name no check has, a check name together with a phase tag, a selection with no
+blocking check or a phase asked for that no blocking check covers, and a blocking
+independent check whose isolation cannot be backed. The common thread: a gate-only caller
+asked a question, and each of these is an invocation that cannot produce a meaningful
+answer — the run path handles the same conditions with pre-flight problems and
+author-declared advisories, which a standalone invocation does not have. One more concerns
+the record alone: a named folder that cannot be used.
 """
 
 import hashlib
@@ -854,10 +853,11 @@ def _utc_now() -> str:
 
 
 def _refuse_an_uncovered_phase(checks: Sequence[Check], phases: Sequence[str]) -> None:
-    """Refuse a selection by tags when a tag asked for has no blocking check.
+    """Refuse a selection by tags when no blocking check covers a tag asked for.
 
-    Each tag is judged as if it were asked alone. What runs is the union of the tags' checks,
-    and a green for the union would say nothing of a tag that only the others' checks ran for.
+    A check covers a tag when it lists it or is unscoped. Each tag is judged as if it were
+    asked alone. What runs is the union of the tags' checks, and a green for the union would
+    say nothing of a tag that only the others' checks ran for.
     """
     bare: list[str] = []
     advised: list[str] = []
