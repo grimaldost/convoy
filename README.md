@@ -144,7 +144,8 @@ asset = ".../oracles/greeting_check.py"
 
 PRs form a DAG via `depends_on`; checks can be `independent` (their `asset`
 must live outside the scored workspace — convoy verifies that fail-closed
-before the check runs) and may declare a `repair_hint` briefed to fix spawns.
+before the check runs), may pin the files they run by SHA-256 (`pins`), and may declare a
+`repair_hint` briefed to fix spawns.
 The full schema, budget-calibration guidance, and authoring reference live in
 [skills/convoy/SKILL.md](skills/convoy/SKILL.md); the formal format and
 versioning discipline in
@@ -159,7 +160,7 @@ gate standalone — without shelling out:
   paths.
 - **`convoy_gate(workspace, series_file=None, phases=[], brief=false, log_dir=None, checks=[])`** — run the
   series' `[[checks]]`, or the ones `checks` names, against a workspace once and return the gate envelope: per-check
-  verdicts with structured failure facts (`exit_code`, `timed_out`), details, and a
+  verdicts with structured failure facts (`exit_code`, `timed_out`, `pin_failed`), details, and a
   record of what ran (`command`, `duration_s`, `output_tail`, plus the run's
   `started_at`, `finished_at` and `head`), `blocking_red` / `independent_red`, a `repair_brief` ready to append to an
   implementer's brief (the same section convoy briefs its own fix spawn with),
@@ -194,7 +195,7 @@ background shell, same engine. Either way, follow it with `convoy status` /
 
 | Verb | What | Notable flags |
 |------|------|---------------|
-| `convoy validate <series.toml>` | Free preflight (no git mutation, no spawn). A gate-only file — just `[series] id` + `[[checks]]` — is validated as the gate it is: the selection must contain a blocking check and every blocking independent check must back its isolation, then stdout says `ok (gate-only)`. A file with any orchestration section is validated as the full series it is | `--workspace <dir>` / `-w` (default: cwd) |
+| `convoy validate <series.toml>` | Free preflight (no git mutation, no spawn). A gate-only file — just `[series] id` + `[[checks]]` — is validated as the gate it is: the selection must contain a blocking check and every blocking independent check must back its isolation, and a pinned file outside the workspace must be as pinned, then stdout says `ok (gate-only)`. A file with any orchestration section is validated as the full series it is | `--workspace <dir>` / `-w` (default: cwd) |
 | `convoy gate [series.toml]` | Run the series' `[[checks]]` against the workspace once — the gate standalone, for verifying work produced outside convoy. No spawn, no branch, no merge; the same fail-closed independence guard and verdict rules as a run. Accepts a full series.toml or a minimal `[series] id` + `[[checks]]` file; with no argument it runs the project spec — `$CONVOY_GATE_SPEC` when set, then `.convoy/gate.toml` in the workspace and its parents, nearest first, then the session project's (`$CONVOY_PROJECT_DIR`, else `$CLAUDE_PROJECT_DIR`), then the main checkout's when the workspace is a linked git worktree (none found is a usage failure naming where it looked; a set `$CONVOY_GATE_SPEC` that names no file, or a set `$CONVOY_PROJECT_DIR` that is not the absolute path of an existing folder, is refused). Exit 0 green / 1 blocking red / 3 usage — an invocation that cannot answer (an unknown phase tag or check name, a name together with a phase tag, a selection with no blocking check, unbacked isolation) is refused as usage, never narrowed to a green | `--workspace <dir>` / `-w` (default: cwd; discovery starts here), `--phase <tag>` (repeatable; run what a PR carrying the tag would be gated on), `--check <name>` (repeatable; run the named checks alone, and say the run was partial), `--json` (print the gate envelope — usage paths included — to stdout as one JSON object), `--brief` (print the compact `{ok, outcome, repair_brief, partial, convoy_version}` envelope instead), `--log-dir <dir>` (the folder for the run's record: each check's whole output, a line per finished check and the envelope; must be empty or absent and outside the workspace; default: a new folder in `$CONVOY_GATE_LOG_ROOT`, else in the system's temporary folder, named on stderr), `--init` (scaffold `.convoy/gate.toml` from the toolchain found in the workspace — the project's own suite as blocking checks — and exit; refuses to overwrite), `--independent <name>` (with `--init`: also scaffold a held-out oracle under `CONVOY_ORACLES` and declare it as a blocking independent check), `--trust` (arm the hook for this project: record its root and the spec's hash in `CONVOY_HOME/hook-trust.toml`, default `~/.convoy/`; re-run it to accept a changed spec. `--init` does not trust the project it scaffolds) |
 | `convoy run <series.toml>` | Run the series against the workspace. Refuses to start on a tree with uncommitted changes, since a run commits with `git add -A` | `--workspace <dir>` / `-w` (default: cwd), `--json` (print the run summary to stdout as one JSON object), `--resume` (continue the integration branch, skipping PRs already merged into it), `--fresh` (reset to base, delete prior series branches first), `--run-id <id>` (pin the run id instead of minting one), `--quiet`, `--no-config-isolation` |
 | `convoy clean <series.toml>` | **Destructive** recovery after a halted or killed run: discard uncommitted changes, delete untracked files, return to base, delete the series' branches, remove a stale run lock | `--dry-run` / `-n` (print the plan, change nothing), `--workspace <dir>` / `-w` |

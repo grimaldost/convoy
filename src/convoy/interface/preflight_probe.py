@@ -1,8 +1,9 @@
 """Filesystem pre-flight probes (shell): the pre-run checks that must touch disk.
 
 Composes the pure ``core.preflight.structural_problems`` with filesystem checks — each
-PR's prompt file exists, ``[paths]`` are usable and out-of-tree, and every blocking
-independent check's asset is isolated (reusing ``fs_probe.isolation_result``) — into one
+PR's prompt file exists, ``[paths]`` are usable and out-of-tree, every blocking
+independent check's asset is isolated (reusing ``fs_probe.isolation_result``), and every
+pinned file outside the workspace is as pinned (``pin_probe``) — into one
 list of :class:`~convoy.core.preflight.Problem`. Used by ``convoy validate`` and by
 ``convoy run`` before any git mutation, so a misconfigured series fails fast and whole
 rather than half-executing and leaving a partially-branched tree behind.
@@ -12,6 +13,7 @@ decide runnability, plus the non-blocking advisories that do not.
 """
 
 import hashlib
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from convoy.core.preflight import (
@@ -23,9 +25,10 @@ from convoy.core.preflight import (
     structural_problems,
     ungated_prs,
 )
-from convoy.core.spec import Series
+from convoy.core.spec import Check, Series
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.git import Git
+from convoy.interface.pin_probe import outside_pin_problem
 
 
 def check_prompts(series: Series) -> list[Problem]:
@@ -326,6 +329,19 @@ def check_isolation(series: Series, workspace: Path) -> list[Problem]:
     return problems
 
 
+def check_pins(checks: Sequence[Check], workspace: Path) -> list[Problem]:
+    """A Problem for each check that pins a file outside *workspace* which is not as pinned.
+
+    Such a file changes with no work in the workspace, so a gate would be red whatever the
+    work is: better told before a run spends. One inside is judged at gate time alone.
+    """
+    return [
+        Problem(kind='pins', where=f'[[checks]] {check.name!r}', message=message)
+        for check in checks
+        if (message := outside_pin_problem(workspace, check)) is not None
+    ]
+
+
 def preflight(series: Series, workspace: Path) -> PreflightReport:
     """The full pre-flight report for ``series`` run in ``workspace``.
 
@@ -340,6 +356,7 @@ def preflight(series: Series, workspace: Path) -> PreflightReport:
             *check_outputs(series, workspace),
             *check_spec_pin(series, workspace),
             *check_isolation(series, workspace),
+            *check_pins(series.checks, workspace),
         ),
         # Appended after the existing producers, so a consumer that has been reading
         # advisories[0] since 0.3.0 still finds the ungated-PR remark there.

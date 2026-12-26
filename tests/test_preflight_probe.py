@@ -240,6 +240,25 @@ def test_the_ungated_pr_advisory_stays_first(tmp_path: Path) -> None:
 # and the workspace, so this is answerable for free at dry_run.
 
 
+def test_a_failed_pin_outside_the_workspace_stops_a_series_before_it_runs(tmp_path: Path) -> None:
+    workspace, prompts, outputs = _dirs(tmp_path)
+    helper = tmp_path / 'helper.py'
+    helper.write_bytes(b'drifted')
+    checks = (
+        Check(name='bare', run='true', blocking=True, independent=True),
+        Check(name='oracle', run='true', blocking=True, pins=((str(helper), 'ab' * 32),)),
+        Check(name='in-tree', run='true', blocking=True, pins=(('gone.py', 'ab' * 32),)),
+    )
+    series = _series(prompts=prompts, outputs=outputs, checks=checks)
+    problems = preflight(series, workspace).problems
+    assert [(problem.kind, problem.where) for problem in problems] == [
+        ('isolation', "[[checks]] 'bare'"),
+        ('pins', "[[checks]] 'oracle'"),
+    ]
+    assert problems[1].message.startswith('pin failed')
+    assert 'helper.py' in problems[1].message
+
+
 def _tree(workspace: Path, *relative: str) -> None:
     for entry in relative:
         path = workspace / entry

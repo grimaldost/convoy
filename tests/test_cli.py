@@ -19,6 +19,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import typer
 from clocks import HANG_GUARD_SECONDS
 from survivors import PRINTED, surviving_process
 from typer.testing import CliRunner, Result
@@ -2263,7 +2264,10 @@ def test_gate_says_the_keys_it_does_not_read_and_keeps_its_verdict(
     assert result.exit_code == code
     _says_the_unread_names(result.stderr)
     told = [a for a in json.loads(result.stdout)['advisories'] if a['kind'] == 'spec']
-    _says_the_unread_names('\n'.join(a['message'] for a in told))
+    messages = [a['message'] for a in told]
+    _says_the_unread_names('\n'.join(messages))
+    for name in ("'timeout_seconds'", "'notes'"):
+        assert sum(name in message for message in messages) == 1
 
 
 def test_gate_brief_says_the_unread_keys_on_stderr_alone(tmp_path: Path) -> None:
@@ -2314,6 +2318,103 @@ def test_validate_says_the_unread_keys_of_a_series_and_still_accepts_it(
     assert result.exit_code == EXIT_OK
     assert result.stdout.strip() == 'ok'
     _says_the_unread_names(result.stderr)
+
+
+def _exit_with_stderr_unread(*args: str) -> subprocess.CompletedProcess[bytes]:
+    """``python -m convoy ARGS`` with a stderr whose reader has gone."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        return subprocess.run(
+            [sys.executable, '-m', 'convoy', *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            check=False,
+        )
+    finally:
+        os.close(writer)
+
+
+@pytest.mark.parametrize(
+    'tail',
+    ['\n[notes]\n', '\n[governance]\ntimeout_seconds = 1800\n'],
+    ids=['unread key', 'hook budget warning'],
+)
+def test_validate_of_a_gate_only_file_answers_when_nobody_reads_stderr(
+    tmp_path: Path, tail: str
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_toml(_gate_check('suite', _GATE_OK)) + tail, encoding='utf-8')
+    result = _exit_with_stderr_unread('validate', str(series_file), '--workspace', str(tmp_path))
+    assert (result.returncode, result.stdout.strip()) == (EXIT_OK, b'ok (gate-only)')
+
+
+@pytest.mark.parametrize(
+    ('model', 'tier', 'tail'),
+    [('claude-haiku-5-5', '', '\n[notes]\n'), ('', 'weak', '')],
+    ids=['unread key', 'pre-flight advisory'],
+)
+def test_validate_of_a_series_answers_when_nobody_reads_stderr(
+    tmp_path: Path, model: str, tier: str, tail: str
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(_series_toml(prompts, outputs, model=model, tier=tier) + tail)
+    result = _exit_with_stderr_unread('validate', str(series_file), '--workspace', str(workspace))
+    assert (result.returncode, result.stdout.strip()) == (EXIT_OK, b'ok')
+
+
+@pytest.mark.parametrize(('run', 'code'), [(_GATE_OK, EXIT_OK), (_GATE_RED, EXIT_BLOCKED)])
+def test_gate_keeps_its_verdict_when_nobody_reads_about_the_unread_keys(
+    tmp_path: Path, run: str, code: int
+) -> None:
+    series_file = _unread_gate_file(tmp_path, run)
+    result = _exit_with_stderr_unread(
+        'gate', str(series_file), '--workspace', str(tmp_path), '--json'
+    )
+    assert result.returncode == code
+    assert json.loads(result.stdout)['exit_code'] == code
+
+
+def test_gate_says_the_unread_keys_of_a_spec_it_discovers(tmp_path: Path) -> None:
+    (tmp_path / '.convoy').mkdir()
+    _unread_gate_file(tmp_path).rename(tmp_path / '.convoy' / 'gate.toml')
+    result = runner.invoke(cli.app, ['gate', '--workspace', str(tmp_path)])
+    assert result.exit_code == EXIT_OK
+    _says_the_unread_names(result.stderr)
+
+
+@pytest.mark.parametrize(
+    'refused',
+    [
+        'no file',
+        'broken series',
+        'broken gate file',
+        'no blocking check',
+        'unbacked isolation',
+        'pre-flight problem',
+    ],
+)
+def test_a_refused_validate_exits_3_when_nobody_reads_stderr(tmp_path: Path, refused: str) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    check = _gate_check('suite', _GATE_OK)
+    texts = {
+        'broken series': '[series]\nid = "x"\n[paths]\n',
+        'broken gate file': '[series]\nid = "x"\n',
+        'no blocking check': _gate_toml(_gate_check('suite', _GATE_OK, blocking=False)),
+        'unbacked isolation': _gate_toml(
+            check.replace('independent = false', 'independent = true')
+        ),
+        # The prompt the series names is not written.
+        'pre-flight problem': _series_toml(prompts, outputs),
+    }
+    series_file = tmp_path / 'series.toml'
+    if refused != 'no file':
+        series_file.write_text(texts[refused], encoding='utf-8')
+    result = _exit_with_stderr_unread('validate', str(series_file), '--workspace', str(workspace))
+    assert (result.returncode, result.stdout) == (EXIT_USAGE, b'')
 
 
 # --- validate: a phase no check lists -----------------------------------------------------
@@ -2431,14 +2532,31 @@ def test_gate_in_plain_text_says_nothing_of_a_whole_run(tmp_path: Path) -> None:
 def test_gate_refuses_a_selection_by_name_it_cannot_answer(
     tmp_path: Path, arguments: tuple[str, ...], said: str
 ) -> None:
-    result = _gate(tmp_path, _named_gate_file(tmp_path), *arguments, '--json')
+    # The named folder is outside the workspace, so an accepted gate would make it.
+    workspace, folder = tmp_path / 'ws', tmp_path / 'record'
+    workspace.mkdir()
+    result = _gate(
+        workspace, _named_gate_file(tmp_path), *arguments, '--json', '--log-dir', str(folder)
+    )
 
     assert result.exit_code == EXIT_USAGE
     envelope = json.loads(result.stdout)
     assert envelope['error_kind'] == 'spec'
     assert said in envelope['error']
-    assert envelope['log_dir'] is None
+    assert not folder.exists()
     assert '[ok ]' not in result.stderr
+
+
+@pytest.mark.parametrize('names', [('',), (' x ',), ('x', ''), ('x', 'y ')], ids=repr)
+def test_gate_takes_an_empty_or_padded_name_as_it_is_written(
+    tmp_path: Path, names: tuple[str, ...]
+) -> None:
+    arguments = [argument for name in names for argument in ('--check', name)]
+
+    result = _gate(tmp_path, _named_gate_file(tmp_path), *arguments, '--json')
+
+    assert result.exit_code == EXIT_USAGE
+    assert f'check name(s) {names[-1]!r} match no check' in json.loads(result.stdout)['error']
 
 
 @pytest.mark.parametrize(('phase', 'selected'), [('a', False), ('b', True), ('c', True)])
@@ -2452,9 +2570,8 @@ def test_gate_phase_selects_a_check_from_the_phase_its_phases_from_names(
     series_file = tmp_path / 'gate.toml'
     series_file.write_text(
         _gate_toml(
+            # No check lists 'a': only [[prs]] declares it.
             _gate_check('always', _GATE_OK),
-            # So that 'a' is a tag some check declares, and may be asked for.
-            _gate_check('first', _GATE_OK, phases='"a"'),
             _gate_check('later', _GATE_OK) + '\nphases_from = "b"',
         )
         + tables,
@@ -2544,5 +2661,66 @@ def test_a_refused_env_value_is_in_no_output_of_gate_or_validate(tmp_path: Path,
     assert _PLANTED not in gated.stdout + gated.stderr
 
 
+def test_run_refuses_a_value_the_system_cannot_encode_before_anything_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = os.fsencode
+
+    def fsencode(value: str) -> bytes:
+        if value == _PLANTED:
+            raise UnicodeEncodeError('ascii', value, 0, 1, 'ordinal not in range(128)')
+        return real(value)
+
+    monkeypatch.setattr(os, 'fsencode', fsencode)
+    started: list[object] = []
+    monkeypatch.setattr(cli, 'run_series_headless', lambda *args, **kwargs: started.append(args))
+    series = tmp_path / 'series.toml'
+    series.write_text(
+        _series_toml(tmp_path, tmp_path / 'out') + f'\n[env]\nTOKEN = "{_PLANTED}"\n',
+        encoding='utf-8',
+    )
+
+    result = runner.invoke(cli.app, ['run', str(series), '--workspace', str(tmp_path)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert started == []
+    assert "'TOKEN' cannot be written" in result.output
+    assert _PLANTED not in result.output
+
+
 def test_a_traceback_of_the_cli_would_show_no_local_values() -> None:
     assert cli.app.pretty_exceptions_show_locals is False
+
+
+def test_validate_says_nothing_of_a_phase_the_gate_knows_from_prs(tmp_path: Path) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    (prompts / 'pr0.md').write_text('docs only')
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(
+        _series_toml(prompts, outputs).replace(
+            '[[prs]]',
+            '[[checks]]\nname = "later"\nrun = "python -c pass"\nblocking = true\n'
+            'phases_from = "core"\n'
+            '[[prs]]\nid = "pr-0"\nbranch = "pr-0"\nprompt = "pr0.md"\nphase = "docs"\n'
+            '[[prs]]',
+        ),
+        encoding='utf-8',
+    )
+
+    validated = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+    gated = runner.invoke(
+        cli.app, ['gate', str(series_file), '-w', str(workspace), '--phase', 'docs', '--json']
+    )
+
+    assert (validated.exit_code, validated.stdout.strip()) == (EXIT_OK, 'ok')
+    assert 'pr-0' not in validated.stderr
+    assert gated.exit_code == EXIT_OK
+    assert [check['name'] for check in json.loads(gated.stdout)['checks']] == ['noop']
+
+
+def test_the_help_of_brief_says_what_the_brief_envelope_leaves_out() -> None:
+    gate_command = typer.main.get_command(cli.app).commands['gate']
+    [brief] = [option for option in gate_command.params if option.name == 'brief']
+
+    assert 'neither the phases nor the counts' in brief.help
