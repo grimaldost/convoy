@@ -766,7 +766,9 @@ def verify(
             help=(
                 'The folder with the recorded gates. Every .json file under it is read, at any '
                 'depth: the folders of --log-dir and $CONVOY_GATE_LOG_ROOT as they are, or '
-                'saved --json output. Required.'
+                'saved --json output. Keep it outside the repository or where git ignores it: '
+                'otherwise it is itself a change of the tree, and the gate does not count. '
+                'Required.'
             ),
             show_default=False,
         ),
@@ -810,7 +812,7 @@ def verify(
             metavar='NAME',
             help=(
                 "Count only results from this platform, by Python's name for it (linux, win32). "
-                'Without it all count, and a red on any of them stands.'
+                'Without it, each platform with a result that counts has to pass.'
             ),
             show_default=False,
         ),
@@ -840,14 +842,20 @@ def verify(
     """Say which blocking checks the tree of a commit has passed, from recorded gates.
 
     A result counts for a check when a gate recorded it in that tree, in the folder of the
-    workspace, clean from before the first check to after the last, and the check blocked then
-    and is still defined as it was. The latest result
-    on each platform decides, and a red on one platform is not hidden by a green on another.
-    What does not count is reported with its reason.
+    workspace, clean before the first check and after the last; when the command ran and the
+    check blocked; and when its run, independent, asset, pins and environment names are still
+    the same. So a red whose command did not run, as after a failed pin, does not count and
+    hides no green. Of the results that count, the latest on each platform decides, and a red
+    on one platform is not hidden by a green on another. A .json file that does not count is
+    reported with its reason.
+
+    Nothing else is compared, so a changed time limit or environment value, another version of
+    a tool, and what a check reads from the commit or a remote go unnoticed. The formats
+    document has the list.
 
     Stdout carries one word, or one JSON object under --json, and the exit code says the same:
-    0 covered, every blocking check green; 1 uncovered, at least one red or never run; 5
-    accepted, no red but those somebody signed for in --accepted; 3 usage.
+    0 covered, every blocking check asked about green; 1 uncovered, at least one red or
+    never_run; 5 accepted, no red but those somebody signed for in --accepted; 3 usage.
 
     The answer is coverage and not authorship: any program of the same user can write such a
     file. Whoever merges runs the gate on the merged tree, or takes only envelopes a judge

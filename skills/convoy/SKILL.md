@@ -320,14 +320,14 @@ when check names chose what ran; `outcome` and `exit_code` speak for those alone
 pin_failed, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
 `pin_failed` (a pinned file changed, so the command did not run and the red is not about the
 work), `detail` (the failure tail a repair can be briefed with), and the record of what
-ran: `command` (the check's `run`), `definition` (a digest of what the file says the check is),
-`env_names` (the names the file set, never a value), `duration_s` (wall seconds, `null` for a
-command that did not run), `output_tail` (the labelled, bounded tails of its output, kept on a pass as
-on a red), `output_truncated` (that tail leaves output out: read the file instead) and
-`output_path` (the file with all of it, or `null`); the list is capped at
-50 with a `truncated` report), `log_dir` (the run's folder, outside the workspace and never
-deleted by convoy, or `null`: those files under `checks/`, `results.jsonl` with every finished
-check and `envelope.json`; see
+ran: `command` (the check's `run`), `definition` (a digest of its `run`, `independent`, `asset`,
+`pins` and environment names), `env_names` (the names the file set, never a value), `duration_s`
+(wall seconds, `null` for a command that did not run), `output_tail` (the labelled, bounded tails of
+its output, kept on a pass as on a red), `output_truncated` (that tail leaves output out: read the
+file instead) and `output_path` (the file with all of it, or `null`); the list is capped at 50 with
+a `truncated` report), `log_dir` (the run's folder, outside the workspace and never deleted by
+convoy, or `null`: those files under `checks/`, `results.jsonl` with every finished check and
+`envelope.json`; see
 [docs/design/02-formats.md](../../docs/design/02-formats.md)), `blocking_red`,
 `independent_red`, `repair_brief` (the failing-checks section ready to append to an
 implementer's brief — the same text convoy briefs its own fix spawn with, `''` when the
@@ -536,15 +536,16 @@ nothing else, the brief's first line says so: dispatch a fix only when the imple
 file, to put it back as it was. `convoy_version` names the
 engine that judged, which is what makes a stored verdict still interpretable once the shape grows.
 
-**Which checks a tree has passed.** `convoy verify [SERIES] --results DIR` (CLI) reads the envelopes
-gates left under a folder and says, for the tree of a commit (`--commit`, default `HEAD`), which
-blocking checks passed: exit 0 `covered`, 1 `uncovered` (one is red or never ran), 5 `accepted` (the
-only reds are ones somebody signed for in `--accepted FILE`; `--pass-accepted` makes it 0), 3 `usage`.
-So gate committed work, with `--log-dir` under one folder, and ask from the folder that was gated: a
-result on a changed tree, of another folder, or of a check whose `run` changed since, does not
-count. It is coverage, not authorship: any program of the same user can write such a file, the
-acceptance file too, so whoever merges runs the gate on the merged tree or takes only envelopes a
-judge wrote where the implementer cannot. Rules and report:
+**Which checks a tree has passed.** `convoy verify [SERIES] --results DIR` (CLI) says from the
+envelopes under a folder which blocking checks the tree of a commit (`--commit`, default `HEAD`)
+passed: exit 0 `covered`, 1 `uncovered` (one is `red` or `never_run`), 5 `accepted` (no red but
+those signed for in `--accepted FILE`; `--pass-accepted` makes it 0), 3 `usage`. So gate committed
+work, with `--log-dir` under one folder, and ask from the folder that was gated: a result on a
+changed tree, of another folder, of a check whose `run` changed since, or whose command did not run
+(a failed pin) does not count, red or green. A changed timeout, environment value or tool goes
+unnoticed. It is coverage, not authorship: any program of the same user can write such a file, the
+acceptance file too, so whoever merges gates the merged tree or takes only envelopes a judge wrote
+where the implementer cannot. Rules and report:
 [docs/design/02-formats.md](../../docs/design/02-formats.md).
 
 Some rules differ from a run, all deliberate, with one thread: a gate-only caller
