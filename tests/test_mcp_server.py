@@ -1499,6 +1499,7 @@ def _env_project(root: Path, env: str) -> Path:
 
 
 def test_convoy_gate_runs_no_command_of_an_untrusted_file_with_env(tmp_path: Path) -> None:
+    """Guards that ``[env]`` opens no way past the trust a discovered file needs."""
     project = _env_project(tmp_path / 'proj', f'TOKEN = "{_PLANTED}"')
 
     result = asyncio.run(srv.convoy_gate(workspace=str(project)))

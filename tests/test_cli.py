@@ -10,6 +10,7 @@ point of the verb is what it does to a dirty working tree, which a stubbed ``Git
 demonstrate. It drives git only — never a spawn.
 """
 
+import ast
 import json
 import os
 import re
@@ -2636,7 +2637,7 @@ def test_gate_applies_the_env_of_the_untrusted_spec_it_discovers(tmp_path: Path)
         f'TOKEN = "{_PLANTED}\\u0000"',
         f'TOKEN = "{_PLANTED}${{HOME}}"',
         f'TOKEN = "{_PLANTED}${{CONVOY_ABSENT}}"',
-        f'TOKEN = "{_PLANTED}"\ntoken = "{_PLANTED}"',
+        f'TOKEN = "{_PLANTED}"\ntoken = "{_PLANTED}-other"',
     ],
 )
 def test_a_refused_env_value_is_in_no_output_of_gate_or_validate(tmp_path: Path, env: str) -> None:
@@ -2658,7 +2659,46 @@ def test_a_refused_env_value_is_in_no_output_of_gate_or_validate(tmp_path: Path,
         result = runner.invoke(cli.app, [*arguments, '--workspace', str(tmp_path)])
         assert result.exit_code == EXIT_USAGE, arguments
         assert _PLANTED not in result.output, arguments
+        # The refusal of the table itself, not of the series around it at pre-flight.
+        assert '[env]' in result.output, arguments
+        assert 'problem(s) found' not in result.output, arguments
     assert _PLANTED not in gated.stdout + gated.stderr
+
+
+_REFUSED_GATE = '[series]\nid = "g"\n\n[[checks]]\nname = "a"\nrun = "x"\nblocking = "yes"\n'
+
+
+@pytest.mark.parametrize(
+    'extra',
+    ['', '\n[paths]\nprompts = "p"\noutputs = "o"\n', '\n[review]\nmax_fix_attempts = 0\n'],
+)
+def test_validate_of_checks_without_branches_or_prs_gives_the_gate_loader_s_reason(
+    tmp_path: Path, extra: str
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_REFUSED_GATE + extra, encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '--workspace', str(tmp_path)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert "'blocking' must be a boolean" in result.output
+    assert 'branches' not in result.output
+
+
+def test_validate_of_checks_beside_a_series_table_is_still_no_passing_gate(
+    tmp_path: Path,
+) -> None:
+    """Guards that a file the gate would load, with a table only a series has, stays a broken
+    series."""
+    series_file = tmp_path / 'series.toml'
+    text = _REFUSED_GATE.replace('"yes"', 'true') + '\n[paths]\nprompts = "p"\noutputs = "o"\n'
+    series_file.write_text(text, encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '--workspace', str(tmp_path)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert 'branches' in result.output
+    assert 'gate-only' not in result.output
 
 
 def test_run_refuses_a_value_the_system_cannot_encode_before_anything_runs(
@@ -2689,7 +2729,22 @@ def test_run_refuses_a_value_the_system_cannot_encode_before_anything_runs(
 
 
 def test_a_traceback_of_the_cli_would_show_no_local_values() -> None:
+    """Guards the app as built with the typer installed here; what convoy asks of every version
+    is held below."""
     assert cli.app.pretty_exceptions_show_locals is False
+
+
+def test_the_cli_asks_typer_for_no_local_values_in_a_traceback() -> None:
+    """Read from the source, since an installed default could hide that convoy asks for
+    nothing."""
+    tree = ast.parse(Path(cli.__file__).read_text(encoding='utf-8'))
+    [app] = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == 'typer.Typer'
+    ]
+    asked = [ast.unparse(keyword) for keyword in app.keywords]
+    assert 'pretty_exceptions_show_locals=False' in asked
 
 
 def test_validate_says_nothing_of_a_phase_the_gate_knows_from_prs(tmp_path: Path) -> None:

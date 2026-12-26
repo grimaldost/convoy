@@ -421,16 +421,24 @@ _TEXT = st.text(
     max_size=12,
 )
 _CHECK_TEXT = _TEXT.filter(lambda text: '${' not in text)
-# A check's environment: names in the file's own alphabet, no two differing only in case, and
-# values of any text a TOML string holds. ``${...}`` is left out for the reason ``run`` has.
+# A check's environment: names in the file's own alphabet and values of any text a TOML string
+# holds, some of them written twice in two cases with one value. ``${...}`` is left out for the
+# reason ``run`` has, and ``path`` so that no ``PATH`` drawn names itself.
 _ENV_NAME = st.from_regex(r'[A-Za-z_][A-Za-z0-9_]{0,8}', fullmatch=True)
 _ENV_VALUE = st.text(
     alphabet=st.characters(blacklist_categories=('Cs',), blacklist_characters='\x00'),
     max_size=12,
-).filter(lambda text: '${' not in text)
+).filter(lambda text: '${' not in text and 'path' not in text.lower())
 _ENV = st.lists(
-    st.tuples(_ENV_NAME, _ENV_VALUE), max_size=4, unique_by=lambda pair: pair[0].upper()
-).map(dict)
+    st.tuples(_ENV_NAME, _ENV_VALUE, st.booleans()),
+    max_size=4,
+    unique_by=lambda row: row[0].upper(),
+).map(
+    lambda rows: {
+        **{name: value for name, value, _ in rows},
+        **{name.swapcase(): value for name, value, twice in rows if twice},
+    }
+)
 _TOOL_LIST = st.lists(_TEXT, max_size=4).map(tuple)
 # Budgets must be strictly positive (load_series rejects <= 0), so keep the strategy above 0.
 _MONEY = st.floats(min_value=0.001, max_value=1000, allow_nan=False, allow_infinity=False)
@@ -1138,7 +1146,7 @@ def test_a_check_s_name_in_another_case_drops_the_file_s_entry(load: Callable) -
 @pytest.mark.parametrize('load', _LOADERS)
 @pytest.mark.parametrize('where', ['top', 'check'])
 def test_two_names_of_one_table_differing_in_case_are_refused(load: Callable, where: str) -> None:
-    pairs = f'Path = "{_SECRET}", PATH = "{_SECRET}"'
+    pairs = f'Path = "{_SECRET}-one", PATH = "{_SECRET}-two"'
     if where == 'top':
         text = _with_env(tail=f'\n[env]\n{pairs.replace(", ", chr(10))}\n')
     else:
@@ -1149,7 +1157,31 @@ def test_two_names_of_one_table_differing_in_case_are_refused(load: Callable, wh
     assert "'Path'" in message
     assert "'PATH'" in message
     assert 'differ only in case' in message
+    assert 'different values' in message
     assert _SECRET not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+@pytest.mark.parametrize('where', ['top', 'check'])
+def test_two_names_of_one_table_with_one_value_are_both_kept(load: Callable, where: str) -> None:
+    """``http_proxy`` with ``HTTP_PROXY``. The values are compared as the process would get them."""
+    pairs = 'http_proxy = "${CONVOY_PROXY}", HTTP_PROXY = "proxy:1"'
+    if where == 'top':
+        text = _with_env(tail=f'\n[env]\n{pairs.replace(", ", chr(10))}\n')
+    else:
+        text = _with_env(check=f'env = {{ {pairs} }}')
+
+    check = load(text, env={'CONVOY_PROXY': 'proxy:1'}).checks[0]
+
+    assert dict(check.env) == {'HTTP_PROXY': 'proxy:1', 'http_proxy': 'proxy:1'}
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_between_the_tables_a_name_in_another_case_stays_when_the_value_is_the_same(
+    load: Callable,
+) -> None:
+    text = _with_env(check='env = { HTTP_PROXY = "p" }', tail='\n[env]\nhttp_proxy = "p"\n')
+    assert _envs(load(text)) == [{'HTTP_PROXY': 'p', 'http_proxy': 'p'}, {'http_proxy': 'p'}]
 
 
 @pytest.mark.parametrize('load', _LOADERS)
@@ -1279,16 +1311,151 @@ def test_an_unset_convoy_reference_names_the_variable_and_no_more(load: Callable
 
 
 @pytest.mark.parametrize('load', _LOADERS)
-def test_a_convoy_value_with_shell_syntax_is_refused_without_being_quoted(load: Callable) -> None:
+@pytest.mark.parametrize('syntax', ['"', "'", '`', '$', '&', '|', '<', '>', '\n'])
+def test_a_convoy_value_with_shell_syntax_is_refused_without_being_quoted(
+    load: Callable, syntax: str
+) -> None:
     text = _with_env(check='env = { TOKEN = "${CONVOY_DIR}" }')
     with pytest.raises(SpecError) as refused:
-        load(text, env={'CONVOY_DIR': f'{_SECRET};rm'})
+        load(text, env={'CONVOY_DIR': f'{_SECRET}{syntax}rm'})
     message = str(refused.value)
     assert 'TOKEN' in message
     assert '${CONVOY_DIR}' in message
     assert 'shell syntax' in message
     assert 'into a command' not in message  # an env value goes into no command
     assert _SECRET not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_convoy_list_of_folders_is_taken_in_env_and_not_in_run_or_asset(load: Callable) -> None:
+    """``;`` separates the folders of a list on Windows; a command would read it as its own."""
+    env = {'CONVOY_DIRS': r'C:\tools;C:\more'}
+
+    check = load(_with_env(check='env = { PATH = "${CONVOY_DIRS}" }'), env=env).checks[0]
+
+    assert check.env['PATH'] == r'C:\tools;C:\more'
+    for text in (
+        VALID_TOML.replace('run = "python -m pytest -q"', 'run = "tool ${CONVOY_DIRS}"'),
+        _with_env(check='asset = "${CONVOY_DIRS}"'),
+    ):
+        with pytest.raises(SpecError, match='shell syntax'):
+            load(text, env=env)
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_a_reference_never_reads_a_name_that_env_sets(load: Callable) -> None:
+    """Guards that ``${CONVOY_*}`` in ``run``, ``asset`` and ``env`` reads convoy's own
+    environment alone, so a file cannot point a check at another oracle through ``[env]``."""
+    check = 'env = { PROBE = "${CONVOY_ORACLES}/x" }\nasset = "${CONVOY_ORACLES}/z"'
+    text = _with_env(check=check, tail='\n[env]\nCONVOY_ORACLES = "/file"\n').replace(
+        'run = "python -m pytest -q"', 'run = "python ${CONVOY_ORACLES}/y"'
+    )
+
+    loaded = load(text, env={'CONVOY_ORACLES': '/host'}).checks[0]
+
+    assert (loaded.env['PROBE'], loaded.run, loaded.asset) == (
+        '/host/x',
+        'python /host/y',
+        '/host/z',
+    )
+    for only in ('env', 'asset', 'run'):
+        referring = {
+            'env': _with_env(check='env = { PROBE = "${CONVOY_ORACLES}" }'),
+            'asset': _with_env(check='asset = "${CONVOY_ORACLES}"'),
+            'run': VALID_TOML.replace(
+                'run = "python -m pytest -q"', 'run = "python ${CONVOY_ORACLES}"'
+            ),
+        }[only] + '\n[env]\nCONVOY_ORACLES = "/file"\n'
+        with pytest.raises(SpecError, match='not set'):
+            load(referring, env={})
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+@pytest.mark.parametrize(
+    ('name', 'value'),
+    [
+        ('PATH', f'/{_SECRET}:$PATH'),
+        ('PATH', f'/{_SECRET}:${{PATH}}'),
+        ('Path', f'{_SECRET};%PATH%'),
+        ('path', f'$path:/{_SECRET}'),
+        ('PATH', '${CONVOY_LIST}'),
+    ],
+)
+def test_a_path_that_means_to_extend_itself_is_refused(
+    load: Callable, name: str, value: str
+) -> None:
+    env = {'CONVOY_LIST': f'{_SECRET};%Path%'}
+    for where, text in (
+        ('[env]', _with_env(tail=f"\n[env]\n{name} = '{value}'\n")),
+        ('[[checks]][0].env', _with_env(check=f"env = {{ {name} = '{value}' }}")),
+    ):
+        with pytest.raises(SpecError) as refused:
+            load(text, env=env)
+        message = str(refused.value)
+        assert f'{where}: {name!r}' in message
+        assert 'replaces PATH whole' in message
+        assert 'run' in message
+        assert ("of check 'suite'" in message) is (where != '[env]')
+        assert _SECRET not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_what_only_looks_like_a_path_of_itself_loads(load: Callable) -> None:
+    text = _with_env(
+        check="env = { PATH = '/a:$PATHEXT:%PATHEXT%', MANPATH = '$PATH:%PATH%' }",
+    )
+    assert load(text).checks[0].env['MANPATH'] == '$PATH:%PATH%'
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_on_linux_a_variable_too_long_to_pass_is_refused_when_the_file_loads(
+    load: Callable, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Name, ``=``, value and the closing NUL in 131072 bytes pass; one byte more does not."""
+    monkeypatch.setattr(spec_module.sys, 'platform', 'linux')
+    fits = 'q' * (131_072 - 3)
+    assert load(_with_env(tail=f'\n[env]\nT = "{fits}"\n')).checks[0].env['T'] == fits
+    two_bytes_each = '\u00e9' * 65_535
+    for value in (f'{fits}q', two_bytes_each):
+        for where, text in (
+            ('[env]', _with_env(tail=f'\n[env]\nT = "{value}"\n')),
+            ('[[checks]][0].env', _with_env(check=f'env = {{ T = "{value}" }}')),
+        ):
+            with pytest.raises(SpecError) as refused:
+                load(text)
+            message = str(refused.value)
+            assert f"{where}: 'T'" in message
+            assert 'too long' in message
+            assert 'qqqq' not in message
+            assert '\u00e9' not in message
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_elsewhere_a_long_variable_loads(load: Callable, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guards that the limit is Linux's alone."""
+    monkeypatch.setattr(spec_module.sys, 'platform', 'win32')
+    long = 'q' * 200_000
+    assert load(_with_env(tail=f'\n[env]\nT = "{long}"\n')).checks[0].env['T'] == long
+
+
+@pytest.mark.parametrize('load', _LOADERS)
+def test_env_under_series_is_told_with_where_it_is_read(load: Callable) -> None:
+    text = VALID_TOML.replace('version = "1"\n', f'version = "1"\nenv = {{ T = "{_SECRET}" }}\n')
+    loaded = load(text)
+    advisories = (
+        loaded.advisories
+        if isinstance(loaded, spec_module.GateSpec)
+        else spec_module.unread_key_advisories(text)
+    )
+
+    [told] = advisories
+
+    assert (told.kind, told.where) == ('spec', '[series]')
+    assert "'env'" in told.message
+    assert '[env]' in told.message
+    assert '[[checks]]' in told.message
+    assert _SECRET not in told.message
+    assert dict(loaded.checks[0].env) == {}
 
 
 @pytest.mark.parametrize('load', _LOADERS)
@@ -1319,6 +1486,8 @@ def test_a_value_the_system_cannot_encode_is_refused_when_the_file_loads(
 
 
 def test_a_toml_error_on_an_env_line_does_not_quote_the_value() -> None:
+    """Guards what the TOML reader does today: its error is wrapped as it stands, so a reader
+    that quoted the line would put a value in the message."""
     for line in (f'TOKEN = "{_SECRET}', f'TOKEN = {_SECRET}', f'TOKEN = "{_SECRET}" x'):
         for load in _LOADERS:
             with pytest.raises(SpecError) as refused:

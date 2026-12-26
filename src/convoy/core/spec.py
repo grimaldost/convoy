@@ -12,6 +12,7 @@ check's asset out-of-tree) lives elsewhere.
 import difflib
 import os
 import re
+import sys
 import tomllib
 from collections.abc import ItemsView, Iterator, KeysView, Mapping, Sequence, Set
 from dataclasses import dataclass, field, replace
@@ -594,9 +595,19 @@ _ENV_REF = re.compile('[$][{]([A-Za-z_][A-Za-z0-9_]*)[}]')
 # What an expanded value may not carry into a command a shell will read: quotes, the
 # shell's own expansion and control characters. A value is a path, not syntax.
 _SHELL_SYNTAX = re.compile('[\x00-\x1f"\'`$;&|<>]')
+# The same for a value of ``env``, which no shell reads as it is set, less ``;``: it separates
+# the folders of a list on Windows.
+_ENV_VALUE_SYNTAX = re.compile('[\x00-\x1f"\'`$&|<>]')
 
 
-def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
+def expand_env(
+    value: str,
+    env: Mapping[str, str],
+    where: str,
+    key: str,
+    *,
+    refused: re.Pattern[str] = _SHELL_SYNTAX,
+) -> str:
     """Expand ``${CONVOY_*}`` references in a check's ``run``, ``asset`` or ``env`` from *env*.
 
     Only the braced form of a ``CONVOY_``-prefixed name expands; ``$NAME`` and ``%NAME%``
@@ -608,7 +619,7 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
     machine's path into the spec. An unset name is a ``SpecError`` naming the field and
     the variable, and so is a value carrying shell syntax (quotes, ``$``, ``;`` and the
     like): the expansion is textual, into a string a shell reads or may read, so the value must
-    be a path and nothing more.
+    be a path and nothing more. *refused* is that syntax; a value of ``env`` takes ``;``.
     """
 
     def _resolve(match: re.Match[str]) -> str:
@@ -622,7 +633,7 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
                 f'{where}: {key!r} references ${{{name}}}, which is not set in the environment'
             )
         resolved = env[name]
-        if _SHELL_SYNTAX.search(resolved):
+        if refused.search(resolved):
             raise SpecError(
                 f'{where}: {key!r}: ${{{name}}} carries shell syntax, which no expanded value '
                 f'may hold'
@@ -636,6 +647,10 @@ def expand_env(value: str, env: Mapping[str, str], where: str, key: str) -> str:
 _ENV_NAME = re.compile('[A-Za-z_][A-Za-z0-9_]*')
 # Any ``${...}``, so that one which is not a ``${CONVOY_*}`` reference is seen.
 _ANY_REFERENCE = re.compile('[$][{]([^}]*)[}]')
+# ``PATH`` named inside a ``PATH``, in the forms a shell would expand and convoy does not.
+_PATH_OF_ITSELF = re.compile(r'\$\{PATH\}|\$PATH(?![A-Za-z0-9_])|%PATH%', re.IGNORECASE)
+# What Linux passes in one variable at most: name, ``=``, value and the closing NUL, in bytes.
+_LINUX_VARIABLE_BYTES = 131_072
 
 
 def _encodable(value: str) -> bool:
@@ -652,15 +667,30 @@ def _encodable(value: str) -> bool:
     return True
 
 
+def _refuse_a_path_of_itself(name: str, value: str, who: str) -> None:
+    """Refuse a ``PATH`` that means to add to the host's, which it would replace instead."""
+    if name.upper() == 'PATH' and _PATH_OF_ITSELF.search(value):
+        raise SpecError(
+            f'{who} holds a reference to PATH, which is not expanded there: the file replaces '
+            'PATH whole, so extend it in run'
+        )
+
+
 def _parse_env(
-    data: Mapping[str, Any], env: Mapping[str, str], where: str, table: str
+    data: Mapping[str, Any],
+    env: Mapping[str, str],
+    where: str,
+    table: str,
+    check: str | None = None,
 ) -> dict[str, str]:
     """The ``env`` table of *data*, checked and expanded; ``{}`` when it has none.
 
-    *table* is what the file calls it, for messages. A value may be a secret, so no message
-    quotes one or a part of one: it names the key and what is wrong, and at most the name of a
-    ``CONVOY_`` variable. Any other ``${...}`` is refused, not left to stand as ``run`` leaves
-    the forms a shell reads, and not quoted, since it may be part of a secret.
+    *table* is what the file calls it, for messages, and *check* the name of the check it is
+    on. A value may be a secret, so no message quotes one or a part of one: it names the key
+    and what is wrong, and at most the name of a ``CONVOY_`` variable. Any other ``${...}`` is
+    refused, not left to stand as ``run`` leaves the forms a shell reads, and not quoted, since
+    it may be part of a secret. Two names that differ only in case are one variable on Windows,
+    so they are taken with one value and refused with two, on every platform.
     """
     if 'env' not in data:
         return {}
@@ -670,34 +700,46 @@ def _parse_env(
             f'{where}: {"env"!r} must be a table of name = "value", got {type(values).__name__}'
         )
     parsed: dict[str, str] = {}
-    spelled: dict[str, str] = {}
+    spelled: dict[str, tuple[str, str]] = {}
     for name, value in cast('Mapping[str, Any]', values).items():
         if not _ENV_NAME.fullmatch(name):
             raise SpecError(
                 f'{table}: {name!r} is not a variable name: ASCII letters, digits and _, '
                 'not starting with a digit'
             )
-        other = spelled.setdefault(name.upper(), name)
-        if other != name:
-            raise SpecError(
-                f'{table}: {other!r} and {name!r} differ only in case; Windows reads them as '
-                'one variable, so keep one'
-            )
+        who = f'{table}: {name!r}' + ('' if check is None else f' of check {ascii(check)}')
         if not isinstance(value, str):
             raise SpecError(f'{table}: {name!r} must be a string, got {type(value).__name__}')
         if '\x00' in value:
             raise SpecError(
                 f'{table}: {name!r} holds a NUL character, which no environment variable can'
             )
+        # Before the references are looked at, so that ``${PATH}`` is told what to do instead,
+        # and again after, for what a ``${CONVOY_*}`` variable brought in.
+        _refuse_a_path_of_itself(name, value, who)
         for inside in _ANY_REFERENCE.findall(value):
             if not (_ENV_NAME.fullmatch(inside) and inside.startswith('CONVOY_')):
                 raise SpecError(
                     f'{table}: {name!r} holds a reference that is not expanded; only '
                     '${CONVOY_*} variables are'
                 )
-        expanded = expand_env(value, env, table, name)
+        expanded = expand_env(value, env, table, name, refused=_ENV_VALUE_SYNTAX)
+        _refuse_a_path_of_itself(name, expanded, who)
         if not _encodable(expanded):
             raise SpecError(f'{table}: {name!r} cannot be written in the encoding of this system')
+        # Found at load for the reason ``_encodable`` is: the check could not start.
+        size = len(os.fsencode(name)) + len(os.fsencode(expanded)) + 2
+        if sys.platform == 'linux' and size > _LINUX_VARIABLE_BYTES:
+            raise SpecError(
+                f'{who} is too long for Linux, which passes at most {_LINUX_VARIABLE_BYTES} '
+                'bytes in one variable, its name, = and closing NUL included'
+            )
+        other, held = spelled.setdefault(name.upper(), (name, expanded))
+        if held != expanded:
+            raise SpecError(
+                f'{table}: {other!r} and {name!r} differ only in case and hold different '
+                'values; Windows reads them as one variable, so give one value or keep one name'
+            )
         parsed[name] = expanded
     return parsed
 
@@ -705,11 +747,12 @@ def _parse_env(
 def _merged_env(shared: Mapping[str, str], own: Mapping[str, str]) -> dict[str, str]:
     """A check's ``env`` over the file's ``[env]``.
 
-    A name the check repeats in another case drops the file's entry, on every platform, so that
-    one file gives a check the same variables everywhere.
+    A name the check repeats in another case with another value drops the file's entry, on
+    every platform, so that one file gives a check the same variables everywhere. With the same
+    value both stay.
     """
-    taken = {name.upper() for name in own}
-    kept = {name: value for name, value in shared.items() if name.upper() not in taken}
+    said = {name.upper(): value for name, value in own.items()}
+    kept = {name: value for name, value in shared.items() if said.get(name.upper(), value) == value}
     return {**kept, **own}
 
 
@@ -732,15 +775,18 @@ def _parse_check(
         # nothing. Reject at load, like the other never-blank spec values.
         if not phase.strip():
             raise SpecError(f'{where}: {"phases"!r} entries must be non-empty')
+    name = _require_str(data, 'name', where)
+    run = expand_env(_require_str(data, 'run', where), env, where, 'run')
+    own = _parse_env(data, env, where, f'{where}.env', check=name)
     return Check(
-        name=_require_str(data, 'name', where),
-        run=expand_env(_require_str(data, 'run', where), env, where, 'run'),
+        name=name,
+        run=run,
         blocking=blocking,
         independent=independent,
         asset='' if asset is None else asset,
         repair_hint='' if repair_hint is None else repair_hint,
         phases=phases,
-        env=CheckEnv(_merged_env(shared, _parse_env(data, env, where, f'{where}.env'))),
+        env=CheckEnv(_merged_env(shared, own)),
     )
 
 
@@ -1040,6 +1086,20 @@ def _unread_keys(data: Mapping[str, Any]) -> tuple[Advisory, ...]:
         )
         what = f'top-level {"table" if is_table else "key"}'
         found.append(_unread('top level', what, name, _KNOWN_TOP_LEVEL_KEYS))
+    series = data.get('series')
+    if isinstance(series, Mapping) and 'env' in series:
+        # Said although no other key of [series] is looked at: written under ``id``, a table
+        # of variables reads as set, and nothing is.
+        found.append(
+            Advisory(
+                kind='spec',
+                where='[series]',
+                message=(
+                    "convoy does not read the key 'env' there: it reads the top-level [env] "
+                    'table and the env of a [[checks]] table'
+                ),
+            )
+        )
     for table in data.get('checks', ()):
         where = f'[[checks]] {table["name"]!r}'
         found.extend(
@@ -1068,8 +1128,9 @@ def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
 
     *text* is a file a loader has accepted. Keys inside any other table (``[series]``,
     ``[branches]``, ``[paths]``, ``[governance]``, ``[review]``, ``[[prs]]``) are not looked
-    at here. A gate spec carries the same list (``GateSpec.advisories``); this is for a
-    caller of :func:`load_series`, which keeps it off the series and so off a run's report.
+    at here, except ``env`` under ``[series]``. A gate spec carries the same list
+    (``GateSpec.advisories``); this is for a caller of :func:`load_series`, which keeps it off
+    the series and so off a run's report.
     """
     return _unread_keys(tomllib.loads(text))
 

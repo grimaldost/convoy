@@ -1267,6 +1267,59 @@ def test_each_entry_names_what_the_file_set_sorted_by_code_point(tmp_path: Path)
     assert [entry['env_names'] for entry in envelope['checks']] == [['Z', '_c', 'a', 'b'], []]
 
 
+_ONE_CHECK = '[[checks]]\nname = "a"\nrun = "exit 0"\nblocking = true\n'
+
+
+def test_each_entry_names_every_spelling_the_file_wrote(tmp_path: Path) -> None:
+    spec = load_gate_spec(
+        '[series]\nid = "s"\n[env]\nhttp_proxy = "p"\nHTTP_PROXY = "p"\n' + _ONE_CHECK
+    )
+
+    [entry] = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))['checks']
+
+    assert entry['env_names'] == ['HTTP_PROXY', 'http_proxy']
+
+
+def test_a_check_s_bash_is_looked_for_on_the_path_the_file_sets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The advisory says which kind of folder the file's ``PATH`` leads to, and quotes none."""
+    folder = f'C:/{_PLANTED}/Microsoft/WindowsApps'
+    _pin_host(monkeypatch, windows=True, bash='D:/Git/bin/bash.exe')
+    asked: list[tuple[str, str | None]] = []
+
+    def which(name: str, path: str | None = None) -> str:
+        asked.append((name, path))
+        return f'{path}/bash.exe'
+
+    monkeypatch.setattr(gate_service.shutil, 'which', which)
+    spec = load_gate_spec(f'[series]\nid = "s"\n[env]\nPath = "{folder}"\n' + _ONE_CHECK)
+
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+
+    assert asked == [('bash', folder)]
+    [told] = envelope['advisories']
+    assert (told['kind'], told['where']) == ('shell', 'bash')
+    assert "check 'a'" in told['message']
+    assert 'WindowsApps' in told['message']
+    assert _PLANTED not in json.dumps(envelope)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows finds bash.exe by the name bash')
+def test_a_path_that_leads_to_a_system32_bash_is_advised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / 'Windows' / 'System32'
+    folder.mkdir(parents=True)
+    (folder / 'bash.exe').write_bytes(b'')
+    _pin_host(monkeypatch, windows=True, bash='D:/Git/bin/bash.exe')
+    spec = load_gate_spec(f'[series]\nid = "s"\n[env]\nPATH = \'{folder}\'\n' + _ONE_CHECK)
+
+    [told] = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))['advisories']
+
+    assert 'System32' in told['message']
+
+
 def test_no_env_value_reaches_the_envelope_the_record_or_stderr(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

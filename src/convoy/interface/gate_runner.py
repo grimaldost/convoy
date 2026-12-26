@@ -60,10 +60,16 @@ def gate_env(
     sets stands. Everything else is inherited unchanged: a check legitimately needs ``PATH``,
     the platform variables, and whatever the repo's own tooling reads. Windows reads names
     without case, so there a file's name replaces the host's in any case instead of standing
-    beside it; on POSIX the two are two variables. Defaults to ``os.environ`` and this
-    platform, and takes both so the behaviour is testable without changing either.
+    beside it, and of two spellings the file writes with one value the first is given; on POSIX
+    they are two variables. Defaults to ``os.environ`` and this platform, and takes both so the
+    behaviour is testable without changing either.
     """
     source = os.environ if environ is None else environ
+    if windows:
+        spelled: dict[str, tuple[str, str]] = {}
+        for name, value in set_by_file.items():
+            spelled.setdefault(name.upper(), (name, value))
+        set_by_file = dict(spelled.values())
     taken = {name.upper() for name in set_by_file} if windows else frozenset()
     kept = {
         key: value

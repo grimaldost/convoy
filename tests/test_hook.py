@@ -1866,6 +1866,31 @@ def test_the_hook_refuses_a_bad_env_value_without_quoting_it(tmp_path: Path) -> 
     assert _PLANTED not in json.dumps(result.record)
 
 
+def test_the_hook_s_log_names_what_the_file_set_for_each_check(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    sets = _check('sets', _OK) + f'env = {{ TOKEN = "{_PLANTED}" }}\n'
+    _project(root, sets, _check('other', _OK))
+
+    result = decide(_payload(root), _env_trusting(tmp_path, root))
+
+    assert result.record is not None
+    assert [check['env_names'] for check in result.record['checks']] == [['TOKEN'], []]
+    assert _PLANTED not in json.dumps(result.record)
+
+
+def test_the_hook_s_log_of_a_file_without_env_is_as_it_was(tmp_path: Path) -> None:
+    """Guards that a file with none of the environment keys is logged as before."""
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+
+    result = decide(_payload(root), _env_trusting(tmp_path, root))
+
+    assert result.record is not None
+    assert [sorted(check) for check in result.record['checks']] == [
+        ['blocking', 'detail', 'exit_code', 'independent', 'name', 'passed', 'timed_out']
+    ]
+
+
 @pytest.mark.parametrize('retry', [False, True])
 def test_a_phase_only_prs_declares_still_runs_the_unscoped_suite(
     tmp_path: Path, retry: bool

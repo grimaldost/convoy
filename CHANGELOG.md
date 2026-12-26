@@ -20,15 +20,20 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   cache variable could change a verdict with no place in the series to fix it, and the envelope
   named `LANG` alone. A top-level `[env]` table and an `env` table on a check, string values, are
   now set over the host's environment in that order, the check's winning, by `run` and `gate`
-  alike. `${CONVOY_*}` expands in a value as in `run`; a name that is not an ASCII identifier,
-  a NUL, any other `${...}`, a value the system cannot encode, and two names of one table that
-  differ only in case are refused when the file loads, and no message quotes a value. On Windows
-  a file's name replaces the host's in any case, and the WSL `bash` advisory, which speaks from
-  the host's `PATH`, is not given when every selected check sets its own. Each
-  check entry gains `env_names`, the sorted names the file set, and `environment` gains `lc_all`
-  and `lc_ctype`. Values appear in no envelope field or record file; what a command prints is
-  its own, so keep no secret in the file. A file that already carried an `env` table, ignored until
-  now, has it applied, or refused when it is not as above. An earlier convoy ignores it.
+  alike. The tables set and never remove. `${CONVOY_*}` expands in a value as in `run`, except
+  that `;` is taken. Refused when the file loads, with no message quoting a value: a name that is
+  not an ASCII identifier, a NUL, any other `${...}`, a `PATH` that names itself (the file
+  replaces it whole; extend it in `run`), a value the system cannot encode or, on Linux, a
+  variable over 131072 bytes, and two names that differ only in case with two values (with one
+  value both are kept, and Windows is given one). On Windows a file's name replaces the host's in
+  any case, and the WSL `bash` advisory is judged by the `PATH` each check runs with. Each check
+  entry gains `env_names`, the sorted names the file set, the hook's log gains it for a file that
+  sets any, and `environment` gains `lc_all` and `lc_ctype`. `env` under `[series]` is told as
+  unread, and `convoy validate` gives the gate loader's reason for a file with `[[checks]]` and
+  neither `[branches]` nor `[[prs]]`. Values appear in no envelope field or record file; what a
+  command prints is its own, so keep no secret in the file. A file that already carried an `env`
+  table, ignored until now, has it applied, or refused when it is not as above. An earlier convoy
+  ignores it.
 - **(consumer-affecting) A check can hold from one phase on, and a gate can run chosen checks
   (CONV-B85).** A check that should hold from one PR onward had to list every later phase, a
   list that drifted as PRs were added. `phases_from = "<phase>"` on a `[[checks]]` table now

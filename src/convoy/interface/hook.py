@@ -520,6 +520,8 @@ def _verdict_record(
     verdict = outcome.verdict
     results = verdict.results
     passed = sum(1 for result in results if result.passed)
+    # Names, never values; and a file that sets no variable is logged as it was before.
+    sets_env = any(result.check.env for result in results)
     return _record(
         payload,
         outcome='blocked' if verdict.blocking_red else 'completed',
@@ -537,6 +539,7 @@ def _verdict_record(
                 'exit_code': result.exit_code,
                 'timed_out': result.timed_out,
                 'detail': result.detail,
+                **({'env_names': sorted(result.check.env)} if sets_env else {}),
             }
             for result in results
         ],

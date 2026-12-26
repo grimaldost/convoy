@@ -515,8 +515,8 @@ async def convoy_gate(
     ran under and the host's ``bash``, ``LANG``, ``LC_ALL`` and ``LC_CTYPE``), ``advisories``
     (located ``{kind, where, message}`` items; a
     ``spec`` one for each top-level name or check key convoy does not read; on Windows ``shell``
-    advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
-    ``PATH``) and for a check opening with ``sh ``,
+    advisories for a ``bash`` that is the WSL launcher (judged by the ``PATH`` each check runs
+    with) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; and a ``record`` advisory when the run's folder is absent or lacks a
     file), ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
     UTC) and ``head`` (the workspace's ``HEAD`` commit at gate time, ``null`` outside git; not a

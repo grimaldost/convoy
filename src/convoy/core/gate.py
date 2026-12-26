@@ -9,8 +9,9 @@ red is still a red. All command execution lives in the shell runner
 (``convoy.interface.gate_runner``); this module never touches the filesystem.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from convoy.core.advisory import Advisory
 from convoy.core.spec import PR, Check
@@ -238,20 +239,43 @@ def _wsl_bash_folder(path: str) -> str | None:
     return None
 
 
+def path_set_by_file(check: Check) -> str | None:
+    """The ``PATH`` the file sets for *check*, in any spelling; ``None`` when it sets none."""
+    return next((value for name, value in check.env.items() if name.upper() == 'PATH'), None)
+
+
+def _wsl_bash_advisory(subject: str, folder: str) -> Advisory:
+    return Advisory(
+        kind='shell',
+        where='bash',
+        message=(
+            f'{subject} the WSL launcher in {folder}, not '
+            "Git's bash; a check that runs bash runs it under WSL. Put Git's bash "
+            'first on PATH or call it by its full path.'
+        ),
+    )
+
+
 def shell_advisories(
-    checks: Sequence[Check], *, windows: bool, bash: str | None
+    checks: Sequence[Check],
+    *,
+    windows: bool,
+    bash: str | None,
+    bash_on_own_path: Mapping[str, str | None] = MappingProxyType({}),
 ) -> tuple[Advisory, ...]:
     """Located ``shell`` advisories for the Windows traps a check command meets (pure).
 
     A check runs through the platform's shell, which is ``cmd.exe`` on Windows and ``/bin/sh``
     elsewhere. Off Windows there is nothing to say. On Windows:
 
-    - one advisory, ``where = 'bash'``, when ``bash`` (the host PATH's resolution, ``None``
-      when absent) is the WSL launcher: a ``bash.exe`` in the ``Windows`` ``System32`` folder
-      on any drive, or one under a ``Microsoft`` ``WindowsApps`` folder (the WSL app alias),
-      compared in any case and with either slash. A check that calls ``bash`` then runs a
-      Linux shell with a different filesystem, not Git's bash. It speaks from the host's PATH,
-      so it is not given when every check sets its own ``PATH``, in any spelling;
+    - an advisory with ``where = 'bash'`` for each ``bash`` a check runs with that is the WSL
+      launcher: a ``bash.exe`` in the ``Windows`` ``System32`` folder on any drive, or one
+      under a ``Microsoft`` ``WindowsApps`` folder (the WSL app alias), compared in any case
+      and with either slash. A check that calls ``bash`` then runs a Linux shell with a
+      different filesystem, not Git's bash. ``bash`` is the host PATH's resolution (``None``
+      when absent) and speaks for the checks that set no ``PATH``. For one that does,
+      *bash_on_own_path* gives, by check name, what ``bash`` resolves to there; that folder
+      comes from the file, so the message names its kind and not its path;
     - one advisory per check whose ``run``, with leading whitespace stripped, opens with
       ``sh ``, ``bash `` or ``env ``: ``cmd.exe`` finds ``sh`` and ``env`` only when Git's
       ``usr/bin`` is on PATH, and a ``bash`` resolved this way may be the launcher above.
@@ -260,19 +284,17 @@ def shell_advisories(
         return ()
     found: list[Advisory] = []
     folder = None if bash is None else _wsl_bash_folder(bash)
-    own_path = [any(name.upper() == 'PATH' for name in check.env) for check in checks]
-    if folder is not None and not (own_path and all(own_path)):
-        found.append(
-            Advisory(
-                kind='shell',
-                where='bash',
-                message=(
-                    f'bash on PATH resolves to {bash}, the WSL launcher in {folder}, not '
-                    "Git's bash; a check that runs bash runs it under WSL. Put Git's bash "
-                    'first on PATH or call it by its full path.'
-                ),
-            )
-        )
+    on_host_path = not checks or any(path_set_by_file(check) is None for check in checks)
+    if folder is not None and on_host_path:
+        found.append(_wsl_bash_advisory(f'bash on PATH resolves to {bash},', folder))
+    for check in checks:
+        if path_set_by_file(check) is None:
+            continue
+        own = bash_on_own_path.get(check.name)
+        own_folder = None if own is None else _wsl_bash_folder(own)
+        if own_folder is not None:
+            subject = f'bash on the PATH the file sets for check {ascii(check.name)} is'
+            found.append(_wsl_bash_advisory(subject, own_folder))
     for check in checks:
         if check.run.lstrip().startswith(_POSIX_LAUNCHERS):
             found.append(

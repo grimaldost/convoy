@@ -1449,10 +1449,12 @@ the gate]
   environment in that order, the check winning. Both loaders merge them, so `run` and `gate`
   agree. A file's value applies after convoy removes launcher variables.
 - A name is letters, digits and `_`, not starting with a digit; a value holds no NUL;
-  `${CONVOY_*}` expands as `run` does. Anything else is a `SpecError` naming the key and never
-  the value. Windows compares names without case, and two names in one table differing only in
-  case are refused everywhere. When a check's table repeats an `[env]` name in another case,
-  the file's entry is dropped, on every platform.
+  `${CONVOY_*}` expands as `run` does, except that `;` is taken. Anything else is a `SpecError`
+  naming the key and never the value; so are a `PATH` that names itself and, on Linux, a
+  variable over 131072 bytes. Windows compares names without case: two names in one table
+  differing only in case are taken with one value and refused with two, everywhere, and a
+  check's name in another case drops the `[env]` entry when its value differs. The tables set
+  and never remove.
 - `Check` stays hashable and comparable, and its `repr` leaves the values out. The dump writes
   each check's merged `env` with values (it writes a series file, not a record), so
   `load_series(dump_series(s)) == s` holds; the round-trip strategy of `tests/test_spec.py`
@@ -1550,6 +1552,24 @@ a file with a malformed `[[prs]]` that loads now would be refused.
 `[[prs]]` of every file.
 
 **Effort** M · **Source** [review]
+
+### CONV-B94 — A series cannot remove a variable the host has from the environment of its checks.
+
+**Cause / evidence.** `[env]` and `env` set and never remove: a variable of the shell that
+started the gate reaches every check, and `""` sets an empty one, which some tools read
+differently from an unset one. The way out is the command itself, written once per check and
+per system (`env -u NAME command`, `set "NAME=" && command`). [review: 2026-12-26, on
+CONV-B86]
+
+**Change.** A key that names variables to take out before the file's own are set, on the file
+and on a check, with what convoy removes today stated beside it.
+
+**Done when.** A check of a file that removes a variable the host has does not see it, on
+Windows in any case of the name, and the envelope names what was removed.
+
+**Status.** Proposed.
+
+**Effort** S · **Source** [review]
 
 ## Later
 
@@ -2155,7 +2175,7 @@ Built from the rows the 2026-12-25 triage delta marked certain, one branch per r
 |---|---|---|
 | CONV-B82 (T120a) | A check's timeout always ends. Cause: after killing the process tree, `run_with_timeout` waited for the end of the output with no limit, and a process the kill did not reach keeps the output open for as long as it lives; `taskkill` had no limit either. Change: convoy waits at most 10 s for the kill command and then 5 s for the output to end and the child to be gone (`KILL_LIMIT_SECONDS`, `DRAIN_LIMIT_SECONDS`), reads the output in pieces as it arrives so that what was printed is kept on both platforms, and reports the case in `ProcResult.survivor` and in the check's `detail`. A slow `taskkill` is left to finish, not ended, and on Windows none starts for a check that has already exited. The survivor is neither looked for nor killed, and one that holds no output is not noticed. The spawn shares the bound on the kill command and keeps its own wait (ADR-0011). | unreleased |
 | CONV-B83 (T102c, T121a, T93a) | Each gate leaves a folder. Cause: the envelope was the only record, so a red's early output was lost, and so were the finished checks of a gate that was stopped or whose MCP call was dropped. Change: `convoy gate` and `convoy_gate` write a folder outside the workspace (`interface/gate_record.py`): each check's whole output, `results.jsonl` with a line per finished check that is written before the next one starts, and `envelope.json`. Each line begins with `schema_version` 1. `--log-dir` / `log_dir` names the folder, else it is a new one in the system's temporary folder, or in the one `CONVOY_GATE_LOG_ROOT` names for every gate of an environment; a named folder that is in use, inside the workspace or cannot be made is a usage refusal, while the default one never refuses a gate. The envelope gains `log_dir`, a check entry `output_path` and `output_truncated`, and a `record` advisory says what is missing; no failed write changes a verdict. The hook and the run driver leave no folder, and nothing is cleaned up ([ADR-0013](adr/0013-a-gate-run-leaves-a-folder.md)). The declined item on MCP progress notifications now says that its reason covers `convoy_run` only. **(consumer-affecting: envelope fields, an advisory kind, an option, an environment variable)** | unreleased |
-| CONV-B86 (T125a) | A series sets the environment of its checks, and the envelope shows the locale. Cause: a check inherited the shell that started the gate, so a locale or cache variable changed a verdict with no place to fix it, and the envelope reported `LANG` alone. Change: `[env]` and `env` on a check, string values, are merged into each check by both loaders and set by the runner over the host's environment, after the launcher variables are removed; on Windows a file's name replaces the host's in any case. A refused table is a `SpecError` that quotes no value, and `Check.env` shows its names alone. Each check entry gains `env_names` and `environment` gains `lc_all` and `lc_ctype`; no value reaches an envelope, a record file, a message or the telemetry, unless a command prints it. **(consumer-affecting: two series keys, envelope fields)** | unreleased |
+| CONV-B86 (T125a) | A series sets the environment of its checks, and the envelope shows the locale. Cause: a check inherited the shell that started the gate, so a locale or cache variable changed a verdict with no place to fix it, and the envelope reported `LANG` alone. Change: `[env]` and `env` on a check, string values, are merged into each check by both loaders and set by the runner over the host's environment, after the launcher variables are removed; on Windows a file's name replaces the host's in any case. A refused table is a `SpecError` that quotes no value; a `PATH` that names itself and, on Linux, a variable over 131072 bytes are refused too, and two names differing only in case are taken with one value, and `Check.env` shows its names alone. Each check entry gains `env_names` and `environment` gains `lc_all` and `lc_ctype`; no value reaches an envelope, a record file, a message or the telemetry, unless a command prints it. **(consumer-affecting: two series keys, envelope fields)** | unreleased |
 | CONV-B85 (T106a, T107b) | A check can hold from one phase on, and a gate can run chosen checks. Cause: a check that should hold from one PR onward had to list every later phase, and there was no way to run one or two named checks with the gate's own isolation guard. Change: `phases_from` on a check is resolved at load, by both loaders, into its `phases` (that phase and the phase of every later `[[prs]]` table, in file order, joined with the listed ones); the gate loader reads `[[prs]]` only for it, and a value that names no phase is refused, as is a file in which a PR that follows a reached one through `depends_on` would go without that blocking check; the phases `[[prs]]` declares are then known to the gate, so a tag no check lists runs the unscoped checks as a run does; with the key, a broken graph is refused, and so is, by the gate, a tag no `[[prs]]` declares. `convoy gate --check` and `checks` over MCP run the named checks in declaration order; an unknown name, and a name with a phase tag, are usage refusals. Both envelopes gain `partial`, and plain text says a run was partial. `convoy validate` alone advises a PR whose tag `--phase` would refuse (`core.preflight.unlisted_phases`). **(consumer-affecting: a series key, an option, a tool argument, an envelope field)** | unreleased |
 | CONV-B84 (T126a, T126b, T126c) | The gate says what it ignored. Cause: a key no loader reads was dropped in silence, so `timeout_seconds` on a check did nothing; the refusal of an untrusted discovered spec told the model to pass `series_file`; and the skill wrote amounts with `$` before a digit, which a host may read as an argument placeholder. Change: `load_gate_spec` collects a `spec` advisory (`GateSpec.advisories`, outside equality) for each unread top-level key or table and each unread `[[checks]]` key, with the nearest known name, and for `timeout_seconds` on a check with the key that does set the limit; the envelope lists them before the `shell` ones, `convoy gate` prints them on stderr before the checks, and `convoy validate` prints them for a gate-only file and for a series (`unread_key_advisories`) without holding a series to the gate loader's refusals. The known names are two sets in `core/spec.py`. The refusal no longer names `series_file`, and a test refuses `$` before a digit in the Markdown under `skills/`. **(consumer-affecting: a new advisory kind)** | unreleased |
 

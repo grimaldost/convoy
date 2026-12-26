@@ -57,6 +57,7 @@ from convoy.core.gate import (
     checks_for_phases,
     decide,
     known_phases,
+    path_set_by_file,
     repair_brief,
     shell_advisories,
 )
@@ -965,11 +966,21 @@ class HostFacts:
     lc_ctype: str | None
 
 
+def bash_on_own_paths(checks: Sequence[Check]) -> dict[str, str | None]:
+    """What ``bash`` resolves to for each of *checks* whose file sets its ``PATH``, by name."""
+    return {
+        check.name: shutil.which('bash', path=path)
+        for check in checks
+        if (path := path_set_by_file(check)) is not None
+    }
+
+
 def host_facts() -> HostFacts:
     """Read the host once, for the envelope's ``environment`` and its shell advisories.
 
-    The single place the gate envelope reads the host, so a test pins the whole host by
-    replacing this one function.
+    The single place the gate envelope reads the host's own environment, so a test pins the
+    whole host by replacing this one function; where a check sets its ``PATH``, ``bash`` is
+    looked for there (:func:`bash_on_own_paths`).
     """
     windows = os.name == 'nt'
     return HostFacts(
@@ -1033,6 +1044,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     passed = sum(1 for result in results if result.passed)
     listed = results[:_CHECK_CAP]
     host = host_facts()
+    # Only Windows has the trap, so elsewhere nothing is looked for.
+    own_bash = bash_on_own_paths(outcome.selected) if host.windows else {}
     return {
         'ok': outcome.exit_code == EXIT_OK,
         'outcome': 'blocked' if outcome.verdict.blocking_red else 'completed',
@@ -1061,7 +1074,12 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
             asdict(advisory)
             for advisory in (
                 *spec.advisories,
-                *shell_advisories(outcome.selected, windows=host.windows, bash=host.bash),
+                *shell_advisories(
+                    outcome.selected,
+                    windows=host.windows,
+                    bash=host.bash,
+                    bash_on_own_path=own_bash,
+                ),
                 *outcome.record_advisories,
             )
         ],
