@@ -1,8 +1,8 @@
 """Run external commands under a bounded timeout with whole-tree kill (shell).
 
-convoy runs external commands — quality-gate checks now, agent spawns later. A gate
-command that hangs must not leave grandchildren lingering in the scored workspace, so on
-timeout we kill the whole process tree, not just the direct child.
+convoy runs external commands: quality-gate checks and agent spawns. One that hangs must not
+leave grandchildren lingering in the scored workspace, so on timeout we kill the whole process
+tree, not just the direct child.
 
 Launching matters for that reach: on POSIX the child gets its own session
 (``start_new_session=True``) so a single ``killpg`` reaps the group; on Windows it gets a
@@ -205,6 +205,44 @@ def _ends_within(
     return True
 
 
+def wait_with_timeout(child: subprocess.Popen[bytes], timeout_seconds: float) -> ProcResult:
+    """Collect ``child``'s output until it is over, or end it at ``timeout_seconds``.
+
+    ``child`` leads a session (POSIX) or process group (Windows) of its own, and its stdout and
+    stderr are unbuffered binary pipes nobody has read. It is over when its output has ended
+    and it has exited, and the real exit code is then returned with ``timed_out=False``. A
+    child that exits while a descendant keeps its output open is therefore waited for like one
+    that hangs.
+
+    When that takes longer than ``timeout_seconds`` the process tree is killed via
+    :func:`kill_process_tree`, the output gets ``DRAIN_LIMIT_SECONDS`` to end, and what was
+    read by then is returned with ``exit_code=-1`` and ``timed_out=True``. ``survivor`` says
+    that the output was still open, or the child still alive, when the drain ended. Nothing
+    is looked for: a process that outlived the kill without holding the output is not noticed.
+    """
+    assert child.stdout is not None
+    assert child.stderr is not None
+    stdout, stderr = _OutputReader(child.stdout), _OutputReader(child.stderr)
+    timed_out = not _ends_within(child, (stdout, stderr), timeout_seconds)
+    survivor = False
+    if timed_out:
+        # On Windows the kill finds nothing below a child that has exited, and a slow one could
+        # meet its pid in new hands. On POSIX the question is not asked: asking reaps the child,
+        # and the group kill still reaches its descendants.
+        if sys.platform != 'win32' or child.poll() is None:
+            kill_process_tree(child.pid)
+        # The kill closes the pipes only when it reached every process that holds them.
+        survivor = not _ends_within(child, (stdout, stderr), DRAIN_LIMIT_SECONDS)
+        child.poll()  # reap a child that is dead while a survivor holds its output
+    return ProcResult(
+        exit_code=-1 if timed_out else child.returncode,
+        stdout=stdout.text(),
+        stderr=stderr.text(),
+        timed_out=timed_out,
+        survivor=survivor,
+    )
+
+
 def run_with_timeout(
     command: str,
     cwd: Path,
@@ -214,16 +252,8 @@ def run_with_timeout(
     """Run ``command`` as a shell command in ``cwd`` under a bounded timeout.
 
     stdout and stderr are captured as text. The child is launched so its whole tree can be
-    killed — POSIX ``start_new_session=True``, Windows ``CREATE_NEW_PROCESS_GROUP``. The
-    command is over when its output has ended and it has exited, and the real exit code is
-    then returned with ``timed_out=False``. A command that exits while a descendant keeps its
-    output open is therefore waited for like one that hangs.
-
-    When that takes longer than ``timeout_seconds`` the process tree is killed via
-    :func:`kill_process_tree`, the output gets ``DRAIN_LIMIT_SECONDS`` to end, and what was
-    read by then is returned with ``exit_code=-1`` and ``timed_out=True``. ``survivor`` says
-    that the output was still open, or the child still alive, when the drain ended. Nothing
-    is looked for: a process that outlived the kill without holding the output is not noticed.
+    killed — POSIX ``start_new_session=True``, Windows ``CREATE_NEW_PROCESS_GROUP``. When the
+    command is over, and what happens at the timeout, is :func:`wait_with_timeout`'s to say.
     """
     # Launch the child detached from convoy's own group/session so the whole tree can be
     # killed on timeout. Both knobs are passed on every platform at their no-op defaults
@@ -248,24 +278,4 @@ def run_with_timeout(
         creationflags=creationflags,
         start_new_session=new_session,
     )
-    assert child.stdout is not None
-    assert child.stderr is not None
-    stdout, stderr = _OutputReader(child.stdout), _OutputReader(child.stderr)
-    timed_out = not _ends_within(child, (stdout, stderr), timeout_seconds)
-    survivor = False
-    if timed_out:
-        # On Windows the kill finds nothing below a child that has exited, and a slow one could
-        # meet its pid in new hands. On POSIX the question is not asked: asking reaps the child,
-        # and the group kill still reaches its descendants.
-        if sys.platform != 'win32' or child.poll() is None:
-            kill_process_tree(child.pid)
-        # The kill closes the pipes only when it reached every process that holds them.
-        survivor = not _ends_within(child, (stdout, stderr), DRAIN_LIMIT_SECONDS)
-        child.poll()  # reap a child that is dead while a survivor holds its output
-    return ProcResult(
-        exit_code=-1 if timed_out else child.returncode,
-        stdout=stdout.text(),
-        stderr=stderr.text(),
-        timed_out=timed_out,
-        survivor=survivor,
-    )
+    return wait_with_timeout(child, timeout_seconds)

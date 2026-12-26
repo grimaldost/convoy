@@ -13,14 +13,18 @@ import json
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, start_timeouts_when
+from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, start_timeouts_when
+from survivors import PRINTED, surviving_process, wait_for_file
 
+import convoy.interface.proc as proc_module
 from convoy.interface.headless_spawn import _RESULT_SUBTYPES, HeadlessSpawn
+from convoy.interface.proc import kill_process_tree
 from convoy.interface.spawn import SpawnRequest, SpawnResult
 
 
@@ -379,6 +383,32 @@ def test_plain_task_failure_is_ok_classified(tmp_path: Path) -> None:
     assert got.exit_code == 1
 
 
+def test_output_is_decoded_with_replacement_and_its_line_endings_read_as_newlines(
+    tmp_path: Path,
+) -> None:
+    written = b'a\r\nb\xe2\x9c\x93\rc\n\x90'
+    body = (
+        f'sys.stdout.buffer.write({written!r})\nsys.stderr.buffer.write({written!r})\nsys.exit(0)\n'
+    )
+    spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+
+    got = spawn.spawn(_request(), cwd=tmp_path)
+
+    assert (got.exit_code, got.classification) == (0, 'ok')
+    assert got.output == 'a\nb\u2713\nc\n\ufffd' * 2
+
+
+def test_the_agent_finds_its_standard_input_closed(tmp_path: Path) -> None:
+    """An agent that reads it to the end would otherwise wait there until its timeout."""
+    result = _result_line()
+    body = f'sys.stdin.read()\nprint({result!r})\nsys.exit(0)\n'
+    spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+
+    got = spawn.spawn(_request(timeout_seconds=30), cwd=tmp_path)
+
+    assert (got.exit_code, got.classification) == (0, 'ok')
+
+
 # ---------------------------------------------------------------------------
 # Timeout
 # ---------------------------------------------------------------------------
@@ -445,6 +475,107 @@ def test_timeout_recovers_partial_economy(tmp_path: Path, monkeypatch: pytest.Mo
     assert got.economy.output_tokens == 8
     # No result event → duration falls back to the timeout bound.
     assert got.economy.duration_s == 2.0
+
+
+def test_a_timeout_starts_once_the_test_is_ready_however_slowly_the_agent_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What the other timeout tests rest on: the agent here starts later than its limit."""
+    started = tmp_path / 'started'
+    body = (
+        'import time\n'
+        'time.sleep(2)\n'
+        f'print({_result_line()!r}, flush=True)\n'
+        f'open({str(started)!r}, "w", encoding="utf-8").close()\n'
+        'time.sleep(3600)\n'
+    )
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(started))
+    spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+
+    got = spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
+
+    assert got.exit_code == -1
+    assert got.economy.cost_usd == 0.0123
+
+
+@pytest.mark.parametrize('then', ['hangs', 'exits'])
+def test_a_timeout_ends_while_a_survivor_holds_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    """The wait after the kill has a limit, and what streamed before it is kept.
+
+    An agent that exits by itself while a process it started keeps the output open is waited
+    for until the timeout, like one that hangs. The survivor answering afterwards is the proof
+    that nobody waited for it.
+    """
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    with surviving_process(tmp_path) as survivor:
+        body = (
+            'import subprocess, time\n'
+            f'print({_result_line()!r}, flush=True)\n'
+            f'subprocess.run({survivor.exits!r}, shell=True)\n'
+        )
+        if then == 'hangs':
+            body += f'time.sleep({HANG_GUARD_SECONDS})\n'
+        start_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
+        spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+
+        got = spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
+
+        assert survivor.answers(after_writing=True), (
+            'the spawn returned only once the survivor was gone'
+        )
+
+    assert (got.exit_code, got.classification) == (-1, 'infrastructure')
+    assert got.diagnosis == (
+        'no result within the 1s timeout; the agent or a process it started survived it '
+        'and may still write in the workspace'
+    )
+    assert got.output == f'{_result_line()}\n{PRINTED}\n'
+    assert got.economy.cost_usd == 0.0123
+    assert (got.economy.input_tokens, got.economy.output_tokens) == (1200, 340)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')
+def test_a_kill_command_that_never_ends_does_not_hold_the_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_popen = subprocess.Popen
+    agents: list[subprocess.Popen[bytes]] = []
+    kills: list[subprocess.Popen[bytes]] = []
+
+    def popen(argv: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
+        if argv[0] != 'taskkill':
+            agents.append(real_popen(argv, **kwargs))
+            return agents[-1]
+        stuck = [sys.executable, '-c', f'import time; time.sleep({HANG_GUARD_SECONDS})']
+        kills.append(real_popen(stuck, **kwargs))
+        return kills[-1]
+
+    # The agent outlives this kill, so the drain after it always runs out.
+    monkeypatch.setattr(proc_module, 'KILL_LIMIT_SECONDS', 0.5)
+    monkeypatch.setattr(proc_module, 'DRAIN_LIMIT_SECONDS', 0.5)
+    body = f'import time\ntime.sleep({HANG_GUARD_SECONDS})\n'
+    spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(subprocess, 'Popen', popen)
+            got = spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
+        assert [kill.poll() for kill in kills] == [None], (
+            'the spawn returned only once its kill command had ended'
+        )
+        assert [agent.poll() for agent in agents] == [None], (
+            'the spawn returned only once the agent had ended'
+        )
+        assert (got.exit_code, got.classification) == (-1, 'infrastructure')
+        assert 'the agent or a process it started survived it' in got.diagnosis
+    finally:
+        for kill in kills:
+            kill.kill()
+            kill.wait()
+        for agent in agents:
+            kill_process_tree(agent.pid)
+            agent.wait()
 
 
 def test_effective_model_falls_back_to_request_when_stream_has_none(tmp_path: Path) -> None:
@@ -640,8 +771,9 @@ def test_diagnosis_falls_back_to_the_subtype_when_the_cli_said_nothing(tmp_path:
     assert got.diagnosis == "result subtype 'error_max_budget_usd'"
 
 
-def test_a_timeout_diagnoses_itself(tmp_path: Path) -> None:
+def test_a_timeout_diagnoses_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The timeout IS the diagnosis; whatever the CLI was mid-sentence about is not."""
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
     body = 'import time\ntime.sleep(30)\n'
     spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
 

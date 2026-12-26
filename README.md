@@ -14,7 +14,7 @@ integrates the green branches, and records what each step cost.
 
 The gate is the part under development. The runner is frozen: it takes only security fixes,
 fixes for defects that corrupt data or a workspace, the replacement of a legacy floor model
-id, and the removal of its parts, and it is
+id, the removal of its parts, and a limit on a spawn's wait after its timeout, and it is
 retired only after an end-to-end run in which the gate's judge fires for agents the
 Workflow tool starts ([ADR-0011](docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)).
 
