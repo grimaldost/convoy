@@ -544,18 +544,29 @@ asset = "${CONVOY_ORACLES}/contract.py"
   relative one resolves against the workspace. A path with a dot has to be quoted, or TOML reads it
   as a table inside a table. A blank path is refused at load, and so are two that have the same
   text once expanded; two other spellings of one file are two pins.
-- **Digests** are 64 hexadecimal characters in either case, what `sha256sum` prints. Anything else is
-  a `SpecError` that names the path. Only the files listed are looked at: convoy does not find out
-  what a command opens.
-- **The bytes are hashed as they are on disk.** A checkout with line-ending conversion gives one
-  commit other bytes on another system, so a pinned file belongs outside the workspace, where
-  neither the conversion nor the implementer reaches it.
-- **What a pin is worth.** It protects only as far as the file that holds it is out of reach or
-  trusted by hash: whoever can edit the gate file can pin other bytes.
-- **When.** Just before the check's command, after its isolation guard. When a file is missing, is
+- **Digests** are 64 hexadecimal characters in either case. Anything else is a `SpecError` that names
+  the path. Only the files listed are looked at: convoy does not find out what a command opens. This
+  prints one on every system (`python3` where Python has that name):
+
+  ```
+  python -c "import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())" <file>
+  ```
+- **The bytes are hashed as they are on disk.** A pinned file belongs outside the workspace, where the
+  implementer does not reach it. Git may convert line endings in any checkout, that of a held-out
+  folder included, so a pin made on Windows can be red on Linux: mark such files `-text` in the
+  `.gitattributes` of their repository, or keep them in a folder that is no checkout, as the default
+  one of `CONVOY_ORACLES` is.
+- **What a pin is worth.** It protects only as far as the file that holds it is out of reach, or
+  trusted by hash where the hash is enforced: over `convoy_gate` and the hook, for a file they
+  discover, and not in `convoy gate`, which runs a changed file with a note, nor for a `series_file`
+  a caller names. Whoever can edit the gate file can pin other bytes. After a pin changes in a file
+  trusted by hash, run `convoy gate --trust` again.
+- **When.** Just before the check's command, after its isolation guard. A change after that is not
+  seen, one the command itself makes included. When a file is missing, is
   not a file, cannot be read or has another digest, the command does not run and the check is red,
   with `pin_failed` true and a `detail` that begins with `pin failed` and names each such file with
-  the digest it should have and the one it has, or why it has none. The other checks run.
+  the digest it should have and the one it has, or why it has none; for a relative path it says where
+  convoy looked. The other checks run.
 - **A pinned `asset`.** For a blocking independent check, an `asset` that is missing when the gate
   starts stays a refusal of the whole gate, pinned or not, and one removed while the gate runs is a
   red of its isolation and not of its pin.
@@ -564,11 +575,15 @@ asset = "${CONVOY_ORACLES}/contract.py"
   `repair_brief` lists it for the operator, apart from what the implementer repairs. The operator
   restores the file, or pins it again when the change was meant. The exception is a file the
   implementer changed itself, as it can one inside the workspace: the brief tells it to put that
-  file back as it was, and never to edit the pin. The hook's log and a run's telemetry do not carry
-  `pin_failed`; the check's `detail` says it there.
-- **Before a run.** `convoy validate` and the pre-flight of `convoy run` report a pin that fails on a
-  file outside the workspace as a problem of kind `pins`. One on a file inside it is judged at gate
-  time alone.
+  file back as it was, and never to edit the pin. Either way the implementer is shown a pinned file's
+  path and both digests, which the operator needs and which give no content.
+- **In the logs.** The hook's log has `pin_failed` for each check of a gate in which some check has
+  pins, and no such key otherwise. A run's telemetry does not carry `pin_failed`; the check's `detail`
+  says it there.
+- **Before a run.** `convoy validate` reports a pin that fails on a file outside the workspace, with
+  kind `pins`: a problem when the check blocks, an advisory when it does not. One on a file inside it
+  is judged at gate time alone. The pre-flight of `convoy run`, its dry run included, does not look at
+  pins: a run finds a drifted file at its gate.
 
 ## The record of a gate — the run folder
 

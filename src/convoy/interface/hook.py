@@ -20,7 +20,8 @@ Two hook events, one gate, two legs:
   orchestrator's checkout, not the agent's worktree, so the messenger runs no gate, says on
   stderr (exit 0) that the agent was not judged, and logs ``skipped``. On a residual red it
   exits 2 with the brief on stderr, which Claude Code shows to the ORCHESTRATOR as feedback on
-  the completed tool call — its cue to dispatch a fix subagent. An asynchronous dispatch
+  the completed tool call — its cue to dispatch a fix subagent. When every blocking red is a
+  failed pin, neither leg asks for a fix: the brief is the operator's. An asynchronous dispatch
   (the Agent tool's default when ``run_in_background`` is unset) returns before the subagent
   has done anything (``async_launched``); it is recorded and not gated here, and its
   subagent is still judged at its stop.
@@ -613,6 +614,8 @@ def _verdict_record(
     verdict = outcome.verdict
     results = verdict.results
     passed = sum(1 for result in results if result.passed)
+    # Said of every check or of none: a gate that pins no file keeps the line it always had.
+    pinned = any(result.check.pins for result in results)
     return _record(
         payload,
         outcome='blocked' if verdict.blocking_red else 'completed',
@@ -629,6 +632,7 @@ def _verdict_record(
                 'independent': result.check.independent,
                 'exit_code': result.exit_code,
                 'timed_out': result.timed_out,
+                **({'pin_failed': result.pin_failed} if pinned else {}),
                 'detail': result.detail,
             }
             for result in results
@@ -637,6 +641,21 @@ def _verdict_record(
         gate_ms=gate_ms,
         **_slot_fields(outcome.waited_s, outcome.slot_advisories),
     )
+
+
+def _only_pins_failed(record: Mapping[str, Any]) -> bool:
+    """Whether a failed pin is why each blocking red of a verdict's *record* is red.
+
+    The record may be a line read back from the log, so nothing in it is taken for granted.
+    """
+    checks = record.get('checks')
+    entries = checks if isinstance(checks, list) else []
+    reds = [
+        entry
+        for entry in entries
+        if isinstance(entry, dict) and entry.get('blocking') and not entry.get('passed')
+    ]
+    return bool(reds) and all(entry.get('pin_failed') is True for entry in reds)
 
 
 def _decide_stop(
@@ -697,10 +716,13 @@ def _decide_stop(
         return HookResult(HOOK_EXIT_SILENT, _notice(tree), record)
     record['blocked_stop'] = True
     scope = f' (phase {", ".join(phases)})' if phases else ''
-    header = (
-        f"convoy gate: BLOCKED{scope} — your work fails the project's gate. Repair it before "
-        f'finishing; the gate re-runs when you stop again.\n'
+    asked = (
+        "a file the gate pins is not as pinned, which is the operator's to settle. If you "
+        'changed that file, put it back as it was before finishing'
+        if _only_pins_failed(record)
+        else "your work fails the project's gate. Repair it before finishing"
     )
+    header = f'convoy gate: BLOCKED{scope} — {asked}; the gate re-runs when you stop again.\n'
     return HookResult(
         HOOK_EXIT_FEEDBACK,
         header
@@ -711,9 +733,15 @@ def _decide_stop(
     )
 
 
-def _orchestrator_header(agent_id: str, phases: tuple[str, ...]) -> str:
+def _orchestrator_header(agent_id: str, phases: tuple[str, ...], verdict: Mapping[str, Any]) -> str:
     who = f'subagent {agent_id}' if agent_id else 'the subagent'
     scope = f' (phase {", ".join(phases)})' if phases else ''
+    if _only_pins_failed(verdict):
+        return (
+            f'convoy gate: BLOCKED after {who}{scope} — a file the gate pins is not as pinned. '
+            f'The brief below is for the operator; only a subagent that changed that file has '
+            f'something to do, which is to put it back as it was.\n'
+        )
     return (
         f'convoy gate: BLOCKED after {who}{scope} — dispatch a fix subagent with the brief '
         f'below; the gate re-runs when it returns.\n'
@@ -769,7 +797,9 @@ def _decide_dispatch(
             notice = line if judged.get('tree_mismatch') else ''
             return HookResult(HOOK_EXIT_SILENT, notice, record)
         return HookResult(
-            HOOK_EXIT_FEEDBACK, _orchestrator_header(agent_id, phases) + line + brief, record
+            HOOK_EXIT_FEEDBACK,
+            _orchestrator_header(agent_id, phases, judged) + line + brief,
+            record,
         )
     if _string(payload.get('tool_input'), 'isolation') == 'worktree':
         # The agent worked in a worktree of its own and the judge left no record of it, so the
@@ -796,7 +826,7 @@ def _decide_dispatch(
         return HookResult(HOOK_EXIT_SILENT, _notice(tree), record)
     return HookResult(
         HOOK_EXIT_FEEDBACK,
-        _orchestrator_header(agent_id, phases)
+        _orchestrator_header(agent_id, phases, record)
         + _judged_line(tree.spec, tree.workspace)
         + _notice(replace(tree, mismatch=False))
         + repair_brief(outcome.verdict),
