@@ -15,7 +15,13 @@ from convoy import __version__
 from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem
-from convoy.core.spec import Series, SpecError, load_gate_spec, load_series
+from convoy.core.spec import (
+    Series,
+    SpecError,
+    load_gate_spec,
+    load_series,
+    unread_key_advisories,
+)
 from convoy.interface.drivers.headless import (
     EXIT_OK,
     EXIT_USAGE,
@@ -109,7 +115,7 @@ def _read_or_exit(series_file: Path) -> str:
     except (OSError, UnicodeDecodeError) as exc:
         # UnicodeDecodeError: the read is pinned to UTF-8, so a legacy-encoded file is a
         # usage error like malformed TOML — never an uncaught traceback.
-        typer.echo(str(exc), err=True)
+        say(str(exc))
         raise typer.Exit(EXIT_USAGE) from exc
 
 
@@ -195,7 +201,7 @@ def _validate_gate_only_or_exit(
     to be a series should not be told it is a bad gate.
     """
     if not _is_gate_shaped(text):
-        typer.echo(str(series_error), err=True)
+        say(str(series_error))
         raise typer.Exit(EXIT_USAGE)
     try:
         # A project spec is entitled to the same environment `convoy gate` gives it,
@@ -203,10 +209,14 @@ def _validate_gate_only_or_exit(
         env = gate_spec_env(series_file, os.environ) if series_file is not None else os.environ
         spec = load_gate_spec(text, env=env)
     except SpecError as exc:
-        typer.echo(str(series_error), err=True)
+        say(str(series_error))
         raise typer.Exit(EXIT_USAGE) from exc
+    # Every line here and in ``validate`` goes through ``say``: a stderr nobody reads must
+    # change neither the answer nor the exit code.
+    if spec.advisories:
+        say(format_advisories(spec.advisories))
     if not any(check.blocking for check in spec.checks):
-        typer.echo(advisory_only_detail(spec.checks), err=True)
+        say(advisory_only_detail(spec.checks))
         raise typer.Exit(EXIT_USAGE)
     target = _workspace_or_exit(workspace)
     refused = [result for check in spec.checks if (result := isolation_result(target, check))]
@@ -215,11 +225,11 @@ def _validate_gate_only_or_exit(
             Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
             for r in refused
         ]
-        typer.echo(format_problems(problems), err=True)
+        say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
     warning = _gate_budget_warning(len(spec.checks), spec.timeout_seconds)
     if warning:
-        typer.echo(warning, err=True)
+        say(warning)
     typer.echo('ok (gate-only)')
 
 
@@ -311,9 +321,9 @@ def validate(
     independent-check asset isolation — are evaluated against ``--workspace`` (default:
     the current directory), so validate against the same tree you will run against.
 
-    Advisories (a PR that phase-scoped checks leave ungated) print to stderr and do NOT
-    change the exit code: stdout stays ``ok`` and the exit stays 0, because an advisory
-    describes an unusual series, not an invalid one.
+    Advisories (a PR that phase-scoped checks leave ungated, a top-level name or check key
+    convoy does not read) print to stderr and do NOT change the exit code: stdout stays ``ok``
+    and the exit stays 0, because an advisory describes an unusual series, not an invalid one.
 
     A **gate-only** file — one carrying just ``[series] id`` and ``[[checks]]``, the
     input ``convoy gate`` accepts — is validated as the gate it is rather than rejected
@@ -336,10 +346,12 @@ def validate(
         _validate_gate_only_or_exit(text, workspace, series_error, series_file)
         return
     report = preflight(series, _workspace_or_exit(workspace))
-    if report.advisories:
-        typer.echo(format_advisories(report.advisories), err=True)
+    # The unread keys are said here alone, not by the pre-flight, so no run report has them.
+    advisories = (*unread_key_advisories(text), *report.advisories)
+    if advisories:
+        say(format_advisories(advisories))
     if not report.clean:
-        typer.echo(format_problems(report.problems), err=True)
+        say(format_problems(report.problems))
         raise typer.Exit(EXIT_USAGE)
     typer.echo('ok')
 
@@ -488,6 +500,9 @@ def gate(
     governed run applies after every PR. ``series_file`` may be a full series.toml or a
     minimal file carrying only ``[series] id`` and ``[[checks]]``.
 
+    A top-level name or check key convoy does not read is told on stderr, before the
+    checks, and in the envelope's ``advisories``; it changes no verdict.
+
     Per-check narration goes to stderr; stdout carries the outcome word (``completed`` /
     ``blocked``), or exactly one JSON object under ``--json`` — on the usage paths too,
     where the object is the same usage envelope the MCP tool returns. Exit codes are
@@ -553,6 +568,9 @@ def gate(
         spec = load_gate_spec_file(spec_path, os.environ, root=oracles_root)
     except (OSError, UnicodeDecodeError, SpecError) as exc:
         raise _gate_usage_exit(exc, machine) from exc
+    # Before the checks, so that a refusal or a stopped gate has said them too.
+    for advisory in spec.advisories:
+        say(f'gate spec: {advisory.where}: {advisory.message}')
     if series_file is None:
         # A discovered project spec runs here because the operator asked; the hook would
         # not run it until the project is trusted, and a silent difference between the

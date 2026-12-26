@@ -1375,3 +1375,74 @@ def test_convoy_gate_and_the_hook_judge_the_same_worktree(
     assert hooked.record is not None
     assert (tool['outcome'], hooked.record['outcome']) == ('blocked', 'blocked'), (tool, hooked)
     assert tool['workspace'] == hooked.record['workspace'] == str(worktree.resolve())
+
+
+@pytest.mark.parametrize('state', ['untrusted', 'changed', 'differs'])
+def test_a_refused_specs_message_says_who_acts_and_how_and_nothing_else(
+    tmp_path: Path, state: str
+) -> None:
+    """The refusal is read by the model, which chose the workspace. It is held whole, so that
+    no added way around the question passes, whether it names an argument or not."""
+    from convoy.interface.gate_service import trust_project
+
+    project, worktree = _worktree_project(tmp_path.resolve(), 'exit 0')
+    spec = project / '.convoy' / 'gate.toml'
+    copy = worktree / '.convoy' / 'gate.toml'
+    if state != 'untrusted':
+        trust_project(project, dict(os.environ))
+    if state == 'changed':
+        spec.write_text(_gate_only_toml(red=True), encoding='utf-8')
+    if state == 'differs':
+        copy.write_text(_gate_only_toml(red=True), encoding='utf-8')
+    result = asyncio.run(
+        srv.convoy_gate(workspace=str(worktree if state == 'differs' else project))
+    )
+    expected = {
+        'untrusted': (
+            f'the discovered gate spec {spec} is untrusted on this machine; '
+            f'run `convoy gate --trust` in {project}'
+        ),
+        'changed': (
+            f'the gate spec {spec} changed since this machine trusted it; review it, '
+            f'then run `convoy gate --trust` in {project}'
+        ),
+        'differs': (
+            f'the gate spec {copy} in the worktree {worktree} differs from the spec trusted '
+            f'for {project} ({spec}); the worktree must carry the trusted spec: commit it '
+            f'where the worktree is made from, or review the difference'
+        ),
+    }
+    assert result['outcome'] == 'usage'
+    assert result['error'] == f'for the operator — {expected[state]}'
+
+
+def test_convoy_gate_prints_nothing_about_keys_it_does_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The host may never read the server's stderr: the advisories are in the answer alone."""
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(_gate_only_toml() + '\n[notes]\n', encoding='utf-8')
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), str(series_file)))
+    assert any(advisory['kind'] == 'spec' for advisory in result['advisories'])
+    assert capsys.readouterr() == ('', '')
+
+
+def test_a_dry_run_says_nothing_about_keys_nobody_reads(tmp_path: Path) -> None:
+    """``validate`` alone tells a series about them: the run's pre-flight does not."""
+    ws = tmp_path / 'ws'
+    ws.mkdir()
+    prompts = tmp_path / 'prompts'
+    prompts.mkdir()
+    (prompts / 'pr1.md').write_text('do it')
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(
+        _series_toml(prompts, tmp_path / 'outputs').replace(
+            'blocking = true', 'blocking = true\ntimeout_seconds = 5'
+        )
+        + '\n[notes]\n'
+    )
+    result = asyncio.run(convoy_run(series_file=str(series_file), workspace=str(ws), dry_run=True))
+    assert result['outcome'] == 'validated'
+    said = ' '.join(a['message'] for a in result['advisories'])
+    assert 'timeout_seconds' not in said
+    assert 'notes' not in said

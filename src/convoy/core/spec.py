@@ -21,6 +21,8 @@ from typing import Any, cast
 
 import tomli_w
 
+from convoy.core.advisory import Advisory
+
 # The permission modes the agent CLI accepts. ``default`` is legacy — absent from the CLI's
 # own advertised choice list but still accepted — and is kept because existing series files
 # set it. The other six are the advertised set; convoy's earlier four-value list rejected
@@ -61,6 +63,22 @@ _KNOWN_GOVERNANCE_KEYS = frozenset(
         'tier_models',
     }
 )
+
+# The names convoy reads at the top of a file and in a ``[[checks]]`` table. Any other name
+# there still loads, and is told in an advisory (``unread_key_advisories``): a key added to
+# either place is added here too.
+_KNOWN_TOP_LEVEL_KEYS = frozenset(
+    {'series', 'branches', 'paths', 'governance', 'review', 'checks', 'prs'}
+)
+_KNOWN_CHECK_KEYS = frozenset(
+    {'name', 'run', 'blocking', 'independent', 'asset', 'repair_hint', 'phases'}
+)
+# Said of an unread check key instead of the nearest name, when there is more to say.
+_UNREAD_CHECK_KEY_NOTES = {
+    'timeout_seconds': (
+        'a check has no limit of its own, and [governance] timeout_seconds sets it for all checks'
+    ),
+}
 
 
 class SpecError(ValueError):
@@ -170,6 +188,9 @@ class GateSpec:
     id: str
     checks: tuple[Check, ...]
     timeout_seconds: int
+    # Top-level names and check keys convoy does not read (``unread_key_advisories``). A remark
+    # about the text, not part of the gate, so two specs that gate alike are equal.
+    advisories: tuple[Advisory, ...] = field(default=(), compare=False)
 
 
 @dataclass(frozen=True)
@@ -684,6 +705,51 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
     )
 
 
+def _unread_keys(data: Mapping[str, Any]) -> tuple[Advisory, ...]:
+    """One ``spec`` advisory for each name in *data* that no loader reads."""
+    found: list[Advisory] = []
+    for name, value in data.items():
+        if name in _KNOWN_TOP_LEVEL_KEYS:
+            continue
+        is_table = isinstance(value, Mapping) or (
+            isinstance(value, list) and value and all(isinstance(item, Mapping) for item in value)
+        )
+        what = f'top-level {"table" if is_table else "key"}'
+        found.append(_unread('top level', what, name, _KNOWN_TOP_LEVEL_KEYS))
+    for table in data.get('checks', ()):
+        where = f'[[checks]] {table["name"]!r}'
+        found.extend(
+            _unread(where, 'key', name, _KNOWN_CHECK_KEYS, _UNREAD_CHECK_KEY_NOTES.get(name))
+            for name in table
+            if name not in _KNOWN_CHECK_KEYS
+        )
+    return tuple(found)
+
+
+def _unread(
+    where: str, what: str, name: str, known: frozenset[str], note: str | None = None
+) -> Advisory:
+    """The advisory for one unread *name*: *note* when there is one, else the nearest name."""
+    message = f'convoy does not read the {what} {name!r}'
+    near = _nearest(name, known)
+    if note is not None:
+        message += f': {note}'
+    elif near is not None:
+        message += f'; did you mean {near!r}?'
+    return Advisory(kind='spec', where=where, message=message)
+
+
+def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
+    """The top-level names and check keys of *text* that convoy does not read.
+
+    *text* is a file a loader has accepted. Keys inside any other table (``[series]``,
+    ``[branches]``, ``[paths]``, ``[governance]``, ``[review]``, ``[[prs]]``) are not looked
+    at here. A gate spec carries the same list (``GateSpec.advisories``); this is for a
+    caller of :func:`load_series`, which keeps it off the series and so off a run's report.
+    """
+    return _unread_keys(tomllib.loads(text))
+
+
 def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSpec:
     """Parse TOML *text* into the subset a gate-only invocation needs.
 
@@ -698,6 +764,9 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     loader is STRICTER than :func:`load_series` — duplicate check names, because the
     gate envelope keys per-check results by name and a hand-authored gate-only file
     meets no pre-flight that would catch the collision.
+
+    A top-level name or a check key that no loader reads is not refused: it is told on the
+    result's ``advisories`` (:func:`unread_key_advisories`).
     """
     try:
         data = tomllib.loads(text)
@@ -729,6 +798,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
         id=_require_str(series_table, 'id', '[series]'),
         checks=checks,
         timeout_seconds=timeout,
+        advisories=_unread_keys(data),
     )
 
 
