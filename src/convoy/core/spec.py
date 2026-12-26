@@ -202,6 +202,16 @@ class CheckEnv:
 
 
 @dataclass(frozen=True)
+class CheckText:
+    """What a file says a check is, before ``${CONVOY_*}`` expands: the same on every machine."""
+
+    run: str
+    asset: str = ''
+    # As ``Check.pins``, with each path as written.
+    pins: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class Check:
     name: str
     run: str
@@ -232,6 +242,10 @@ class Check:
     # plain mapping given here is read into them. The files are hashed at gate time
     # (``interface.pin_probe``).
     pins: tuple[tuple[str, str], ...] = ()
+    # The text of the file this check was loaded from; ``None`` for one built without a file.
+    # Two checks that run alike are equal, so it takes no part in that. It is what
+    # ``core.coverage.definition`` reads, so a field added there is added here.
+    written: CheckText | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, 'env', CheckEnv(dict(self.env)))
@@ -753,6 +767,12 @@ def _parse_pins(data: Mapping[str, Any], env: Mapping[str, str], where: str) -> 
     return pins
 
 
+def _written_pins(data: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+    """The ``pins`` table of a check :func:`_parse_pins` has accepted, its paths as written."""
+    table = cast('Mapping[str, str]', data.get('pins', {}))
+    return tuple(sorted((path, digest.lower()) for path, digest in table.items()))
+
+
 def _parse_check(
     data: Mapping[str, Any], index: int, env: Mapping[str, str], shared: Mapping[str, str]
 ) -> Check:
@@ -761,9 +781,9 @@ def _parse_check(
     independent = _require_bool(data, 'independent', where) if 'independent' in data else False
     # A blocking independent check is allowed: its independence is enforced
     # fail-closed at gate time by asset isolation, not forbidden here.
-    asset = _optional_str(data, 'asset', where)
-    if asset is not None:
-        asset = expand_env(asset, env, where, 'asset')
+    written = CheckText(
+        run=_require_str(data, 'run', where), asset=_optional_str(data, 'asset', where) or ''
+    )
     # ``repair_hint`` is prose shown to a model; a ``${...}`` in it stays literal.
     repair_hint = _optional_str(data, 'repair_hint', where)
     phases = _optional_str_tuple(data, 'phases', where)
@@ -772,17 +792,18 @@ def _parse_check(
         # nothing. Reject at load, like the other never-blank spec values.
         if not phase.strip():
             raise SpecError(f'{where}: {"phases"!r} entries must be non-empty')
-    return Check(
+    check = Check(
         name=_require_str(data, 'name', where),
-        run=expand_env(_require_str(data, 'run', where), env, where, 'run'),
+        run=expand_env(written.run, env, where, 'run'),
         blocking=blocking,
         independent=independent,
-        asset='' if asset is None else asset,
+        asset=expand_env(written.asset, env, where, 'asset'),
         repair_hint='' if repair_hint is None else repair_hint,
         phases=phases,
         env=CheckEnv(_merged_env(shared, _parse_env(data, env, where, f'{where}.env'))),
         pins=tuple(_parse_pins(data, env, where).items()),
     )
+    return replace(check, written=replace(written, pins=_written_pins(data)))
 
 
 def _parse_pr(data: Mapping[str, Any], index: int) -> PR:

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from convoy.core.advisory import Advisory
+from convoy.core.coverage import definition
 from convoy.core.gate import CheckResult, LogDirError
 from convoy.interface.fs_probe import lies_inside
 from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
@@ -58,6 +59,7 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'pin_failed': result.pin_failed,
         'detail': result.detail,
         'command': result.check.run,
+        'definition': definition(result.check),
         'env_names': sorted(result.check.env),
         'duration_s': result.duration_s,
         'output_tail': result.output_tail,

@@ -30,11 +30,15 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import convoy.interface.cli as cli
+from convoy.core import coverage
+from convoy.core.spec import Check, GateSpec
 from convoy.interface.mcp.server import build_server
+from convoy.interface.verify_service import Answer, SeriesFile, verify_report
 
 _ROOT = Path(__file__).resolve().parent.parent
 
@@ -89,7 +93,7 @@ def test_the_names_being_pinned_are_actually_discovered() -> None:
     difference against two registries. If either stops answering — a typer internal moves,
     the MCP SDK renames ``list_tools`` — the assertions all pass while checking nothing.
     """
-    assert _cli_verbs() >= {'run', 'validate', 'gate', 'clean', 'status', 'init'}
+    assert _cli_verbs() >= {'run', 'validate', 'gate', 'verify', 'clean', 'status', 'init'}
     assert _mcp_tool_names() == {'convoy_run', 'convoy_gate', 'convoy_init', 'convoy_status'}
     assert {'resume', 'detach'} <= _mcp_run_parameters()
 
@@ -572,6 +576,11 @@ _RUN_RECORD_FIELDS = (
     '`started_at`',
     '`finished_at`',
     '`head`',
+    '`tree`',
+    '`path_in_tree`',
+    '`clean`',
+    '`left_out`',
+    '`definition`',
 )
 
 
@@ -747,11 +756,14 @@ def _shipped_text() -> list[Path]:
     ]
 
 
-def test_no_shipped_text_spells_the_environment_without_the_locale_keys() -> None:
+def test_no_shipped_text_spells_the_environment_without_a_key_it_has() -> None:
     short = [
         str(path)
         for path in _shipped_text()
-        if '{shell, bash, lang}' in ' '.join(path.read_text(encoding='utf-8').split())
+        if re.search(
+            r'{shell, bash, lang(, lc_all, lc_ctype)?}',
+            ' '.join(path.read_text(encoding='utf-8').split()),
+        )
     ]
     assert short == []
 
@@ -767,7 +779,7 @@ def test_no_shipped_text_spells_the_environment_without_the_locale_keys() -> Non
 def test_the_gate_envelope_docs_name_the_locale_and_the_env_names(parts: tuple[str, ...]) -> None:
     flat = ' '.join(_text(*parts).split())
     assert 'env_names' in flat
-    assert '{shell, bash, lang, lc_all, lc_ctype}' in flat
+    assert '{shell, bash, lang, lc_all, lc_ctype, platform}' in flat
 
 
 def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() -> None:
@@ -776,6 +788,183 @@ def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() 
     section = flat.split('## The environment of the checks', 1)[1].split(' ## ', 1)[0]
     for said in ('`[env]`', '`env_names`', 'secret', 'Windows', '${CONVOY_*}', 'by code point'):
         assert said in section, said
+
+
+def test_no_shipped_text_says_that_no_field_records_the_state_of_the_tree() -> None:
+    """``clean`` records it now."""
+    stale = [
+        str(path)
+        for path in _shipped_text()
+        if "no field records the tree's state" in ' '.join(path.read_text(encoding='utf-8').split())
+    ]
+    assert stale == []
+
+
+def _verify_section() -> str:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    return flat.split('## Which checks a tree has passed', 1)[1].split(' ## ', 1)[0]
+
+
+def _report_with_every_part() -> dict[str, Any]:
+    """A report as ``verify`` prints it, with something in each of its lists."""
+    tree, on = 'a' * 40, 'linux'
+    asked, other = Check(name='a', run='a', blocking=True), Check(name='b', run='b', blocking=True)
+    recorded = {
+        **{'outcome': 'blocked', 'series_id': 's', 'tree': tree, 'path_in_tree': '', 'clean': True},
+        **{'finished_at': '2026-12-25T10:00:00+00:00', 'environment': {'platform': on}},
+        **{'left_out': [], 'truncated': {'any': False}, 'counts': {'selected': 2}},
+        'checks': [
+            {
+                **{'name': check.name, 'definition': coverage.definition(check)},
+                **{'passed': False, 'blocking': True, 'duration_s': 1.0},
+            }
+            for check in (asked, other)
+        ],
+    }
+    question = coverage.Question(series_id='s', tree=tree)
+    gates = [coverage.read_envelope(recorded, 'one/envelope.json', question)]
+    unused = coverage.Acceptance('a', tree, 'another', on, by='ana', reason='known')
+    answer = Answer(
+        series=SeriesFile(Path('s.toml'), '0' * 64, GateSpec('s', (asked, other), 60)),
+        commit='b' * 40,
+        tree=tree,
+        phases=(),
+        platform=None,
+        not_asked=('b',),
+        unasked_reds=coverage.unasked_reds((asked, other), (asked,), gates),
+        left_aside=(coverage.LeftAside('x.json', 'not JSON'),),
+        coverage=coverage.cover((asked,), gates, tree, (unused,)),
+    )
+    return verify_report(answer)
+
+
+def test_the_formats_document_lists_every_key_of_the_verify_report() -> None:
+    section = _verify_section()
+    report = _report_with_every_part()
+    for key in (*report, *report['checks'][0], *report['checks'][0]['platforms'][0]):
+        assert f'`{key}`' in section, key
+    for part in ('unasked_reds', 'left_aside', 'unused_acceptances'):
+        keys = ', '.join(report[part][0])
+        assert f'`{part}`, each `{{{keys}}}`' in section, part
+    for word in ('covered', 'uncovered', 'accepted', 'usage'):
+        assert re.search(rf'\| `[0135]` \| `{word}` \|', section), word
+    assert 'exits with 2 and prints no word' in section
+
+
+def test_the_formats_document_says_that_pins_are_in_a_definition() -> None:
+    flat = ' '.join(_text('docs', 'design', '02-formats.md').split())
+    covers = flat.split('- **`definition`** covers', 1)[1].split('. ', 1)[0]
+    for said in ('`run`', '`independent`', '`asset`', '`pins`', 'names'):
+        assert said in covers, said
+    assert '`pins`' in _verify_section().split('What it does not notice', 1)[1]
+
+
+def test_the_formats_document_says_what_verify_does_not_notice() -> None:
+    unnoticed = _verify_section().split('What it does not notice', 1)[1]
+    for said in ('environment', 'ignored file', 'submodule', 'version of convoy', '`asset`'):
+        assert said in unnoticed, said
+    for said in ('timeout_seconds', 'the commit', 'the history', 'a remote', 'version of a tool'):
+        assert said in unnoticed, said
+    for said in ("each machine's own clock", '`--platform NAME` asks for it', 'cut from the list'):
+        assert said in unnoticed, said
+    assert '${CONVOY_*}' in unnoticed
+    assert 'assume unchanged' not in unnoticed
+
+
+def test_the_formats_document_says_which_state_a_lost_result_gives() -> None:
+    table = _verify_section().split('**The state of a check**', 1)[1].split('**Exit codes**', 1)[0]
+    rows = dict(re.findall(r'\| `(\w+)` \| ([^|]+) \|', table))
+    assert 'an accepted one while the result of another platform is lost' in rows['red']
+    assert 'no result is lost' in rows['accepted']
+    assert 'a result is lost and no other platform is red' in rows['never_run']
+
+
+def _verify_in_short(where: str) -> str:
+    if where == 'help text':
+        text = cli.verify.__doc__ or ''
+    elif where == 'skill':
+        text = _text('skills', 'convoy', 'SKILL.md').split('**Which checks a tree has passed.**')[1]
+        text = text.split('\n\n')[0]
+    elif where == 'decision record':
+        text = _text('docs', 'adr', '0015-verify-answers-for-a-tree.md')
+    else:
+        (text,) = [
+            line
+            for line in _text(*where.split('/')).splitlines()
+            if line.startswith('| `convoy verify ')
+        ]
+    return ' '.join(text.split())
+
+
+@pytest.mark.parametrize(
+    'where',
+    ['help text', 'skill', 'decision record', 'README.md', 'docs/design/03-serving.md'],
+)
+def test_the_short_texts_on_verify_do_not_deny_what_the_formats_document_says(where: str) -> None:
+    text = _verify_in_short(where)
+    # A red whose command did not run hides no green, and more can change than is compared.
+    assert 'failed pin' in text
+    assert re.search('timeout|time limit', text)
+    assert 'formats' in text
+    for wider in ('defined as it was', 'start to end', 'Runs nothing and'):
+        assert wider not in text, wider
+
+
+@pytest.mark.parametrize(
+    'where',
+    ['formats document', 'help text', 'skill', 'decision record', 'docs/design/03-serving.md'],
+)
+def test_whoever_merges_is_told_that_the_series_file_is_an_input_too(where: str) -> None:
+    """Omitted, it is the file of the branch that is judged, which can leave a check out."""
+    if where == 'formats document':
+        text = _verify_section().split('**Coverage, not authorship.**', 1)[1]
+    else:
+        text = _verify_in_short(where)
+    assert 'spec_sha256' in text
+    assert 'SERIES' in text or 'series file asks the question' in text
+    assert 'implementer cannot write' in text
+
+
+@pytest.mark.parametrize('where', ['skill', 'docs/design/03-serving.md', 'tool docstring'])
+def test_the_gate_docs_say_what_a_definition_is_a_digest_of(where: str) -> None:
+    if where == 'tool docstring':
+        tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
+        text = tools['convoy_gate'].description or ''
+    elif where == 'skill':
+        text = _text('skills', 'convoy', 'SKILL.md')
+    else:
+        text = _text(*where.split('/'))
+    flat = ' '.join(text.replace('`', '').split())
+    assert 'a digest of its run, independent, asset, pins and environment names' in flat
+
+
+@pytest.mark.parametrize('where', ['formats document', 'skill', 'help text'])
+def test_verify_is_described_as_coverage_and_not_authorship(where: str) -> None:
+    if where == 'help text':
+        text = cli.verify.__doc__ or ''
+    elif where == 'skill':
+        text = _text('skills', 'convoy', 'SKILL.md').split('**Which checks a tree has passed.**')[1]
+        text = text.split('\n\n')[0]
+    else:
+        text = _verify_section().lower()
+    flat = ' '.join(text.split())
+    assert 'coverage' in flat
+    assert 'not authorship' in flat
+    assert 'any program of the same user can write such a file' in flat.lower()
+    assert 'acceptance file' in flat
+
+
+def test_the_guardrail_on_subprocesses_names_every_module_that_starts_one() -> None:
+    rule = _text('docs', 'GUARDRAILS.md').split('### Every subprocess is hermetic', 1)[1]
+    enforced = rule.split('\n### ', 1)[0].split('*Enforced by:*', 1)[1]
+    source = _ROOT / 'src' / 'convoy'
+    launching = {
+        path.relative_to(source).as_posix()
+        for path in source.rglob('*.py')
+        if re.search(r'subprocess\.(run|Popen)\(', path.read_text(encoding='utf-8'))
+    }
+    assert 'interface/proc.py' in launching
+    assert {name for name in launching if f'`{name}`' not in enforced} == set()
 
 
 def test_the_manual_marks_as_required_what_the_tools_require() -> None:

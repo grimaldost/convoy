@@ -608,9 +608,9 @@ folder. The hook and `convoy run` write none.
 - `results.jsonl` has a line for every finished check, also past the number at which the envelope
   cuts its `checks` list.
 - A folder with `results.jsonl` and no `envelope.json` belongs to a gate that is still running, was
-  stopped, or was ended by an error. Its lines are the checks that finished. The last one may be
-  partial when the gate was ended while it was being written: a last line without its line break is
-  to be ignored.
+  stopped, was ended by an error, or could not write it. Its lines are the checks that finished. The
+  last one may be partial when the gate was ended while it was being written: a last line without
+  its line break is to be ignored.
 - What was written survives the end of the convoy process, however it ends. It is not made to survive
   a loss of power: convoy does not wait for the disk.
 
@@ -676,6 +676,198 @@ files of the folder are missing or incomplete, because a write failed or because
 changed a log. Neither changes a verdict or an exit code. A check whose log could not be written has
 `output_path` `null`. An `envelope.json` that could not be written is said on stderr alone by the CLI,
 and over MCP by a `record` advisory in the answer. The brief envelope has no advisories.
+
+## The tree a gate judged
+
+An envelope says which tree its verdicts belong to, so that they can be read again later. The full
+envelope has these fields; the brief one has none of them, and the hook does not look.
+
+| Field | What it says |
+|---|---|
+| `tree` | The git tree hash of `HEAD` for the whole repository the workspace belongs to; `null` where `head` is |
+| `path_in_tree` | The workspace's folder in that repository, with forward slashes; empty for the top one, `null` where `tree` is |
+| `clean` | `true` when git reported no change before the first check and none after the last, with `HEAD` still the same commit; `false` when either look showed one, when `HEAD` had moved, and when the workspace is no folder of that tree, as an ignored copy is not; otherwise `null`: when git could not say, as where there is no commit yet, and when at either look a tracked file was marked "assume unchanged" or "skip worktree" (a sparse checkout), since git then does not look at it |
+| `left_out` | The checks of the file this run did not select, in file order, each `{name, blocking, phases}`; empty when all were selected, and never cut |
+| `environment.platform` | Python's name for the system the gate ran on, `sys.platform`: `linux`, `win32` |
+| `definition`, on a check entry and so on each line of `results.jsonl` | A SHA-256, in hexadecimal, over the five things below that the file says of the check |
+
+- **A change** is one to a tracked file, staged or not, or an untracked file that is not ignored,
+  anywhere in the repository, submodules included. A setting that hides untracked files, such as
+  `status.showUntrackedFiles`, does not apply. **Ignored files are not looked at**, whichever rule
+  ignores them, the user's own ignore file included. A record folder inside the repository, or a
+  file there that takes the `--json` output, is such an untracked file: put it outside, or where git
+  ignores it.
+- The looks write nothing, the index included, and a git that fails or takes longer than 30 seconds
+  to answer changes no verdict. They, and `head`, are about the repository the workspace lies in,
+  also when a git hook that started the gate names another in `GIT_DIR` or a variable like it; where
+  only such variables name a repository, all are `null`. The checks still inherit those variables.
+  git is told to fetch nothing, so what a partial clone lacks leaves the answer open; a git too old
+  to know `--no-lazy-fetch` may fetch it.
+- **`definition`** covers `run`, `independent`, `asset`, `pins` and the names the file sets in the
+  check's environment, each as the file writes it, before `${CONVOY_*}` expands, and nothing else.
+  Two machines that write their paths as such variables therefore give one check one definition. Of
+  `pins` it takes each path and digest; their order and the case of a digest change nothing, and an
+  empty table is none. A series file convoy writes from a loaded one holds expanded values, so a
+  check with a variable in its `run`, `asset` or `pins` has another definition there. The values of
+  the environment are not in it, because a digest of a short secret can be guessed.
+
+## Which checks a tree has passed — `convoy verify`
+
+`convoy verify [SERIES] --results DIR [--commit REV] [--accepted FILE] [--pass-accepted]
+[--platform NAME] [--phase TAG]... [-w DIR] [--json]` answers, for the tree of one commit and for
+each blocking check, whether a recorded gate shows it passed
+([ADR-0015](../adr/0015-verify-answers-for-a-tree.md)). It runs no command of the series, so it asks
+for no trust, and it writes nothing.
+
+**The question** is about one tree and a set of checks.
+
+- `SERIES` is found and read as `convoy gate` does, from disk and not from `REV`. Given, it is the
+  caller's statement of what has to pass. Omitted, it is the project's own file, as a rule the one in
+  the folder asked about, which whoever wrote the branch may have changed. The report names it, with the
+  SHA-256 of its bytes (`spec_sha256`).
+- `REV` defaults to `HEAD` of the workspace. Two commits with one tree have one answer, and
+  uncommitted work plays no part, except in the series file itself.
+- `--phase` selects as it does for `convoy gate`. Without it every blocking check of the file counts.
+  For one task, ask about its own commit with its phase; for the tree that joins the tasks, ask about
+  that commit without one.
+
+**What counts.** Every file ending in `.json`, in any case, under `DIR` is read, at any depth, so a
+folder of run folders is read as it is. One counts when it is a full envelope with the `outcome`
+`completed` or `blocked`, the `series_id` of the file, the `tree` asked about, the `path_in_tree` of the
+workspace `verify` is asked in, since the commands of a check run there, `clean` true, a `finished_at`
+with an offset and a `platform`. Any other is left aside and reported with its reason, and so are a
+folder with `results.jsonl` and no `envelope.json`, whose lines name no tree, and a folder or link that
+cannot be opened. An envelope that contradicts itself is left aside as well: one that lists a check
+twice, and one whose list is whole and whose `outcome` does not fit it, since `blocked` goes with a
+blocking entry that did not pass and `completed` with none. Apart from `results.jsonl`, a file of
+another name is neither read nor reported.
+
+In an envelope that counts, an entry is evidence for the check of the same `name` and `definition`, with
+two exceptions. Its command did not run (`duration_s` `null`), as after a failed pin. Or the check did
+not block then (`blocking` false), so that its isolation was not enforced. Neither counts, red or not:
+it hides no earlier result and none of another platform, it cannot be accepted, and the check's `note`
+tells it: how many there were, and how many of them were red and on which platforms. One envelope
+present twice under `DIR` counts as two results. That changes no state, unless its list was cut and one
+copy lacks the `results.jsonl`: what that copy cut is then a lost result, as follows.
+
+An envelope lists at most 50 checks. It cut its list when `truncated` says so, and also when it lists
+fewer than `counts.selected` or has no such number. The lines of a `results.jsonl` beside it are then
+read instead, if each has the `schema_version` `1` and they are its own: as many as `counts.selected`,
+each entry it lists equal to one of them, no check twice, and the `outcome` one that fits them. With
+them the list is whole: a check that neither they nor `left_out` name was not in the file of that gate.
+Other lines are reported and not used, and the envelope still counts. A check that it does not list
+then, and that `left_out` does not name, is a **lost result**. On that platform no older result, red or
+green, stands in for it until a later gate there gives one that counts.
+
+**The state of a check**
+
+| State | When |
+|---|---|
+| `green` | On every platform that gave evidence, the latest result, by `finished_at`, passed, and none is lost |
+| `red` | On one of them it is a red nobody accepted, or an accepted one while the result of another platform is lost. Of two that ended at the same time the red one decides |
+| `accepted` | On one of them it is a red, each platform where it is has an acceptance of its own, and no result is lost |
+| `never_run` | There is no evidence, or a result is lost and no other platform is red. Its command may have run all the same, in a gate that does not count |
+
+A later green on Linux does not hide a red on Windows that counts. A timeout is a red like any other,
+and a later result on the same platform takes its place. `--platform NAME` lets only the results of that
+platform count. Every file left aside is listed in `left_aside` and changes no state, however new it is.
+When it was left aside only because `clean` was not true, the check's `note` tells a red in it, and when
+that ended, if the red would have counted on a clean tree and ended after the result that decided, for
+the check or on its own platform.
+
+**Exit codes**, with the word plain mode prints alone on stdout:
+
+| Code | Word | Meaning |
+|---|---|---|
+| `0` | `covered` | Every blocking check asked about is green |
+| `1` | `uncovered` | At least one is `red` or `never_run` |
+| `5` | `accepted` | None is `red` or `never_run`, and at least one is `accepted` |
+| `3` | `usage` | The question has no answer: no `--results`, a `DIR` that is no folder, a commit git does not know or whose tree it cannot read, as in a partial clone that lacks it, a workspace that is no folder of that tree, an unknown phase, no blocking check, a series or acceptance file that cannot be used. `--json` prints the usage envelope of `convoy gate` |
+
+A command line that cannot be read, such as an option without its value, never becomes a question: it
+exits with 2 and prints no word.
+
+An accepted red is a decision somebody signed and not a green, so a caller has to ask for code 5 to
+pass on it. `--pass-accepted` asks for a caller that reads only success or failure: the exit code is
+`0` where it would be `5`, and nothing else changes. It is an option of the command line alone; no
+file turns it on.
+
+**The acceptance file** is TOML, apart from the series file, so that accepting a red does not change
+what is judged:
+
+```toml
+[[accepted]]
+check = "suite"
+tree = "9f2c…"        # the full hash
+definition = "41d0…"  # this and platform as the report prints them for the check
+platform = "win32"
+by = "the person who decided"
+reason = "why the red may stand"
+```
+
+Each value is a non-empty string. A missing key, an unknown one, a check the series file does not
+declare, or two tables for one check, tree, definition and platform is a usage refusal. An acceptance
+that changed nothing is reported as unused. A check that is `never_run` cannot be accepted.
+
+**The report.** In plain mode stderr has a line for each check, with its state and platforms; for a
+red one also the `tree`, `definition` and `platform` an acceptance would need. A line for each of the
+`unasked_reds` follows them. `--json` prints one object:
+
+- `ok` (true only for `covered`), `outcome`, `exit_code` (the code the process ends with),
+  `series_file`, `spec_sha256`, `series_id`, `commit`, `tree`, `phases`, `platform_asked` (`null`
+  without `--platform`) and `convoy_version`;
+- `checks`, one object for each blocking check asked about: `name`, `state`, `independent`, `phases`,
+  `definition`, `platform`, `finished_at`, `source`, `accepted_by`, `accepted_reason`, `results` and
+  `red_results` (how many results counted, and how many of them were red, so that a green after a red
+  is seen), `platforms` and `note`. `source` is the path of the envelope under `DIR`, with forward
+  slashes. `platforms` has one object for each platform that gave evidence: `platform`, `state`,
+  `finished_at`, `source`, `accepted_by` and `accepted_reason`. The check's own five are those of the
+  result that decided, `null` for `never_run`: the latest red without an acceptance, else the latest
+  red, else the latest;
+- `not_asked`, the names of the blocking checks `--phase` left out;
+- `unasked_reds`, each `{name, platform, finished_at, source, definition, reason, same_definition}`: a
+  red of a check that was not asked about. It changes neither `outcome` nor `exit_code`, and whoever
+  merges should know it. It is, in the envelopes that count, the latest result of that name on that
+  platform, of those whose command ran and that blocked then, whatever their definition. `reason` says
+  why it was not asked about: the file has no check of that name, the check does not block now, or it
+  belongs to another phase. `same_definition` names the check the file has now with that `definition`, or
+  is `null`; another name there is, as a rule, the new one of a renamed check;
+- `left_aside`, each `{path, reason}`;
+- `unused_acceptances`, each `{check, tree, definition, platform, reason}`, where `reason` says why it
+  changed nothing.
+
+**What it does not notice.** An answer rests on the tree, the folder, the `definition` and the name of
+the platform. A verdict can depend on more, and none of this is noticed:
+
+- a changed `[governance] timeout_seconds`, and a changed value of the environment, the file's or the
+  host's;
+- what a check reads from git and not from the files: the commit and its message, the history, a branch,
+  a tag. The result of one commit counts for every other with its tree;
+- what a check reads from a remote, a service, the network or the clock;
+- another version of a tool, an interpreter or a package that a check uses, another machine with the
+  same `platform`, and another version of convoy than the one that asks;
+- which other checks ran in that gate, and what one of them left for the next, as in an ignored file;
+- a clock that is wrong: which result is the latest rests on each machine's own clock;
+- a platform with no result that counts: it is not told as missing, and `--platform NAME` asks for it;
+- a red that was not asked about and that its envelope cut from the list, when no lines beside it can be
+  used: the `outcome` of the envelope is `blocked`, and the report does not tell the red;
+- a tracked file that one check changed and a later one put back, since git is asked before the first
+  check and after the last, and not between;
+- a changed ignored file, a submodule that is not checked out, a file git does not look at inside one,
+  and a difference git does not call a change, such as line endings it was set to convert;
+- the content of a file outside the repository that a check uses, an `asset` included, unless `pins`
+  lists it: other bytes need another digest there, which is another definition. The `note` of a check
+  says so of an `asset` whose path, once expanded, is not that of a pin;
+- a pinned file that has changed since the gate while its pin has not. No file of a check is opened, and
+  the result stands for the bytes that were pinned;
+- a changed value of a `${CONVOY_*}` variable, since `run` is compared as written.
+
+**Coverage, not authorship.** Any program of the same user can write such a file. Whoever merges runs
+the gate on the merged tree, or takes only envelopes a judge wrote where the implementer cannot. The
+same holds for the acceptance file: with `--pass-accepted`, whoever can write it can pass a red. And it
+holds for the series file, since a check that is not in it is not asked about: whoever merges passes as
+`SERIES` a copy the implementer cannot write, or compares `spec_sha256` with the one expected. The hook
+writes no envelope, so its verdicts are no evidence here.
 
 ## Versioning discipline
 
