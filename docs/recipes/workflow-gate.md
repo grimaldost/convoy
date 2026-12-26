@@ -228,7 +228,8 @@ const verdicts = tasks.map(task => {
     return { tag: task.tag, state: 'green' }
   }
   if (last.outcome === 'blocked' && last.blocked_stop === false) {
-    // The failing checks' text: `convoy gate --phase <tag> --brief` prints it as JSON.
+    // The failing checks' text: `convoy gate --phase <tag> --brief` prints it as JSON, for a fix
+    // agent or, when a pinned file changed, for the operator (see "A residual red").
     return { tag: task.tag, state: 'residual red', log_line: last.line, agent_id: last.agent_id }
   }
   return { tag: task.tag, state: last.outcome, reason: last.reason || last.error, log_line: last.line }
@@ -403,7 +404,9 @@ orchestrator-side leg only if it is common. What to do with a residual red is th
 the result it returns names the log line and the `agent_id`, and the failing checks' text comes
 from running `convoy gate --phase <tag> --brief` in the project, which prints the repair brief as
 JSON on stdout. That text is what a fix agent should be given, with the same `[convoy-phase]` marker so the
-fix is judged too. The script does not read `repair_brief` from the log because a long one is
+fix is judged too. One that begins with `Nothing here is for the implementer to repair` goes to the
+operator instead, because a pinned file changed, and to a fix agent only when an agent changed that
+file, to put it back as it was. The script does not read `repair_brief` from the log because a long one is
 omitted by the Grep tool (Step 4).
 
 ## Known limits

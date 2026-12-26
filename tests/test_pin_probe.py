@@ -12,7 +12,7 @@ from clocks import HANG_GUARD_SECONDS
 from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
-from convoy.core.gate import CheckResult
+from convoy.core.gate import CheckResult, decide, repair_brief
 from convoy.core.spec import Check
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.gate_record import GateRecorder
@@ -90,8 +90,24 @@ def test_every_file_that_failed_is_named_with_both_digests_or_the_reason(
     assert f'{held} (expected {_ABSENT}, but it is not a file)' in detail
     assert f'(expected {_ABSENT}, but it cannot be read: ' in detail
     assert 'same.py' not in detail
-    assert 'restore' in detail
-    assert 'pin it again' in detail
+    assert detail.endswith('the operator restores the file, or pins it again.')
+
+
+def test_what_the_implementer_reads_never_tells_it_to_pin_again(
+    workspace: Path, helper: Path
+) -> None:
+    brief = repair_brief(decide([_refused(workspace, _pinning({str(helper): _ABSENT}))]))
+    assert 'pin it again' not in brief
+    assert 'the operator restores the file, or pins it again' in brief
+    # The operator needs both, and the implementer is shown them.
+    assert str(helper) in brief
+    assert _ABSENT in brief
+    assert _digest(b'VALUE = 1\n') in brief
+
+
+def test_a_file_below_a_file_is_told_as_absent(workspace: Path, helper: Path) -> None:
+    detail = _refused(workspace, _pinning({str(helper / 'x.py'): _ABSENT})).detail
+    assert 'there is no such file' in detail
 
 
 def test_a_file_that_cannot_be_opened_fails_its_pin(
@@ -120,7 +136,11 @@ def test_a_relative_path_is_one_of_the_workspace_not_of_the_process(
     check = _pinning({'data/x.json': _digest(b'{}')})
     assert pin_result(workspace, check) is None
     assert pin_result(Path('workspace'), check) is None
-    assert 'data/x.json' in _refused(tmp_path, check).detail
+    # The path as written, and the place it stands for: a wrong folder shows.
+    detail = _refused(tmp_path, check).detail
+    assert f'data/x.json, looked for at {tmp_path / "data" / "x.json"} (expected ' in detail
+    absolute = str(tmp_path / 'gone.py')
+    assert 'looked for' not in _refused(workspace, _pinning({absolute: _ABSENT})).detail
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='a named pipe in the file system is POSIX')
@@ -353,8 +373,26 @@ def test_where_a_pinned_file_lies_is_decided_by_where_its_path_leads(
     assert outside_pin_problem(workspace, _pinning({through: _ABSENT})) is None
 
 
-# Elsewhere no second name that stays apart from the first once resolved can be made without
-# privileges; ``lies_inside`` has a test of its own that runs on every system.
+def test_a_pin_no_system_can_look_for_is_told_before_the_run(workspace: Path, helper: Path) -> None:
+    said = outside_pin_problem(workspace, _pinning({f'{helper.parent}/nul\x00.py': _ABSENT}))
+    assert said is not None
+    assert 'it cannot be read' in said
+
+
+def test_a_pinned_file_is_inside_by_the_folder_it_is_in_when_no_name_says_so(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``resolve`` is made to join nothing, as for one folder mounted under two names."""
+    _link(tmp_path / 'other-name', workspace)
+    monkeypatch.setattr(Path, 'resolve', lambda self, strict=False: self)
+    within = str(tmp_path / 'other-name' / 'new' / 'gone.py')
+    assert outside_pin_problem(workspace, _pinning({within: _ABSENT})) is None
+    beside = str(tmp_path / 'gone.py')
+    assert outside_pin_problem(workspace, _pinning({beside: _ABSENT})) is not None
+
+
+# The same with real names. Elsewhere no second name that stays apart from the first once
+# resolved can be made without privileges.
 @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows has these spellings')
 @pytest.mark.parametrize('form', ['extended', 'network'])
 def test_another_spelling_of_the_workspace_is_still_inside_it(
@@ -387,3 +425,16 @@ def test_validate_reports_a_failed_pin_of_a_gate_file(
     assert "[[checks]] 'a' [pins] pin failed" in drifted.stderr
     assert 'helper.py' in drifted.stderr
     assert not marker.exists()
+
+
+def test_validate_only_advises_of_a_failed_pin_of_a_check_that_does_not_block(
+    workspace: Path, helper: Path, tmp_path: Path
+) -> None:
+    """The gate passes with it, so ``validate`` does not refuse it."""
+    file, _ = _gate_file(tmp_path, helper, blocking=False)
+    helper.write_bytes(b'VALUE = 2\n')
+    told = CliRunner().invoke(cli.app, ['validate', str(file), '-w', str(workspace)])
+    assert (told.exit_code, told.stdout.strip()) == (EXIT_OK, 'ok (gate-only)')
+    assert '1 advisory(ies):' in told.stderr
+    assert "[[checks]] 'a' [pins] pin failed" in told.stderr
+    assert 'problem' not in told.stderr

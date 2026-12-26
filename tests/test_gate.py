@@ -15,6 +15,7 @@ on the dataclass.
 
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 from hypothesis import given
@@ -125,7 +126,8 @@ def _results(draw: st.DrawFn) -> tuple[CheckResult, ...]:
         independent = draw(_BOOL)
         passed = draw(_BOOL)
         check = _check(f'c{i}', blocking=blocking, independent=independent)
-        out.append(_result(check, passed=passed))
+        result = _result(check, passed=passed)
+        out.append(replace(result, pin_failed=not passed and draw(_BOOL)))
     return tuple(out)
 
 
@@ -140,6 +142,7 @@ def _mark_all_independent(results: tuple[CheckResult, ...]) -> tuple[CheckResult
             ),
             passed=r.passed,
             detail=r.detail,
+            pin_failed=r.pin_failed,
         )
         for r in results
     )
@@ -154,6 +157,17 @@ def test_independence_never_suppresses_blocking_red(results: tuple[CheckResult, 
     # And a blocking failure anywhere always means blocking_red, directly.
     expected = any(not r.passed and r.check.blocking for r in results)
     assert baseline == expected
+
+
+@given(_results())
+def test_a_red_is_independent_exactly_when_an_independent_blocking_check_ran_and_failed(
+    results: tuple[CheckResult, ...],
+) -> None:
+    verdict = decide(results)
+    ran_and_failed = [r for r in results if not r.passed and not r.pin_failed]
+    expected = any(r.check.blocking and r.check.independent for r in ran_and_failed)
+    assert verdict.independent_red == expected
+    assert verdict.blocking_red or not verdict.independent_red
 
 
 # --- phase scoping (checks_for) ----------------------------------------------

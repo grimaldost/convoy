@@ -160,16 +160,16 @@ engine's working directory, so use absolute paths); an `outputs` dir
 checkout — keep it out-of-tree); a working tree with uncommitted changes — modified,
 staged, or untracked and not ignored — which a run's `git add -A` would commit into the
 first PR (`reset` skips this check, since it discards them); a blocking independent
-check whose `asset` is in-tree (isolation fails closed); a pinned file outside the workspace
-that changed (kind `pins`); a `[[checks]].phases` tag that
+check whose `asset` is in-tree (isolation fails closed); a `[[checks]].phases` tag that
 no PR declares (the check would gate nothing); and a governance block that resolves to
 neither a `model` nor a known `tier`.
 
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
-top-level name or check key convoy does not read and, when a check is scoped, one for
-each PR whose tag `--phase` would refuse, both of which the dry run leaves out). Today
+top-level name or check key convoy does not read, one for each check that does not block and
+pins a file that changed and, when a check is scoped, one for
+each PR whose tag `--phase` would refuse, all of which the dry run leaves out). Today
 there are four: a PR that no blocking check gates, which therefore integrates unverified; a check
 declaring an `asset` on a lane that will never read it; a blocking gate that is
 path-scoped away from test files present in the workspace, so a green gate is a narrower
@@ -257,7 +257,7 @@ Every tool returns a single JSON object.
 **`convoy_run`, `dry_run: true`** — `{ ok, outcome, series_id, problems, advisories }`,
 where `outcome` is `validated` (clean, `ok: true`) or `usage` (problems found, `ok:
 false`), and `problems` is a list of `{ kind, where, message }` (empty when clean; `kind`
-is one of `governance`, `dag`, `paths`, `prompt`, `isolation`, `pins`, `phases`, `resume`,
+is one of `governance`, `dag`, `paths`, `prompt`, `isolation`, `phases`, `resume`,
 `run_id`, `seat`, `workspace`, and `where` locates the offending section or entry, e.g.
 `[[prs]] 'pr-2'`; a `workspace` problem — uncommitted changes in the tree — is located at
 the workspace path). `advisories` is a list of the same shape, always present and often
@@ -373,7 +373,8 @@ keeps that file at `.convoy/gate.toml`, where both surfaces find it without an a
 `convoy
 validate` accepts such a file too: it applies the refusals that stay decidable without a
 run — the selection must contain a blocking check, every blocking independent check
-must back its isolation, and a pinned file outside the workspace must be as pinned — and
+must back its isolation, and a file outside the workspace that a blocking check pins must be
+as pinned (kind `pins`; of a full series too, and no run or dry run looks) — and
 prints `ok (gate-only)`, which is how you learn a gate file is sound before its check commands
 cost anything. A file carrying `[branches]`, `[paths]`,
 `[review]` or `[[prs]]` is a full series and is validated as one, so a series that lost a
@@ -407,7 +408,8 @@ when the dispatch returns completed, the hook reuses the judge's verdict for tha
 subagent from `.convoy/hook.log` (same session, same agent, within the hour; a read-only
 verdict is reused as silence) and on a residual red exits 2 with the brief, which Claude
 Code shows to the *orchestrator* as feedback on the completed tool call — its cue to
-dispatch a fix subagent. The Agent tool dispatches asynchronously when
+dispatch a fix subagent, unless failed pins are the only blocking reds: then the header of
+either leg names the operator. The Agent tool dispatches asynchronously when
 `run_in_background` is unset (observed, not documented): the tool returns
 `async_launched` before the subagent has done anything, the messenger records it and
 gates nothing, and the orchestrator hears of a residual red only through the
@@ -447,7 +449,8 @@ run` is driving (its lock exists) is refused loudly too.
 Every firing appends one JSON line to `.convoy/hook.log` — the leg (`judge` /
 `messenger`), the event, the verdict and the hook's own exit code, the subagent's id,
 type and dated model (read from its transcript on the judge leg), the phases, the retry
-flag, per-check facts (`exit_code`, `timed_out`, `detail`), the gate's wall-clock, the
+flag, per-check facts (`exit_code`, `timed_out`, `detail`, and `pin_failed` when a check has
+pins), the gate's wall-clock, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
 brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not
@@ -657,7 +660,8 @@ least one entry.
 - **`pins`** holds a check to the files it runs, helpers included:
   `pins = { "${CONVOY_ORACLES}/probe.py" = "<sha256>" }`. They are hashed just before the
   check; when one changed, that check is a red without running and the others run. Pin files
-  outside the workspace, and only from a gate file the implementer cannot edit.
+  outside the workspace, marked `-text` when they are in a git checkout (it may convert line
+  endings), and only from a gate file the implementer cannot edit; re-run `--trust` after.
 - **Scoping checks by phase.** By default every check runs after every PR, which makes
   an *incremental* series impossible: if PR1 lands a core slice and PR4 completes it,
   the full suite is red until PR4, so PR1 cannot pass its own gate. Give a check
