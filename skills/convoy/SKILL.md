@@ -121,7 +121,8 @@ with the `run_id` it returns.
   machine trusts it) — absolute path to the file holding the `[[checks]]` to run: a full
   series.toml, or a minimal file carrying only `[series] id` and `[[checks]]`.
 - `workspace` (required) — absolute path to the tree to gate — the checks run there.
-  Convoy writes nothing in it, creates no branch and does not lock it.
+  Convoy writes nothing in it, unless `CONVOY_HOME` lies there, creates no branch and does not
+  lock it.
 - `phases`, `checks` (default `[]`) — what to run; both empty runs the whole gate. Phase
   tags run what a PR carrying them would be gated on. Check names (CLI `--check`, repeatable)
   run those alone, each once, in file order, with the same guards, and the result says
@@ -339,7 +340,8 @@ when absent or unset, and its system: `linux`, `win32`), `advisories`
 launcher (not when every check sets its own `PATH`) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing; `slot` for a gate that ran without a slot
-of the machine, and for a wrong value in the machine's settings), `waited_s` (the seconds it waited
+of the machine, for one that a gate started by its checks cannot recognise and so waits for, and
+for a wrong value in the machine's settings), `waited_s` (the seconds it waited
 for another gate, 0 when it did not, `null` when it ran without a slot),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution), `head`
 (the workspace's `HEAD` commit at gate time, not a claim that the working tree was clean), `tree`
@@ -470,7 +472,8 @@ which nothing is said. Keep the sum within 1500 s, the gate budget, which leaves
 the hook itself (on an armed firing uv starts twice: once for the guard, once for `convoy
 hook`), 15 s a check to end one that passes its limit, and the rest for a firing to wait its
 turns (below); `convoy validate`
-warns past it, and `convoy gate --init` scaffolds inside it. Plugin hooks live under the config directory, and convoy's own spawns run under config isolation, so the plugin's
+warns past it, and when many short checks leave a firing less than 60 s to wait, and
+`convoy gate --init` scaffolds inside it. Plugin hooks live under the config directory, and convoy's own spawns run under config isolation, so the plugin's
 hooks never fire inside a governed run; a hook a project wires in its own
 `.claude/settings.json` survives isolation and would fire inside one — the lock
 refusal above is what keeps it from gating a driven tree.
@@ -556,7 +559,7 @@ its environment: a check that clears its environment loses it, and a gate inside
 check's limit.
 
 And no workspace lock is taken: a slot orders gates, and nothing else. Convoy itself writes nothing
-to the tree — but the
+to the tree, unless `CONVOY_HOME` lies in it — but the
 check commands run in it and routinely do (caches, build output), so never gate a
 workspace a `convoy_run` is actively driving: beyond gating whatever that driver has
 checked out at that instant, the run's commit step stages the whole tree and can

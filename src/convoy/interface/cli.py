@@ -243,30 +243,40 @@ def _validate_gate_only_or_exit(
     typer.echo('ok (gate-only)')
 
 
-def _gate_budget_warning(spec: GateSpec) -> str:
-    """The advisory for a gate whose worst case passes the budget, or ``''``.
+# With less than this for its two waits, a firing of the hook hardly ever meets the end of
+# another gate.
+_LEAST_WAIT_SECONDS = 60
 
-    The threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into, not
+
+def _gate_budget_warning(spec: GateSpec) -> str:
+    """The advisory for a gate that leaves a firing of the hook too little time, or ``''``.
+
+    One threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into, not
     the bare hook timeout: a gate between the two fits the timeout but leaves a firing that
     finds another gate running little time to wait, or none. How much is the hook's own plan
-    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file.
+    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file. It keeps time to
+    end each check, so many short ones may use it up inside the budget: the other threshold is
+    ``_LEAST_WAIT_SECONDS`` of it.
 
     The hook consequence is stated conditionally: only the project's own spec ever runs
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
     argument, is bounded by its checks' own timeouts alone.
     """
     worst_case = spec.worst_case_seconds
-    if worst_case <= GATE_BUDGET_SECONDS:
+    spare = time_to_spare(worst_case, len(spec.checks))
+    over = worst_case > GATE_BUDGET_SECONDS
+    if not over and spare >= _LEAST_WAIT_SECONDS:
         return ''
     found = (
         f'warning: the limits of the {len(spec.checks)} check(s) add up to {worst_case} s, '
-        f'over the {GATE_BUDGET_SECONDS} s a gate may use of the {HOOK_TIMEOUT_SECONDS} s '
-        'hook timeout'
+        f'{"over" if over else "within"} the {GATE_BUDGET_SECONDS} s a gate may use of the '
+        f'{HOOK_TIMEOUT_SECONDS} s hook timeout'
     )
+    if not over:
+        found += f', but their number leaves a firing less than {_LEAST_WAIT_SECONDS} s to wait'
     if worst_case > HOOK_TIMEOUT_SECONDS:
         consequence = 'Claude Code kills a hook that outlasts the timeout without a word'
     else:
-        spare = time_to_spare(worst_case, len(spec.checks))
         ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
         consequence = (
             f'the rest holds {HOOK_MARGIN_SECONDS} s for the hook itself and {ending:g} s to end '
@@ -287,7 +297,8 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     return (
         f"{found}: if this file is the project's hook spec, {consequence}. "
         'A file only ever given to convoy_gate, or to `convoy gate` as an argument, never '
-        'runs under the hook timeout. Lower timeout_seconds or split the checks.'
+        'runs under the hook timeout. Lower timeout_seconds, or have fewer checks in the file: '
+        'merge short ones, or move some to another file.'
     )
 
 

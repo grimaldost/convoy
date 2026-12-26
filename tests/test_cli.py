@@ -333,6 +333,26 @@ def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_t
     assert [text for text in says if text not in warning] == [], warning
 
 
+@pytest.mark.parametrize(
+    ('checks', 'timeout', 'says'),
+    [
+        (40, 30, ['1200 s', 'within the 1500 s', '600 s to end', 'does not wait']),
+        (47, 22, ['1034 s', 'within the 1500 s', '705 s to end', '31 s in all']),
+        (18, 81, ['1458 s', 'within the 1500 s', '270 s to end', '42 s in all']),
+        (10, 150, []),  # 120 s
+        (15, 99, []),  # 60 s
+    ],
+)
+def test_validate_warns_when_many_short_checks_leave_a_firing_no_time_to_wait(
+    checks: int, timeout: int, says: list[str]
+) -> None:
+    """The hook keeps 15 s to end each check, so their number counts and not their limits alone."""
+    warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
+    assert [text for text in says if text not in warning] == [], warning
+    assert bool(warning) == bool(says)
+    assert ('merge short ones' in warning) == bool(says)
+
+
 def test_validate_stays_quiet_when_a_gate_fits_the_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

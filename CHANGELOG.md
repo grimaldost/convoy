@@ -32,12 +32,14 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   advisory. The envelope gains `waited_s`, the seconds before `started_at`, 0 when a slot was free
   and `null` when the gate ran without one, and advisories of the new kind `slot`; `convoy gate`
   says on stderr when a wait begins and ends. The system frees a slot when its gate ends, however it
-  ends; a gate that a check starts does not wait, by a variable every gate sets for its checks,
-  `CONVOY_GATE_RUN`; and when no slot can be managed the gate runs without one. No verdict and no
-  exit code changes. The hook waits for as long as its own timeout leaves, takes the judge lock of
-  the tree after the slot, and writes `waited_s` and `advisories` to its log line; its plan now
+  ends; a waiting gate that was suspended is passed over until it goes on; a gate that a check starts
+  does not wait, by a variable every gate sets for its checks, `CONVOY_GATE_RUN`; and when no slot
+  can be managed the gate runs without one. No verdict and no exit code changes. The hook waits for
+  as long as its own timeout leaves, takes the judge lock of the tree after the slot, and writes
+  `waited_s` and `advisories` to its log line; its plan now
   counts the time to end each check that passes its limit, so it leaves less time to wait than
-  before ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
+  before, and `convoy validate` warns when that is under 60 s
+  ([ADR-0016](docs/adr/0016-one-gate-at-a-time-on-a-machine.md)).
 - **(consumer-affecting) `convoy verify` says which blocking checks a tree has passed, and an
   envelope names the tree it judged (CONV-B90).** Whether a commit had passed every check was worked
   out by hand from several envelopes, and none of them said whether the work was committed or the

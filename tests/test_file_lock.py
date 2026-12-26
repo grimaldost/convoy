@@ -97,6 +97,21 @@ def test_a_child_process_does_not_keep_the_lock(tmp_path: Path) -> None:
         release(mine)
 
 
+def test_a_lock_given_back_is_free_while_a_child_still_shares_the_opening(tmp_path: Path) -> None:
+    """As a child does on POSIX until its program starts. A second descriptor stands for it."""
+    path = tmp_path / 'a.lock'
+    held = open_file(path, create=True)
+    assert try_lock(held) is True
+    shared = os.dup(held)
+    release(held)
+    mine = open_file(path)
+    try:
+        assert try_lock(mine) is True
+    finally:
+        os.close(shared)
+        release(mine)
+
+
 def test_the_content_of_a_locked_file_can_be_read_and_written(tmp_path: Path) -> None:
     path = tmp_path / 'a.lock'
     held = open_file(path, create=True)

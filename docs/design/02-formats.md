@@ -470,8 +470,8 @@ A check runs with the host's environment less the launcher variables `VIRTUAL_EN
 `[env]` table, for every check, and then the check's own `env` table, the later one winning.
 Both loaders merge the two into the check, so `convoy run` and `convoy gate` give a check the
 same environment, but for one variable: a gate sets `CONVOY_GATE_RUN` last, over the file, and a
-run does not (see "One gate at a time"). It is not in `env_names`. What the file sets is applied
-after the removal, so an author's own
+run does not (see "One gate at a time"). `env_names` has it only when the file sets it too, and
+that value is dropped. What the file sets is applied after the removal, so an author's own
 `VIRTUAL_ENV` stands.
 
 ```toml
@@ -833,7 +833,8 @@ ends. `convoy_gate` and the hook print nothing about it.
 
 They are read from `machine.toml` in convoy's per-user directory (`CONVOY_HOME`, default
 `~/.convoy`), whichever way convoy was started, and from two variables of the environment it was
-started with, which win over the file. An empty variable counts as unset.
+started with, which win over the file. An empty variable counts as unset. A `CONVOY_HOME` inside the
+repository a gate judges has to be ignored by git, or the files of the queue make `clean` false.
 
 ```toml
 [gate]
@@ -844,7 +845,7 @@ wait_seconds = 600
 | Setting | What it decides | Default, and why | What another machine would set |
 |---|---|---|---|
 | `[gate] slots`, `CONVOY_GATE_SLOTS` | How many gates may run their checks at once. A whole number; `0` is no limit | `1`: how many suites a machine can run side by side is known to its owner alone, and a gate that waited says the same as one that ran alone | One with the memory and processors for several suites: that number. One whose gates are short and small: `0` |
-| `[gate] wait_seconds`, `CONVOY_GATE_WAIT_SECONDS` | How long a gate waits for a slot before it runs without one. A whole number; `0` is not at all | No limit: whoever started the gate can see that it waits and interrupt it, and running anyway is what the slot is there to avoid | A server nobody watches, or one that runs many gates: the longest wait it can afford, such as `600`, so that a gate that hangs holds up the others for that long at most |
+| `[gate] wait_seconds`, `CONVOY_GATE_WAIT_SECONDS` | How long a gate waits for a slot before it runs without one. A whole number; `0` is not at all | No limit: running anyway is what the slot is there to avoid, and whoever started `convoy gate` can see that it waits and interrupt it. The caller of `convoy_gate` sees a silent call until the answer, so a server may want a limit here | A server nobody watches, or one that runs many gates: the longest wait it can afford, such as `600`, so that a gate that hangs holds up the others for that long at most |
 
 - **Who sets it.** The machine's owner in the file, or whoever starts convoy in a variable. No key
   of a series file does, since two series of one machine could disagree, and a file's `[env]` has no
@@ -867,19 +868,24 @@ wait_seconds = 600
 ### The queue
 
 - **Order.** Gates take a slot in the order they began to wait. One that ended, was killed or gave
-  up holds nobody back.
+  up holds nobody back. Nor does one that was suspended: a waiting gate dates its file every few
+  seconds, and one whose date is more than half a minute off is passed over until it goes on, when
+  it has its place again. A clock that was set, or a machine that slept, may upset the order for a
+  moment. A suspended gate that has a slot keeps it, and `wait_seconds` bounds the wait for it.
 - **A slot ends with its gate.** It is a lock the operating system frees when the process ends,
   however that happens, and a process a check left behind does not keep it. Two gates of one
   process, as in the MCP server, are two. A waiting gate's file that nobody locks is taken for
   one its gate left behind when its time is more than a few seconds from now, before or after.
 - **A gate inside a gate does not wait.** A gate that a check starts, at any depth, runs at once
-  while the outer one still runs, with `waited_s` `null` and no advisory. It knows by
+  while the gates around it still run, with `waited_s` `null` and no advisory; once the nearest has
+  ended, it waits like any other. It knows by
   `CONVOY_GATE_RUN`, which every gate sets for its checks, also with `slots = 0`, after a wait that
   ended without a slot, and when no slot could be managed. The value is the path of a file the outer
   gate keeps locked until it ends. One that is left over, copied or made up is ignored, and that
   gate waits like any other. A check that starts its command with a cleared environment loses the
   variable: a gate inside it then waits for its own outer gate, until the limit of the check. A gate
-  that could not make that file sets no variable.
+  that cannot make that file tries for a few seconds, and then sets no variable and says so in an
+  advisory of kind `slot`.
 - **It never decides a verdict.** When the per-user directory cannot be determined, a folder or a
   file cannot be made, the file system has no locks, or a file of the queue cannot be opened because
   another program holds it, which is tried again for a few seconds, the gate runs without a slot

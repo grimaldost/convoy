@@ -1622,6 +1622,8 @@ for the fastest. [triage]
   CLI says on stderr who holds the slot, and the envelope gains `waited_s`. A call that is cancelled
   while it waits runs no check. The hook takes its slot before its judge lock, inside one time plan,
   which now also counts the time to end each check that passes its limit.
+- A waiting gate dates its file every few seconds, and one that was suspended is passed over until it
+  goes on. `convoy validate` warns when the checks leave a firing less than 60 s for its waits.
 - The queue never decides a verdict: a gate that gets no slot runs without one, and an advisory of the
   new kind `slot` says why. [ADR-0016](adr/0016-one-gate-at-a-time-on-a-machine.md)
   records the default of one, the system lock and this rule.
@@ -1655,6 +1657,23 @@ a file with a malformed `[[prs]]` that loads now would be refused.
 `[[prs]]` of every file.
 
 **Effort** M · **Source** [review]
+
+### CONV-B93 — Waiting `convoy_gate` calls use up the threads that `convoy_status` needs.
+
+**Cause / evidence.** Each tool call of the MCP server runs on a thread of one pool
+(`asyncio.to_thread`: the number of processors plus 4, at most 32), and a call that waits for a slot
+keeps its thread, without a limit unless the machine sets one. With 8 waiting calls on a machine of 4
+processors, `convoy_status` on that server answers only when one of them ends. Running gates took
+threads before; waits this long are new with CONV-B91. [review: 2026-12-26 reading of CONV-B91]
+
+**Change.** Let a waiting call hold no thread of that pool, or keep some of its threads for the tools
+that answer at once.
+
+**Done when.** `convoy_status` answers while more `convoy_gate` calls wait than the pool has threads.
+
+**Status.** Proposed.
+
+**Effort** S · **Source** [review]
 
 ## Later
 

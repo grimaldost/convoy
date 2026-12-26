@@ -28,17 +28,20 @@ setting of the machine, in convoy's per-user directory or in the environment, an
 file: two series on one machine could disagree, and neither of them knows the machine. Gates take a
 slot in the order they came.
 
-**A gate waits without a limit unless the machine says otherwise.** Whoever started it can see that
-it waits and can interrupt it. A wait that ended by itself would run two gates at once, which is
-what the slot is there to avoid. A server nobody watches sets a limit. The hook has one from its
-host, so it waits only for what its own gate leaves, and then runs.
+**A gate waits without a limit unless the machine says otherwise.** A wait that ended by itself would
+run two gates at once, which is what the slot is there to avoid. Whoever started `convoy gate` can
+see that it waits and can interrupt it. The caller of `convoy_gate` cannot see it, since the call is
+silent until its answer, so a server nobody watches sets `wait_seconds`. The hook has a limit from
+its host, so it waits only for what its own gate leaves, and then runs.
 
 **A slot is a lock of the operating system on an open file.** The system frees it when the process
 that holds it ends, whether it finished, crashed or was killed, so no gate has to decide whether
 another one is still alive. A file with a process id in it needs that decision, and a process id is
 reused. `flock` on POSIX and `msvcrt.locking` on Windows sit behind one small module; on POSIX the
 lock belongs to the opening of the file, so two gates of one process are two. The child processes of
-a check do not inherit the file, so one that outlives its gate keeps no slot.
+a check do not inherit the file, so one that outlives its gate keeps no slot. What a lock does not
+tell is that a waiting gate was suspended. So a waiting gate also dates its file every few seconds,
+and one that has not for half a minute is passed over. A wrong guess costs the order and no slot.
 
 **A gate inside a gate does not wait.** A check may run a gate itself, and the outer one would then
 wait for a check that waits for the outer one. Each gate tells its checks, in one variable, the path
@@ -54,8 +57,8 @@ worse source of wrong answers than the load it is there to prevent.
 
 - A gate that starts while another runs takes longer to answer, and the answer says so in
   `waited_s`. Over MCP the wait counts towards what a client allows a call.
-- A gate that hangs holds the others of its user until its checks reach their limits. `wait_seconds`
-  bounds that.
+- A gate that hangs holds the others of its user until its checks reach their limits, and one that is
+  suspended with a slot until it goes on. `wait_seconds` bounds that.
 - A gate that ran without a slot may again have shared the machine. It says so in an advisory of
   kind `slot`, and a timeout in it is worth a second look.
 - The limit is per user, and per machine on a home that several machines mount. Two users of one
@@ -63,7 +66,7 @@ worse source of wrong answers than the load it is there to prevent.
 - Only gates take turns. A suite started by hand, a build or a `convoy run` still slows them.
 - The hook leaves its waits less time than before, since its plan now also counts the time to end
   each check that passes its limit. A firing that finds the machine busy for longer than that runs
-  beside the other gate.
+  beside the other gate. Many short checks can leave no time at all, which `convoy validate` says.
 - A check that clears its environment and starts a gate waits for its own outer gate until its
   limit.
 

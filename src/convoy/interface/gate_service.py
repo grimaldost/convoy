@@ -116,10 +116,11 @@ HOOK_MARGIN_SECONDS = 30
 
 # How much of the hook timeout a gate's worst case (the sum of its checks' limits) may take:
 # five checks at the default 300 s, what ``convoy gate --init`` scaffolds for a Python
-# project. The rest holds the margin, the time to end the checks that pass their limit, and
-# the two waits of a firing: for a slot of the machine and for another firing's gate in the
-# same tree. One threshold for two places: the scaffold fits its checks inside it and
-# ``convoy validate`` warns past it.
+# project. The rest holds the margin, the time to end each check that passes its limit, and
+# what that leaves for the two waits of a firing: for a slot of the machine and for another
+# firing's gate in the same tree. Many short checks inside the budget may leave them nothing.
+# The scaffold fits its checks inside it, and ``convoy validate`` warns past it and when the
+# waits get too little.
 GATE_BUDGET_SECONDS = 1500
 # What the hook keeps of its spare time for the second wait before it spends any on the first,
 # when there is twice as much (``hook.slot_wait_seconds``).

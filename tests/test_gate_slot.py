@@ -10,6 +10,8 @@ import asyncio
 import contextlib
 import json
 import os
+import random
+import signal
 import subprocess
 import sys
 import threading
@@ -30,6 +32,7 @@ from convoy.core.spec import Check, CheckEnv, GateSpec
 from convoy.interface import gate_slot
 from convoy.interface.cli import app
 from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
+from convoy.interface.file_lock import open_file, release, try_lock
 from convoy.interface.gate_service import machine_slots, run_gate
 from convoy.interface.gate_slot import (
     RUN_ENV,
@@ -97,6 +100,33 @@ def _leave_a_waiting_file(home: Path, made: float, *, slots: int = 1) -> Path:
     return path
 
 
+@contextmanager
+def _another_waits(home: Path, *, dated: float) -> Iterator[Path]:
+    """The file of a gate that waits, locked, and dated that many seconds from now."""
+    path = _leave_a_waiting_file(home, time.time())
+    fd = open_file(path)
+    assert try_lock(fd)
+    date = time.time_ns() + int(dated * _NS)
+    os.utime(path, ns=(date, date))
+    try:
+        yield path
+    finally:
+        release(fd)
+
+
+def _while_one_waits(clock: LockClock, events: dict[float, Callable[[], object]]) -> None:
+    """Let each event happen while a gate waits, once the clock has reached its time."""
+    due = sorted(events.items(), key=lambda event: event[0])
+
+    def look() -> None:
+        if clock.now >= due[0][0]:
+            due.pop(0)[1]()
+        if due:
+            clock.on_first_sleep = look
+
+    clock.on_first_sleep = look
+
+
 # --- a slot is taken and given back ---------------------------------------------------------
 
 
@@ -113,6 +143,7 @@ def test_a_turn_leaves_the_slot_file_and_nothing_else(home: Path) -> None:
         assert [name.split('-')[0] for name in _names(home)] == ['run', 'slot']
         slot = (_folder(home) / 'slot-1.lock').stat()
     assert _names(home) == ['slot-1.lock']
+    assert (_folder(home) / 'slot-1.lock').read_bytes() == b'', 'it still names the gate'
     with _Taker(home).turn():
         assert os.path.samestat((_folder(home) / 'slot-1.lock').stat(), slot)
 
@@ -160,19 +191,25 @@ def test_a_gate_that_came_later_does_not_take_a_slot_that_came_free(
     assert [got.waited_s for got in third] == [None]
 
 
-def test_the_order_holds_when_the_clock_is_set_back(home: Path, clock: LockClock) -> None:
-    """The later gate reads an earlier time than the one it stands behind."""
+@pytest.mark.parametrize('by', [-3600, 3600])
+def test_the_order_holds_after_the_clock_was_set(home: Path, clock: LockClock, by: int) -> None:
+    """Set back, the later gate reads an earlier time than the one it stands behind.
+
+    That one has looked once since: until then its file has a date of the old clock.
+    """
     third: list[Turn] = []
     with ExitStack() as first:
         first.enter_context(_Taker(home).turn())
 
+        def set_the_clock() -> None:
+            clock.wall = lambda: time.time() + by
+
         def meanwhile() -> None:
             first.close()
-            clock.wall = lambda: time.time() - 3600
             with _Taker(home, wait=0).turn() as got:
                 third.append(got)
 
-        clock.on_first_sleep = meanwhile
+        _while_one_waits(clock, {0.1: set_the_clock, 0.3: meanwhile})
         with _Taker(home).turn() as second:
             assert second.waited_s
     assert [got.waited_s for got in third] == [None]
@@ -289,6 +326,18 @@ def test_a_caller_that_left_before_a_free_slot_runs_nothing_either(home: Path) -
     assert _Taker(home, wait=0).waited() == 0
 
 
+@pytest.mark.parametrize('inside', [False, True])
+def test_a_caller_that_left_runs_nothing_where_no_slot_is_taken(home: Path, inside: bool) -> None:
+    left = threading.Event()
+    with _Taker(home).turn() as outer:
+        run = str(outer.check_env[RUN_ENV]) if inside else ''
+        taker = _Taker(home, slots=1 if inside else 0, run=run, left=left)
+        assert taker.waited() is None
+        left.set()
+        with pytest.raises(CallerLeftError), taker.turn():
+            pytest.fail('the gate ran')
+
+
 class _Says(list[str]):
     """A list of what was said that does something when it is said."""
 
@@ -337,6 +386,80 @@ def test_what_a_dead_gate_left_is_removed_by_the_next_one(home: Path) -> None:
     assert _names(home) == ['slot-1.lock', 'something-else']
 
 
+# --- gates that were suspended --------------------------------------------------------------
+
+
+@pytest.mark.parametrize('dated', [-3600.0, -45.0, 45.0, 3600.0])
+def test_a_waiting_gate_that_shows_no_life_holds_nobody_back_and_keeps_its_file(
+    home: Path, clock: LockClock, dated: float
+) -> None:
+    """In either direction: one dated in the future is what a clock set back leaves."""
+    with _another_waits(home, dated=dated) as path:
+        assert _Taker(home, wait=0).waited() == 0
+        assert path.exists()
+
+
+@pytest.mark.parametrize('dated', [-15.0, 0.0, 15.0])
+def test_a_waiting_gate_that_showed_life_lately_holds_the_later_ones_back(
+    home: Path, clock: LockClock, dated: float
+) -> None:
+    with _another_waits(home, dated=dated):
+        assert _Taker(home, wait=0).waited() is None
+
+
+def test_a_gate_that_waits_for_long_keeps_its_place(home: Path, clock: LockClock) -> None:
+    began = time.time()
+    clock.wall = lambda: began + clock.now
+    third: list[float | None] = []
+    with ExitStack() as first:
+        first.enter_context(_Taker(home).turn())
+
+        def meanwhile() -> None:
+            first.close()
+            third.append(_Taker(home, wait=0).waited())
+
+        _while_one_waits(clock, {100.0: meanwhile})
+        assert _Taker(home).waited()
+    assert third == [None]
+
+
+def test_a_suspended_gate_that_goes_on_has_its_place_again(home: Path, clock: LockClock) -> None:
+    """All that happens in one sleep of the second gate happens while it is suspended."""
+    began, suspended = time.time(), [0.0]
+    clock.wall = lambda: began + clock.now + suspended[0]
+    later: list[float | None] = []
+    with ExitStack() as first, ExitStack() as third:
+        first.enter_context(_Taker(home).turn())
+
+        def while_suspended() -> None:
+            suspended[0] = 60.0
+            first.close()
+            later.append(third.enter_context(_Taker(home, wait=0).turn()).waited_s)
+
+        def after_it_went_on() -> None:
+            third.close()
+            later.append(_Taker(home, wait=0).waited())
+
+        _while_one_waits(clock, {1.0: while_suspended, 1.3: after_it_went_on})
+        assert _Taker(home).waited()
+    assert later == [0, None]
+
+
+def test_a_file_whose_time_cannot_be_set_costs_the_gate_no_slot(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(1, 'not on this file system')
+
+    monkeypatch.setattr(os, 'utime', refuse)
+    with ExitStack() as first:
+        first.enter_context(_Taker(home).turn())
+        clock.on_first_sleep = first.close
+        with _Taker(home).turn() as got:
+            assert got.waited_s
+            assert got.advisories == ()
+
+
 # --- a queue that cannot be used ------------------------------------------------------------
 
 
@@ -348,11 +471,13 @@ def _runs_without_a_slot(got: Turn, why: str) -> None:
     assert why in advisory.message
 
 
-def test_a_home_that_is_a_file_costs_the_gate_its_slot_alone(home: Path) -> None:
+def test_a_home_that_is_a_file_costs_the_gate_its_slot_alone(home: Path, clock: LockClock) -> None:
+    """One fault, so one advisory, and it is not tried a second time."""
     home.touch()
     with _Taker(home).turn() as got:
         _runs_without_a_slot(got, 'home')
         assert got.check_env == {RUN_ENV: None}
+    assert clock.sleeps == []
 
 
 def test_a_home_that_cannot_be_determined_costs_the_gate_its_slot_alone() -> None:
@@ -372,13 +497,18 @@ def test_a_file_system_without_locks_costs_the_gate_its_slot_alone(
     assert _names(home) == ['slot-1.lock']  # a slot's file stays, once made
 
 
-def _refuse_to_open(monkeypatch: pytest.MonkeyPatch, kind: str, *, times: int) -> list[Path]:
-    """Windows' answer for a file another program holds for itself, *times* over."""
+def _refuse_to_open(
+    monkeypatch: pytest.MonkeyPatch, kind: str, *, times: int, new: bool = False
+) -> list[Path]:
+    """Windows' answer for a file another program holds for itself, *times* over.
+
+    Of the files that are there, or with *new* of those a gate makes for itself.
+    """
     refused: list[Path] = []
     real = gate_slot.open_file
 
     def open_file(path: Path, **how: bool) -> int:
-        if path.name.startswith(kind) and not how.get('new') and len(refused) < times:
+        if path.name.startswith(kind) and how.get('new', False) == new and len(refused) < times:
             refused.append(path)
             raise PermissionError(13, 'held by another program', str(path))
         return real(path, **how)
@@ -406,6 +536,146 @@ def test_a_file_that_can_be_opened_again_costs_a_wait(
     refused = _refuse_to_open(monkeypatch, kind, times=2)
     assert _Taker(home).waited()
     assert len(refused) == 2
+
+
+def test_the_seconds_of_trying_again_start_afresh_once_the_file_was_opened(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refused twice, each time for less than convoy tries, with more than that between them."""
+    real = gate_slot.open_file
+
+    def open_file(path: Path, **how: bool) -> int:
+        if path.name.startswith('slot') and (clock.now < 1 or 5 <= clock.now < 6):
+            raise PermissionError(13, 'held by another program', str(path))
+        return real(path, **how)
+
+    with _Taker(home).turn():
+        monkeypatch.setattr(gate_slot, 'open_file', open_file)
+        with _Taker(home, wait=10).turn() as got:
+            _runs_without_a_slot(got, 'waited 10.0 s')
+
+
+@pytest.mark.parametrize('kind', ['wait', 'run'])
+def test_a_new_file_that_another_gate_looks_at_is_locked_a_moment_later(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """To ask whether a file is locked takes its lock for an instant."""
+    made: list[int] = []
+    looks: list[int] = []
+    real_open, real_lock = gate_slot.open_file, gate_slot.try_lock
+
+    def open_file(path: Path, **how: bool) -> int:
+        fd = real_open(path, **how)
+        if how.get('new') and path.name.startswith(kind) and not made:
+            made.append(fd)
+        return fd
+
+    def try_lock(fd: int) -> bool:
+        if fd in made and len(looks) < 2:
+            looks.append(fd)
+            return False
+        return real_lock(fd)
+
+    with _Taker(home).turn():
+        monkeypatch.setattr(gate_slot, 'open_file', open_file)
+        monkeypatch.setattr(gate_slot, 'try_lock', try_lock)
+        with _Taker(home, wait=0).turn() as got:
+            _runs_without_a_slot(got, 'no slot came free')
+    assert len(looks) == 2
+    assert clock.sleeps == [gate_slot._SHORT_PAUSE_SECONDS] * 2
+
+
+def test_a_new_file_that_was_removed_before_it_was_locked_is_made_again(
+    home: Path, clock: LockClock, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else a gate that a check starts would look for a file that is not there."""
+    removed: list[Path] = []
+    real = gate_slot.open_file
+
+    def open_file(path: Path, **how: bool) -> int:
+        if how.get('new') and path.name.startswith('run') and not removed:
+            removed.append(path)
+            # What an opened file is once its name is gone, on a system that lets it go.
+            return real(tmp_path / 'removed', new=True)
+        return real(path, **how)
+
+    monkeypatch.setattr(gate_slot, 'open_file', open_file)
+    with _Taker(home).turn() as got:
+        run = got.check_env[RUN_ENV]
+        assert run is not None and Path(run).exists()
+        assert got.advisories == ()
+    assert len(removed) == 1
+
+
+def test_a_file_that_cannot_be_removed_at_once_is_tried_again(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to delete a file another gate is looking at."""
+    refused: list[Path] = []
+    real = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self.name.startswith('run') and len(refused) < 2:
+            refused.append(self)
+            raise PermissionError(13, 'in use', str(self))
+        real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, 'unlink', unlink)
+    with _Taker(home).turn():
+        pass
+    assert len(refused) == 2
+    assert _names(home) == ['slot-1.lock']
+
+
+def test_a_gate_of_very_many_slots_has_a_place_in_the_queue_the_others_can_read(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+
+    def none_free(folder: Path, *_args: object) -> None:
+        seen.append(len(gate_slot._queue(folder)))
+
+    monkeypatch.setattr(gate_slot, '_try_slots', none_free)
+    assert _Taker(home, slots=10**9, wait=0).waited() is None
+    assert seen == [0, 1]
+
+
+def test_the_file_the_gates_of_a_check_look_for_is_tried_again(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refused = _refuse_to_open(monkeypatch, 'run', times=2, new=True)
+    with _Taker(home).turn() as got:
+        assert (got.waited_s, got.advisories) == (0, ())
+        assert got.check_env[RUN_ENV] is not None
+    assert len(refused) == 2
+
+
+@pytest.mark.parametrize(('slots', 'waited'), [(1, 0), (0, None)])
+def test_a_gate_that_cannot_make_that_file_says_what_it_costs(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch, slots: int, waited: float | None
+) -> None:
+    _refuse_to_open(monkeypatch, 'run', times=1000, new=True)
+    taker = _Taker(home, slots=slots)
+    with taker.turn() as got:
+        assert got.waited_s == waited
+        assert got.check_env == {RUN_ENV: None}
+        [advisory] = got.advisories
+    assert advisory.kind == 'slot'
+    assert 'waits like any other' in advisory.message
+    assert 'held by another program' in advisory.message
+    assert taker.told == [f'gate slot: {advisory.message}']
+    assert sum(clock.sleeps) == pytest.approx(gate_slot.OPEN_RETRY_SECONDS, abs=0.5)
+
+
+def test_a_wait_that_passed_does_not_hide_that_the_file_cannot_be_made(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _Taker(home).turn():
+        _refuse_to_open(monkeypatch, 'run', times=1000, new=True)
+        with _Taker(home, wait=0).turn() as got:
+            passed, cannot = got.advisories
+    assert 'no slot came free' in passed.message
+    assert 'waits like any other' in cannot.message
 
 
 def test_an_unreadable_slot_file_says_another_gate_holds_it(home: Path, clock: LockClock) -> None:
@@ -482,6 +752,17 @@ def test_a_run_that_ended_or_was_made_up_is_ignored(home: Path, tmp_path: Path) 
         for value in (copied, str(unlocked), slot, Path(copied).name, 'yes', '\0', str(tmp_path)):
             with _Taker(home, wait=0, run=value).turn() as got:
                 assert [advisory.kind for advisory in got.advisories] == ['slot'], value
+
+
+def test_the_file_of_the_outer_gate_is_tried_again(
+    home: Path, clock: LockClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with _Taker(home).turn() as outer:
+        refused = _refuse_to_open(monkeypatch, 'run', times=2)
+        inner = _Taker(home, wait=0, run=str(outer.check_env[RUN_ENV]))
+        with inner.turn() as got:
+            assert (got.waited_s, got.advisories) == (None, ())
+    assert len(refused) == 2
 
 
 def test_an_inner_gate_that_can_make_no_file_passes_the_outer_one_on(
@@ -642,6 +923,35 @@ def test_a_refused_gate_takes_no_turn(tmp_path: Path) -> None:
     spec = GateSpec('s', (Check('a', 'exit 0', blocking=True),), 60)
     with pytest.raises(ValueError, match='nope'):
         run_gate(spec, tmp_path, ('nope',), turn=turn)
+
+
+def test_the_tree_is_looked_at_after_the_wait(tmp_path: Path) -> None:
+    """The gate judges what is there when its checks run, and names that commit."""
+    work = tmp_path / 'work'
+    work.mkdir()
+
+    def git(*args: str) -> str:
+        identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com')
+        command = ['git', *identity, '-c', 'commit.gpgsign=false', *args]
+        done = subprocess.run(command, cwd=work, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    git('init', '-q')
+    (work / 'file').write_text('before', encoding='utf-8')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'before the wait')
+    (work / 'file').write_text('after', encoding='utf-8')
+
+    @contextmanager
+    def turn(series_id: str, workspace: Path) -> Iterator[Turn]:
+        git('commit', '-q', '-a', '-m', 'during the wait')
+        yield Turn(waited_s=1)
+
+    spec = GateSpec('s', (Check('a', f'"{sys.executable}" -c "pass"', blocking=True),), 60)
+    outcome = run_gate(spec, work, tree_facts=True, turn=turn)
+    assert outcome.head == git('rev-parse', 'HEAD')
+    assert outcome.tree == git('rev-parse', 'HEAD^{tree}')
+    assert outcome.clean is True
 
 
 def test_a_gate_interrupted_while_it_waits_ends_as_one_interrupted_during_its_checks(
@@ -961,6 +1271,47 @@ def test_a_killed_waiting_gate_holds_nobody_back(machine: _Machine) -> None:
     assert machine.log() == ['a begin', 'a end', 'c begin', 'c end']
 
 
+def _suspend(pid: int, *, on: bool) -> None:
+    """Stop a process where it is, as Ctrl-Z in a shell does, or let it go on."""
+    if os.name != 'nt':
+        os.kill(pid, signal.SIGSTOP if on else signal.SIGCONT)
+        return
+    import ctypes
+
+    kernel, ntdll = ctypes.WinDLL('kernel32'), ctypes.WinDLL('ntdll')
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    process = ctypes.c_void_p(kernel.OpenProcess(0x0800, False, pid))  # PROCESS_SUSPEND_RESUME
+    assert process, f'process {pid} cannot be opened'
+    status = (ntdll.NtSuspendProcess if on else ntdll.NtResumeProcess)(process)
+    kernel.CloseHandle(process)
+    assert status == 0
+
+
+def test_a_suspended_waiting_gate_holds_nobody_back_and_ends_once_it_goes_on(
+    machine: _Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = machine.start(machine.file('a'))
+    machine.began('a', first)
+    second = machine.start(machine.file('b'))
+    machine.until_waiting('b')
+    pid = int((machine.root / 'b.pid').read_text(encoding='utf-8'))
+    # For the gate of this process alone, which would else wait half a minute.
+    monkeypatch.setattr(gate_slot, 'SUSPENDED_AFTER_SECONDS', 1.0)
+    _suspend(pid, on=True)
+    try:
+        machine.go('a')
+        assert _envelope(first)['ok'] is True
+        # The limit only ends a failure; a gate that is not held back waits about a second.
+        later = machine_slots(os.environ).turn('later', machine.root, longest=30)
+        with later as got:
+            assert got.waited_s is not None, 'the suspended gate held it back'
+            assert machine.log() == ['a begin', 'a end']
+    finally:
+        _suspend(pid, on=False)
+    machine.go('b')
+    assert _envelope(second)['waited_s'] > 0
+
+
 @pytest.mark.parametrize('slots', ['1', '0'])
 def test_a_gate_started_by_a_check_ends_without_waiting(machine: _Machine, slots: str) -> None:
     inner = machine.file('inner', run=f'"{sys.executable}" -c "pass"')
@@ -1047,3 +1398,94 @@ def test_an_unusable_home_changes_no_exit_code(machine: _Machine, tmp_path: Path
     assert gate.returncode == EXIT_BLOCKED
     assert envelope['waited_s'] is None
     assert [item['kind'] for item in envelope['advisories']] == ['slot']
+
+
+# Takes turns and says of each whether more gates were inside than there are slots, by files of
+# its own that only one can make. Arguments: home, slots, turns, the folder for those files ('' for
+# one that is only there to be killed).
+_TURNS = """\
+import json, os, sys, time
+from pathlib import Path
+from convoy.interface.gate_slot import GateSlots, SlotSettings
+home, slots, turns, marks = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+print(os.getpid(), flush=True)
+
+def enter():
+    for _ in range(200):
+        refused = False
+        for number in range(slots):
+            mark = Path(marks, f'inside-{number}')
+            try:
+                os.close(os.open(mark, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                return mark
+            except FileExistsError:
+                pass
+            except PermissionError:  # Windows, while the one before is being deleted
+                refused = True
+        if not refused:
+            return None
+        time.sleep(0.005)
+    sys.exit('no mark could be made')
+
+for _ in range(turns):
+    with GateSlots(home, SlotSettings(slots)).turn('w', home) as got:
+        mark = enter() if marks else None
+        time.sleep(0.005)
+        if mark:
+            mark.unlink()
+    said = [advisory.message for advisory in got.advisories]
+    print(json.dumps([bool(marks) and mark is None, got.waited_s, said]), flush=True)
+"""
+
+
+@pytest.mark.parametrize('slots', [1, 2])
+def test_gates_killed_at_any_moment_cost_the_others_no_slot_and_let_no_two_share_one(
+    home: Path, tmp_path: Path, slots: int
+) -> None:
+    seed = random.randrange(10**6)
+    chance = random.Random(seed)
+    started: list[subprocess.Popen[str]] = []
+
+    def start(turns: int, marks: str) -> subprocess.Popen[str]:
+        arguments = [str(home), str(slots), str(turns), marks]
+        gate = subprocess.Popen(
+            [sys.executable, '-c', _TURNS, *arguments],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding='utf-8',
+        )
+        started.append(gate)
+        return gate
+
+    def end_all() -> None:
+        for gate in started:
+            gate.kill()
+
+    guard = threading.Timer(HANG_GUARD_SECONDS, end_all)
+    guard.start()
+    try:
+        workers = [start(6, str(tmp_path)) for _ in range(3)]
+        for _ in range(3):
+            victim = start(1_000_000, '')
+            assert victim.stdout is not None
+            # The one ``Popen`` knows may be a launcher.
+            pid = int(victim.stdout.readline())
+            for _ in range(chance.randrange(3)):
+                victim.stdout.readline()
+            # No verdict depends on this: it moves the kill to another step of a turn.
+            time.sleep(chance.random() / 20)
+            os.kill(pid, signal.SIGTERM if os.name == 'nt' else signal.SIGKILL)
+        turns = []
+        for worker in workers:
+            said, _ = worker.communicate()
+            assert worker.returncode == 0, f'seed {seed}: a gate ended early, or never'
+            turns += [json.loads(line) for line in said.splitlines()[1:]]
+    finally:
+        guard.cancel()
+        end_all()
+        for gate in started:
+            gate.communicate()
+    assert len(turns) == 18
+    assert [turn for turn in turns if turn[0]] == [], f'seed {seed}: more gates than slots'
+    assert [turn for turn in turns if turn[1] is None] == [], f'seed {seed}: a gate got no slot'

@@ -93,7 +93,8 @@ The rules the loader and the gate enforce (`core/spec.py`, `gate_service.run_gat
 - `timeout_seconds` in `[governance]` bounds each check (default 300), and on a check it
   replaces that value for the check. The limits together should fit the gate budget of 1500 s,
   because Claude Code kills a hook at
-  1800 s and says nothing; `convoy validate` warns past it.
+  1800 s and says nothing; `convoy validate` warns past it, and when the checks leave a firing less
+  than 60 s to wait.
 
 To start from the project's own toolchain instead of by hand, `convoy gate --init` scaffolds
 `.convoy/gate.toml` (and a `.gitignore` for the hook's log and locks) from what it finds, and

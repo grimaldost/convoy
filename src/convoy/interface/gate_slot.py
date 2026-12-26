@@ -13,7 +13,8 @@ and its system, and every question is answered by the lock of a file
   replaced. Its content names the holder, for the line another gate prints, and nothing else.
 - ``wait-<order>-<made>-<slots>-<token>.lock``: a gate waits while this is locked. *order* sorts
   the queue, *made* is the clock when the file was made, *slots* is how many slots that gate
-  may choose from.
+  may choose from. The gate dates the file anew every few seconds. One that is locked and has an
+  old date belongs to a gate that was suspended: it is passed over until the gate goes on.
 - ``run-<made>-<token>.lock``: a gate runs its checks while this is locked. Its path is what a
   check is told in ``CONVOY_GATE_RUN``, so that a gate the check starts can see that it runs
   inside another one, and does not wait for it.
@@ -66,6 +67,9 @@ _FOLDER = 'gate-slots'
 POLL_SECONDS = 0.2
 # The age from which a file nobody locks is one its gate left behind.
 ABANDONED_AFTER_SECONDS = 5.0
+# How often a waiting gate dates its file anew, and the age from which it seems suspended.
+SIGN_OF_LIFE_SECONDS = 5.0
+SUSPENDED_AFTER_SECONDS = 30.0
 # How long a file that another program holds, so that it cannot be opened, is tried again.
 OPEN_RETRY_SECONDS = 3.0
 _SHORT_PAUSE_SECONDS = 0.01
@@ -318,14 +322,36 @@ def _in_line(folder: Path, slots: int) -> Generator[_Waiting]:
         _leave(fd, path)
 
 
+def _show_life(path: Path, shown: int) -> int:
+    """Date the gate's own waiting file anew if *shown* is a while ago; the time it was last done.
+
+    By the clock the other gates compare with. So when that clock was set, or the machine slept,
+    the next look puts the date right, and until then only the order may suffer.
+    """
+    now = time.time_ns()
+    if abs(now - shown) < SIGN_OF_LIFE_SECONDS * 1e9:
+        return shown
+    # Where a file's time cannot be set, the gate loses its place after a while, and no more.
+    with contextlib.suppress(OSError):
+        os.utime(path, ns=(now, now))
+    return now
+
+
 def _still_waits(waiting: _Waiting, patience: _Patience) -> bool:
-    """Whether the gate of a waiting file is still there; one it left behind is removed."""
+    """Whether the gate of a waiting file still looks for a slot.
+
+    A file its gate left behind is removed. That of a suspended gate stays, and holds its place
+    again once the gate goes on.
+    """
     try:
         fd = patience.open(waiting.path)
     except FileNotFoundError:
         return False
-    if fd is None or _is_locked(fd):
+    if fd is None:
         return True
+    dated = os.fstat(fd).st_mtime_ns
+    if _is_locked(fd):
+        return abs(time.time_ns() - dated) <= SUSPENDED_AFTER_SECONDS * 1e9
     if not _is_abandoned(waiting.made, time.time_ns()):
         return True
     with contextlib.suppress(OSError):
@@ -397,6 +423,20 @@ def _holder(path: Path) -> str:
     return ''.join(char if char.isprintable() else '?' for char in text)
 
 
+def _clear_away(folder: Path) -> None:
+    """Remove what gates that died left in the queue."""
+    with contextlib.suppress(OSError):
+        for name in os.listdir(folder):
+            if match := _WAIT_FILE.fullmatch(name):
+                _remove_if_abandoned(folder / name, int(match[2]))
+            elif match := _RUN_FILE.fullmatch(name):
+                _remove_if_abandoned(folder / name, int(match[1]))
+
+
+def _same_fault(one: OSError, other: OSError | None) -> bool:
+    return type(one) is type(other) and one.errno == getattr(other, 'errno', None)
+
+
 # --- a turn ---------------------------------------------------------------------------------
 
 
@@ -433,27 +473,42 @@ class GateSlots:
 
         Waits as the settings say, and at most *longest* seconds. A gate that a check of another
         gate started takes no slot and does not wait. Nor does one that has waited long enough or
-        that finds no usable queue: it runs without a slot, and an advisory says so. Nothing of
-        the queue raises, except :class:`CallerLeftError`.
+        that finds no usable queue: it runs without a slot, and an advisory says so. Another says
+        so when the gates its checks start cannot know this one. Nothing of the queue raises,
+        except :class:`CallerLeftError`.
         """
         advisories = [*self._settings.advisories]
         for advisory in advisories:
             self._say(advisory.message)
+
+        def remark(message: str) -> None:
+            advisories.append(Advisory(kind='slot', where='gate slot', message=message))
+            self._say(message)
+
         with ExitStack() as held:
             inside, waited, trouble = False, None, ''
+            fault: OSError | None = None
             try:
                 inside = self._runs_inside_another()
                 if self._slots and not inside:
                     waited, trouble = self._take(held, series_id, workspace, longest)
             except OSError as exc:
+                fault = exc
                 trouble = f'no slot can be managed, so the gate runs without one: {exc}'
             if trouble:
-                advisories.append(Advisory(kind='slot', where='gate slot', message=trouble))
-                self._say(trouble)
-            own = self._announce(held)
+                remark(trouble)
+            # Without a file of its own, a gate inside another passes that one's on.
+            run = self._run if inside else None
+            try:
+                run = self._announce(held, once=inside or fault is not None)
+            except OSError as exc:
+                if not inside and not _same_fault(exc, fault):
+                    remark(
+                        'the file that tells a gate started by a check about this one cannot be '
+                        f'made, so such a gate waits like any other: {exc}'
+                    )
             self._stop_if_the_caller_left()
-            outer = self._run if inside else None
-            yield Turn(waited, tuple(advisories), {RUN_ENV: own or outer})
+            yield Turn(waited, tuple(advisories), {RUN_ENV: run})
 
     def _take(
         self, held: ExitStack, series_id: str, workspace: Path, longest: float | None
@@ -474,8 +529,10 @@ class GateSlots:
             held.callback(_give_back, slot)
         else:
             with _in_line(folder, self._slots) as mine:
+                shown = 0
                 while True:
                     self._stop_if_the_caller_left()
+                    shown = _show_life(mine.path, shown)
                     slot = _try_slots(folder, mine, patience)
                     waited = time.monotonic() - began
                     if slot is not None:
@@ -511,20 +568,26 @@ class GateSlots:
         holders = [text for n in numbers if (text := _holder(_slot_path(folder, n)))]
         return f'held by {"; ".join(holders)}' if holders else 'held by another gate'
 
-    def _announce(self, held: ExitStack) -> str | None:
-        """Lock this gate's own ``run-…`` file while *held* lasts; its path, if it can be made."""
-        try:
-            folder = self._folder()
-            for name in os.listdir(folder):
-                if match := _WAIT_FILE.fullmatch(name):
-                    _remove_if_abandoned(folder / name, int(match[2]))
-                elif match := _RUN_FILE.fullmatch(name):
-                    _remove_if_abandoned(folder / name, int(match[1]))
-            path = folder / f'run-{time.time_ns()}-{secrets.token_hex(6)}.lock'
-            fd = _make_locked(path)
-        except OSError:
-            return None
+    def _announce(self, held: ExitStack, *, once: bool) -> str:
+        """Lock this gate's own ``run-…`` file while *held* lasts, and return its path.
+
+        What cannot be made is tried again for a while, unless *once*: a gate that a check starts
+        would otherwise wait for this one, until the limit of that check.
+        """
+        since = time.monotonic()
+        while True:
+            try:
+                folder = self._folder()
+                path = folder / f'run-{time.time_ns()}-{secrets.token_hex(6)}.lock'
+                fd = _make_locked(path)
+                break
+            except OSError:
+                if once or time.monotonic() - since >= OPEN_RETRY_SECONDS:
+                    raise
+            self._stop_if_the_caller_left()
+            self._pause(POLL_SECONDS)
         held.callback(_leave, fd, path)
+        _clear_away(folder)
         return str(path)
 
     def _runs_inside_another(self) -> bool:

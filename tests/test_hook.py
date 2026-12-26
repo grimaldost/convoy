@@ -1129,6 +1129,50 @@ def test_a_scaffolded_tree_stays_clean_while_a_judge_holds_its_lock(
     assert git('status', '--porcelain', '--untracked-files=all') == ''
 
 
+# Red when two run at once. It stays a moment, so that a second one would meet it.
+_ALONE = """\
+import os, sys, time
+os.close(os.open(sys.argv[1], os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+time.sleep(0.5)
+os.unlink(sys.argv[1])
+"""
+
+
+def test_two_hook_processes_in_one_tree_are_both_judged_while_another_gate_has_the_slot(
+    tmp_path: Path,
+) -> None:
+    """The tests above fire from threads and on a scripted clock; these are the real thing."""
+    root, script = tmp_path / 'proj', tmp_path / 'alone.py'
+    script.write_text(_ALONE, encoding='utf-8')
+    _project(root, _check('alone', f'"{sys.executable}" "{script}" "{tmp_path / "inside"}"'))
+    env = _env_trusting(tmp_path, root)
+    firings: list[subprocess.Popen[bytes]] = []
+    with _another_gate(env):
+        try:
+            for agent in ('agent-a', 'agent-b'):
+                event = tmp_path / f'{agent}.json'
+                event.write_bytes(_writer_stop(tmp_path, root, agent))
+                with event.open('rb') as stdin:
+                    firing = subprocess.Popen(
+                        [sys.executable, '-m', 'convoy', 'hook'],
+                        stdin=stdin,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        env={**os.environ, **env, 'CONVOY_GATE_WAIT_SECONDS': '1'},
+                    )
+                firings.append(firing)
+            said = [firing.communicate(timeout=HANG_GUARD_SECONDS)[1] for firing in firings]
+        finally:
+            for firing in firings:
+                firing.kill()
+                firing.communicate()
+    assert said == [b'', b'']
+    assert [firing.returncode for firing in firings] == [HOOK_EXIT_SILENT] * 2
+    lines = sorted(_log_lines(root), key=lambda line: line['agent_id'])
+    facts = [(line['agent_id'], line['outcome'], line['waited_s']) for line in lines]
+    assert facts == [('agent-a', 'completed', None), ('agent-b', 'completed', None)]
+
+
 def test_the_judge_waits_a_third_of_the_hook_timeout() -> None:
     """The docs state the bound as 600 s; this keeps the number and the constant together."""
     assert hook_module.JUDGE_WAIT_SECONDS == hook_module.HOOK_TIMEOUT_SECONDS / 3 == 600
