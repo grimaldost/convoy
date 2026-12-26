@@ -84,6 +84,7 @@ def test_a_timeout_with_a_survivor_says_so_and_the_next_check_runs(
     assert stuck.exit_code is None
     assert stuck.detail.startswith('timed out after 2s')
     assert 'survived' in stuck.detail
+    assert 'kill' not in stuck.detail, 'a command that has exited gets none on Windows'
     assert PRINTED in stuck.output_tail
     assert following.check.name == 'next'
 

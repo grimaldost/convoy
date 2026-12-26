@@ -66,6 +66,7 @@ from convoy.interface.gate_service import (
     trusted_projects,
     working_tree_of,
 )
+from convoy.interface.streams import say
 
 _PY = sys.executable
 
@@ -1099,7 +1100,7 @@ def test_envelope_advisories_tell_the_unread_keys_before_the_shell_ones(
     )
     envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
     kinds = [advisory['kind'] for advisory in envelope['advisories']]
-    assert asdict(told) in envelope['advisories']
+    assert envelope['advisories'].count(asdict(told)) == 1
     assert kinds.index('spec') < kinds.index('shell')
     assert envelope['outcome'] == 'completed'
     assert envelope['exit_code'] == EXIT_OK
@@ -1145,9 +1146,44 @@ def test_a_gate_not_selected_by_name_is_not_partial(
 
 
 def test_naming_every_check_is_still_a_selection_by_name(tmp_path: Path) -> None:
-    spec = _spec(_check('x', _OK))
+    spec = _spec(_check('x', _OK), _check('y', _OK))
 
-    assert run_gate(spec, tmp_path, names=('x',)).partial is True
+    outcome = run_gate(spec, tmp_path, names=('y', 'x'))
+
+    assert gate_envelope(spec, tmp_path, outcome)['partial'] is True
+    assert gate_brief_envelope(outcome)['partial'] is True
+
+
+def test_a_name_that_differs_only_in_case_is_unknown_beside_a_known_one(tmp_path: Path) -> None:
+    marker = tmp_path / 'ran'
+    spec = _spec(_check('suite', _touch(marker)))
+
+    with pytest.raises(UnknownCheckError, match="'Suite'"):
+        run_gate(spec, tmp_path, names=('suite', 'Suite'))
+
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ('declared', 'asked', 'shown_declared', 'shown_asked'),
+    [
+        ('max', 'm\u0430x', "'max'", "'m\\u0430x'"),
+        ('m\u0430x', 'max', "'m\\u0430x'", "'max'"),
+    ],
+    ids=['the asked name looks declared', 'the declared name looks plain'],
+)
+def test_names_that_look_alike_are_told_apart(
+    tmp_path: Path, declared: str, asked: str, shown_declared: str, shown_asked: str
+) -> None:
+    """U+0430, a Cyrillic letter, prints as the Latin ``a`` does."""
+    spec = _spec(_check(declared, _OK))
+
+    with pytest.raises(UnknownCheckError) as refused:
+        run_gate(spec, tmp_path, names=(asked,))
+
+    message = str(refused.value)
+    assert f'check name(s) {shown_asked} match no check' in message
+    assert f'declared: {shown_declared})' in message
 
 
 def test_an_unknown_check_name_is_refused_before_any_check_runs(tmp_path: Path) -> None:
@@ -1245,12 +1281,13 @@ def test_no_env_value_reaches_the_envelope_the_record_or_stderr(
         replace(_check('guarded', _OK, blocking=False, independent=True), env=env),
         timeout=2,
     )
-    recorder = GateRecorder(log_dir)
+    recorder = GateRecorder(log_dir, tell=say)
     outcome = run_gate(spec, workspace, recorder=recorder)
     envelope = gate_envelope(spec, workspace, outcome)
     recorder.write_envelope(envelope)
 
     said = capsys.readouterr()
+    assert 'gate record:' in said.err  # the recorder spoke, so its lines are looked at
     written = {path.name: path.read_bytes() for path in log_dir.rglob('*') if path.is_file()}
     assert {'results.jsonl', 'envelope.json', '01-green.log', '02-red.log'} <= set(written)
     shown = [
@@ -1278,3 +1315,50 @@ def test_no_env_value_reaches_a_refusal(tmp_path: Path, refusal: str) -> None:
     usage = gate_usage_envelope(refused.value, error_kind='spec')
     assert _PLANTED not in json.dumps(usage)
     assert _PLANTED not in ''.join(traceback.format_exception(refused.value))
+
+
+# --- the phases [[prs]] declares, for a file that carries phases_from -----------------------
+
+
+def _phased_file(*checks: str, prs: tuple[str, ...] = ('a', 'b', 'c')) -> GateSpec:
+    tables = ''.join(f'[[prs]]\nid = "pr-{name}"\nphase = "{name}"\n' for name in prs)
+    return load_gate_spec('[series]\nid = "phased"\n' + ''.join(checks) + tables)
+
+
+def _table(name: str, extra: str = '') -> str:
+    return f'[[checks]]\nname = "{name}"\nrun = "exit 0"\nblocking = true\n{extra}'
+
+
+def test_a_phase_only_prs_declares_takes_the_checks_a_run_would(tmp_path: Path) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases_from = "b"\n'))
+
+    outcome = run_gate(spec, tmp_path, phases=('a',))
+
+    assert _ran(outcome) == ['suite']
+    assert outcome.partial is False
+
+
+def test_a_tag_neither_a_check_nor_a_pr_declares_is_refused_and_told_the_known(
+    tmp_path: Path,
+) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(UnknownPhaseError) as refused:
+        run_gate(spec, tmp_path, phases=('z',))
+
+    assert "'z'" in str(refused.value)
+    assert '(declared: a, b, c)' in str(refused.value)
+
+
+def test_a_known_phase_with_nothing_blocking_is_refused(tmp_path: Path) -> None:
+    spec = _phased_file(_table('later', 'phases_from = "b"\n'))
+
+    with pytest.raises(EmptySelectionError):
+        run_gate(spec, tmp_path, phases=('a',))
+
+
+def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path) -> None:
+    spec = _phased_file(_table('suite'), _table('later', 'phases = ["b"]\n'))
+
+    with pytest.raises(UnknownPhaseError, match=r'\(declared: b\)'):
+        run_gate(spec, tmp_path, phases=('a',))

@@ -666,3 +666,14 @@ def test_the_formats_document_says_how_env_is_set_and_to_keep_no_secret_in_it() 
     section = flat.split('## The environment of the checks', 1)[1].split(' ## ', 1)[0]
     for said in ('`[env]`', '`env_names`', 'secret', 'Windows', '${CONVOY_*}', 'by code point'):
         assert said in section, said
+
+
+def test_the_manual_marks_as_required_what_the_tools_require() -> None:
+    """A model that reads ``series_file (required)`` under ``convoy_gate`` always passes it,
+    and so never meets the question of whether the project's own spec is trusted."""
+    body = _text('skills', 'convoy', 'SKILL.md')
+    arguments = body.split('\n## Arguments', 1)[1].split('\n## ', 1)[0]
+    for tool in asyncio.run(build_server().list_tools()):
+        section = arguments.split(f'### `{tool.name}`', 1)[1].split('\n### ', 1)[0]
+        marked = set(re.findall(r'^- `(\w+)` \(required\)', section, re.MULTILINE))
+        assert marked == set(tool.input_schema.get('required', [])), tool.name

@@ -405,7 +405,8 @@ def _gate_impl(
             exc, error_kind=error_kind(exc), series_id=spec.id, log_dir=recorder.log_dir
         )
     envelope = gate_envelope(spec, tree, outcome)
-    recorder.write_envelope(envelope)
+    lost = recorder.write_envelope(envelope)
+    envelope['advisories'] = [*envelope['advisories'], *map(asdict, lost)]
     return gate_brief_envelope(outcome) if brief else envelope
 
 
@@ -446,8 +447,9 @@ async def convoy_gate(
                 'Optional phase tags. Empty, with no check named, runs the whole gate; '
                 'tags run exactly the '
                 'checks a PR carrying them would be gated on (the unscoped checks plus '
-                'the ones scoped to a named tag). A tag no check declares is refused as '
-                'a usage error, not silently narrowed to a green.'
+                'the ones scoped to a named tag). A tag that no check declares, nor '
+                '[[prs]] in a file with phases_from, is refused as a usage error, not '
+                'silently narrowed to a green.'
             )
         ),
     ] = None,
@@ -458,7 +460,9 @@ async def convoy_gate(
                 'Return the compact envelope {ok, outcome, repair_brief, partial, '
                 'convoy_version} instead of the full one — for reading the verdict inside a '
                 'model turn '
-                'with nothing else in it. Usage results are unchanged.'
+                'with nothing else in it. It tells neither the phases nor the counts, so '
+                'completed there may speak for a part of the checks. Usage results are '
+                'unchanged.'
             )
         ),
     ] = False,
@@ -508,7 +512,7 @@ async def convoy_gate(
     ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype}``: the shell the checks
     ran under and the host's ``bash``, ``LANG``, ``LC_ALL`` and ``LC_CTYPE``), ``advisories``
     (located ``{kind, where, message}`` items; a
-    ``spec`` one for each key or table of the file that convoy does not read; on Windows ``shell``
+    ``spec`` one for each top-level name or check key convoy does not read; on Windows ``shell``
     advisories for a ``bash`` that is the WSL launcher (not when every check sets its own
     ``PATH``) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; and a ``record`` advisory when the run's folder is absent or lacks a
@@ -523,7 +527,8 @@ async def convoy_gate(
     LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30
     minutes, run ``convoy gate --log-dir <dir>`` in a background shell instead and read the
     folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
-    ``envelope.json`` appears only once the gate has ended.
+    ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
+    dropped: only the answer names the folder otherwise.
     """
     return await asyncio.to_thread(
         _gate_impl, workspace, series_file, phases or [], brief, log_dir, checks or []

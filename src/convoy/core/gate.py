@@ -31,7 +31,9 @@ class EmptySelectionError(GateUsageError):
 
 
 class UnknownPhaseError(GateUsageError):
-    """A requested phase tag appears on no check — the named gate cannot run.
+    """A requested phase tag is not one the gate knows — the named gate cannot run.
+
+    The known tags are :func:`known_phases`.
 
     The run-side twin is pre-flight's ``check_phases`` problem: a tag typo silently
     disabling a check is worse than a missing check, because the result still looks
@@ -193,6 +195,16 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
         for check in checks
         if not check.phases or any(phase in check.phases for phase in phases)
     )
+
+
+def known_phases(checks: Sequence[Check], pr_phases: Sequence[str]) -> frozenset[str]:
+    """The phase tags a gate-only invocation may be asked for.
+
+    Those the checks list, and *pr_phases*: the ``[[prs]].phase`` tags of a file whose check
+    carries ``phases_from`` (``GateSpec.pr_phases``), empty otherwise. A tag only ``[[prs]]``
+    declares selects the unscoped checks, which is what a run takes for that PR.
+    """
+    return frozenset(pr_phases).union(*(check.phases for check in checks))
 
 
 def checks_for_names(checks: Sequence[Check], names: Sequence[str]) -> tuple[Check, ...]:
