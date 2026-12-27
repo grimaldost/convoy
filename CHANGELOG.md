@@ -15,7 +15,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [0.21.0] - 2026-12-27
 
-**Minor**, by the test in `docs/design/02-formats.md`: eleven entries below carry
+**Minor**, by the test in `docs/design/02-formats.md`: twelve entries below carry
 **(consumer-affecting)**. They add series keys, envelope fields, advisory kinds, options, a command and
 an exit code, and some change what an existing file or request does.
 
@@ -32,7 +32,8 @@ check whose `asset` lies inside the judged folder is refused also when the path 
 
 What is new and used only when asked for: `convoy verify`, `--check`, `--log-dir`, and those keys. The
 runner stays frozen. It takes no slot and leaves no such folder, but it loads its series and runs its
-checks with the code of the gate, so those keys, the ceiling and the end of a check hold there too.
+checks with the code of the gate, so those keys, the ceiling and the end of a check hold there too. A run
+whose agent times out halts as at any timeout also when the system cannot start the kill command.
 
 ### Added
 
