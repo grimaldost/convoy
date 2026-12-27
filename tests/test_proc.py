@@ -353,7 +353,7 @@ def test_a_kill_that_cannot_start_leaves_a_timeout_and_the_command_is_ended(
     sleep = f'import time; time.sleep({HANG_GUARD_SECONDS * 2})'
     child = _start([sys._base_executable, '-c', sleep])
     try:
-        result = wait_with_timeout(child, 0.5, raise_failed_kill=False)
+        result = wait_with_timeout(child, 0.5)
         still_running = child.poll() is None
     finally:
         child.kill()
@@ -375,7 +375,7 @@ def test_a_command_no_kill_can_end_leaves_a_timeout_and_is_a_survivor(
             refuse_the_kill(patched)
             let_the_kill_finish(patched, drain_seconds=0.5)
             patched.setattr(child, 'kill', refused)
-            result = wait_with_timeout(child, 0.5, raise_failed_kill=False)
+            result = wait_with_timeout(child, 0.5)
         assert child.poll() is None, 'the command was to outlive the wait'
     finally:
         child.kill()

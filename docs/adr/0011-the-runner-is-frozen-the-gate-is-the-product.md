@@ -15,6 +15,10 @@ supersede it; see the fourth item under Context.
 2026-12-25 that this wait is excepted from the freeze, this defect only, and that the result
 naming a failure before the start is not.
 
+**Note (2026-12-27).** When the command that kills a timed-out agent could not start, the run
+ended with that command's error, recorded no cost, and left the agent alive. The owner decided on
+2026-12-27 that this defect is excepted too (backlog row CONV-B98), and nothing else.
+
 ## Context
 
 **1. The gate's measured benefit is the per-PR gate, on one defect class.** CONV-B53 in

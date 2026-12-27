@@ -9,14 +9,17 @@ env isolation, stream parsing, timeout kill, and failure classification are all 
 without a real agent.
 """
 
+import contextlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import cast
 
 import pytest
 from clocks import (
@@ -66,7 +69,7 @@ def _write_stub(tmp_path: Path, body: str) -> str:
         'import json, os, sys\n'
         f'_capture = {str(capture)!r}\n'
         'with open(_capture, "w", encoding="utf-8") as _f:\n'
-        '    json.dump({"argv": sys.argv[1:], "env": dict(os.environ)}, _f)\n'
+        '    json.dump({"argv": sys.argv[1:], "env": dict(os.environ), "pid": os.getpid()}, _f)\n'
         f'{body}\n',
         encoding='utf-8',
     )
@@ -83,6 +86,12 @@ def _write_stub(tmp_path: Path, body: str) -> str:
 
 def _read_capture(tmp_path: Path) -> dict[str, object]:
     return json.loads((tmp_path / 'capture.json').read_text(encoding='utf-8'))
+
+
+def end_the_stub(tmp_path: Path) -> None:
+    """End the stub itself, which outlives a launcher that was ended alone."""
+    with contextlib.suppress(OSError):
+        os.kill(cast('int', _read_capture(tmp_path)['pid']), signal.SIGTERM)
 
 
 def _result_line(**overrides: object) -> str:
@@ -657,30 +666,45 @@ def test_a_kill_command_that_never_ends_does_not_hold_the_spawn(
             agent.wait()
 
 
-def test_a_kill_that_cannot_start_ends_the_spawn_with_its_error(
+def test_a_kill_that_cannot_start_leaves_a_timeout_and_the_agent_is_ended(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A check is a timeout then. The spawn is as it was, since the runner is frozen (ADR-0011)."""
+    """As for a check: its first process is ended, and what streamed before the limit is kept."""
     real_popen = subprocess.Popen
     agents: list[subprocess.Popen[bytes]] = []
+    streamed = tmp_path / 'streamed'
 
     def popen(argv: list[str], **kwargs: object) -> subprocess.Popen[bytes]:
         agents.append(real_popen(argv, **kwargs))
         return agents[-1]
 
-    body = f'import time\ntime.sleep({HANG_GUARD_SECONDS})\n'
+    body = (
+        'import time\n'
+        f'print({_result_line()!r}, flush=True)\n'
+        f'open({str(streamed)!r}, "w", encoding="utf-8").close()\n'
+        f'time.sleep({HANG_GUARD_SECONDS})\n'
+    )
     spawn = HeadlessSpawn(claude_bin=_write_stub(tmp_path, body))
+    # What the launcher started outlives it and holds the output, so the drain runs out.
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(streamed))
     try:
         with monkeypatch.context() as patched:
             patched.setattr(subprocess, 'Popen', popen)
             refuse_the_kill(patched)
-            with pytest.raises(OSError, match='can be'):
-                spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
-        assert [agent.poll() for agent in agents] == [None]
+            got = spawn.spawn(_request(timeout_seconds=1), cwd=tmp_path)
+        assert [agent.poll() is None for agent in agents] == [False]
     finally:
+        end_the_stub(tmp_path)
         for agent in agents:
             kill_process_tree(agent.pid)
             agent.wait()
+    assert (got.exit_code, got.classification) == (-1, 'infrastructure')
+    assert got.diagnosis == (
+        'no result within the 1s timeout; the agent or a process it started survived it '
+        'and may still write in the workspace'
+    )
+    assert got.economy.cost_usd == 0.0123
 
 
 def test_a_process_ends_while_a_survivor_of_its_spawn_holds_the_output(tmp_path: Path) -> None:

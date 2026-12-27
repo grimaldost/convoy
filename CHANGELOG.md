@@ -220,8 +220,13 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   now red and timed out as always, its first process is ended directly, and the next check runs. What
   that process had started may live on, and the `detail` says so when it holds the check's output. A
   check of `convoy run` is red in the same way, and the run goes on as after any red, to the repair
-  when the check blocks and attempts are left, where it stopped with a usage error. Its agent spawn,
-  whose driver is frozen, is as it was: the run ends with a usage error and the agent lives on.
+  when the check blocks and attempts are left, where it stopped with a usage error.
+- **(consumer-affecting) A kill command that cannot start no longer ends `convoy run` (CONV-B98).** A
+  run whose agent timed out then ended with a usage error, exit 3, recorded no cost, and left the
+  agent alive. It now halts as at any timeout of an agent, with the exit code of an infrastructure
+  failure: the agent's first process is ended directly, and what it had streamed, its cost included
+  when it had reported one, reaches the ledger. What that process had started may live on, and the
+  diagnosis says so when it holds the agent's output.
 - **Phases that look alike are told apart in a refusal.** A letter of another alphabet can look like
   a Latin one, and the refusal of a phase nobody declares showed the same word as asked for and as
   declared. In that refusal a phase that is not plain ASCII is now followed by its escaped form.
