@@ -22,6 +22,14 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from clocks import (
+    HANG_GUARD_SECONDS,
+    let_the_kill_finish,
+    refuse_the_kill,
+    start_timeouts_when,
+)
+from survivors import wait_for_file
+from test_headless_spawn import _result_line, _write_stub, end_the_stub
 from test_reporter import RecordingReporter
 
 from convoy.core.gate import CheckResult, decide, repair_brief
@@ -50,6 +58,7 @@ from convoy.interface.drivers.headless import (
 )
 from convoy.interface.gate_runner import SubprocessGateRunner
 from convoy.interface.git import Git
+from convoy.interface.headless_spawn import HeadlessSpawn
 from convoy.interface.run_summary import summarize_run
 from convoy.interface.spawn import (
     FakeSpawn,
@@ -347,6 +356,43 @@ def test_infra_arm_halts_before_the_gate(harness: Harness) -> None:
     assert len(run_completes) == 1
     assert run_completes[0]['outcome'] == 'infrastructure'
     assert run_completes[0]['integrated'] is False
+
+
+def test_a_run_whose_agent_no_kill_command_can_end_records_it_and_halts(
+    harness: Harness, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real spawn: the run used to end with the kill's own error and to record no cost."""
+    streamed = tmp_path / 'streamed'
+    agent = _write_stub(
+        tmp_path,
+        'import time\n'
+        f'print({_result_line()!r}, flush=True)\n'
+        f'open({str(streamed)!r}, "w", encoding="utf-8").close()\n'
+        f'time.sleep({HANG_GUARD_SECONDS})\n',
+    )
+    let_the_kill_finish(monkeypatch, drain_seconds=0.5)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(streamed))
+    series = _one_pr_series(harness.series)
+    series = replace(series, governance=replace(series.governance, timeout_seconds=1))
+    try:
+        with monkeypatch.context() as patched:
+            refuse_the_kill(patched)
+            outcome = run_series(
+                series,
+                harness.repo,
+                spawn=HeadlessSpawn(claude_bin=agent),
+                git=harness.git,
+                gate_runner=harness.gate_runner,
+                telemetry=TelemetryWriter(harness.outputs / 'spawns.jsonl'),
+                run_id='run-kill',
+            )
+    finally:
+        end_the_stub(tmp_path)
+
+    assert outcome == RunOutcome('infrastructure', False, EXIT_INFRASTRUCTURE)
+    events = _read_events(harness.outputs)
+    assert [event['cost_usd'] for event in _events_of(events, 'spawn_complete')] == [0.0123]
+    assert [event['outcome'] for event in _events_of(events, 'run_complete')] == ['infrastructure']
 
 
 def _branch_exists(repo: Path, branch: str) -> bool:

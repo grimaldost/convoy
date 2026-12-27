@@ -1771,18 +1771,18 @@ memory may refuse to start. `interface/proc.py::wait_with_timeout` then raises t
 `HeadlessSpawn.spawn`: the run exits 3, the ledger names a spawn that started and nothing of what it
 spent, and the agent may still write in the workspace. A check in the same case is a red that timed
 out, in a gate and in a run, since the last change of this round; the spawn was left as it was, because
-the note of 2026-12-25 in ADR-0011 excepts its wait without a limit and nothing else. A test holds that.
+the note of 2026-12-25 in ADR-0011 excepts its wait without a limit and nothing else.
 [review: 2026-12-26 reading of CONV-B90]
 
 **Change.** Give the spawn what a check has: `wait_with_timeout` ends the agent's first process directly
 and returns the timeout, so `spawn` returns its `infrastructure` result with what streamed, and a
 `diagnosis` that says when something survived. The run records it and halts as at any timeout of a
-spawn. It is the default of one parameter in `proc.py`, and nothing in `headless_spawn.py`.
+spawn. The parameter of `proc.py` that told the two apart goes, and nothing changes in `headless_spawn.py`.
 
 **Done when.** A spawn that times out while no kill command can start returns `infrastructure` with the
 cost that streamed before the limit, on Windows and on POSIX.
 
-**Status.** Proposed; not built. It waits for the owner's word on whether ADR-0011 excepts it.
+**Status.** Built; unreleased. The owner excepted this defect on 2026-12-27 (ADR-0011).
 
 **Effort** S · **Source** [review]
 
