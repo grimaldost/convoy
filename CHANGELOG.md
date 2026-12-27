@@ -13,9 +13,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
-## [0.21.0] - 2026-12-26
+## [0.21.0] - 2026-12-27
 
-**Minor**, by the test in `docs/design/02-formats.md`: ten entries below carry
+**Minor**, by the test in `docs/design/02-formats.md`: eleven entries below carry
 **(consumer-affecting)**. They add series keys, envelope fields, advisory kinds, options, a command and
 an exit code, and some change what an existing file or request does.
 
@@ -26,7 +26,9 @@ folder with its record in the system's temporary folder, which convoy does not d
 several phases is refused when no blocking check covers one of them. A `timeout_seconds` above 30 days
 is refused. A key convoy does not read is named in an advisory, and `timeout_seconds`, `phases_from`,
 `env` or `pins` on a check, or a top-level `[env]`, ignored until now, is applied or refused. A check
-that times out always ends, and is red also when the system cannot start the kill command.
+that times out always ends, and is red also when the system cannot start the kill command. An independent
+check whose `asset` lies inside the judged folder is refused also when the path is written in the
+`\\?\` form.
 
 What is new and used only when asked for: `convoy verify`, `--check`, `--log-dir`, and those keys. The
 runner stays frozen. It takes no slot and leaves no such folder, but it loads its series and runs its

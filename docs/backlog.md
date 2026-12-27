@@ -1830,7 +1830,7 @@ the text and already serves the run's record and `pins`.
 **Done when.** `convoy gate` refuses such an asset with exit 3 and starts no check, and an asset outside
 the workspace still passes in either form.
 
-**Status.** Built; unreleased.
+**Status.** Shipped in 0.21.0.
 
 **Effort** S · **Source** [review]
 
@@ -2452,7 +2452,7 @@ CONV-B83, came after it.
 | CONV-B95 | A gate asked for several phases judges each by itself. Cause: a selection by tags is the union of their checks and was judged as one, so a phase no blocking check covers passed beside one that was covered. Change: `gate_service.select_checks`, which `convoy verify` shares, refuses the request and names every phase that no blocking check covers, whether it has no check or only advising ones; a tag the gate does not know is still refused first. With it, for CONV-B85: the refusal of a tag no `[[prs]]` declares says the fact and the ways out, both loaders name it for the check with `phases_from` before they judge followers, the refusal of a follower says what leaving a PR out costs, and, in a file with `phases_from`, `[[prs]]` phases that differ only in case or end spaces get a `spec` advisory. **(consumer-affecting: a request answered green before can be refused)** | 0.21.0 |
 | CONV-B96 | With no home folder known, the commands say what to set. Cause: `convoy_home` let Python's `RuntimeError` through, so the gate, `verify`, `validate` and the hook ended in a traceback with exit 1. Change: it raises a `SpecError` that names `CONVOY_HOME`; the commands exit 3, the hook answers as for a gate that could not run, and a gate that needs that folder for its slot alone runs without one. | 0.21.0 |
 | CONV-B97 | A `timeout_seconds` has a ceiling. Cause: a value too large for a thread's wait loaded, and ended the gate in a traceback with the command still running. Change: both loaders refuse more than 2592000 (30 days), for `[governance]` and for a check. **(consumer-affecting: a file with a larger value loaded before, in `run` too)** | 0.21.0 |
-| CONV-B101 | The isolation guard knows the workspace by any of its names. Cause: it compared the text of two paths, and the `\\?\` form of a Windows path stays apart when resolved, so an asset inside the judged tree passed. Change: `isolation_result` asks `lies_inside`, as the run's record and `pins` do. **(consumer-affecting: such a file is refused)** | unreleased |
+| CONV-B101 | The isolation guard knows the workspace by any of its names. Cause: it compared the text of two paths, and the `\\?\` form of a Windows path stays apart when resolved, so an asset inside the judged tree passed. Change: `isolation_result` asks `lies_inside`, as the run's record and `pins` do. **(consumer-affecting: such a file is refused)** | 0.21.0 |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
 
