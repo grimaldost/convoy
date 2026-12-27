@@ -8,6 +8,7 @@ Map of `docs/`, with a suggested reading order for newcomers.
 | [adr/](adr/README.md) | Architecture Decision Records — short, four-section records of decisions with lasting consequences | yes |
 | [GUARDRAILS.md](GUARDRAILS.md) | Non-negotiable invariants, each naming its mechanical enforcer | yes |
 | [recipes/](recipes/workflow-gate.md) | Copy-pasteable recipes: [workflow-gate](recipes/workflow-gate.md) judges agents a Claude Code Workflow script starts with `convoy gate` | yes |
+| [specs/](specs/spec-judge-and-landing.md) | Specifications of work that is accepted and not built yet, one numbered section per pull request: [spec-judge-and-landing](specs/spec-judge-and-landing.md) (a trustworthy judge, a landing step, a serial loop) | yes |
 | [notes/](notes/README.md) | Dated observation notes — facts, commands and outputs as recorded; append-only | yes |
 | [backlog.md](backlog.md) | The durable improvement ledger — status-tracked promotions from feedback triage; build from here | yes |
 | [plans/](plans/) | Historical build plans (the v1 plan is a completed record, not a roadmap — the live backlog is `backlog.md`) | yes |
