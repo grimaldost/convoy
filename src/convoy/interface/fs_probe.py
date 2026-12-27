@@ -11,7 +11,8 @@ fails closed rather than trusting an independence it cannot back.
 The filesystem work (resolving paths, containment, existence) lives here; the
 pure verdict in ``convoy.core.gate`` only ever sees pass/fail as data.
 
-:func:`lies_inside` is the containment question the run's record and the pinned files ask.
+:func:`lies_inside` is the containment question, which the run's record and the pinned files ask
+too.
 """
 
 from pathlib import Path
@@ -56,8 +57,8 @@ def isolation_result(workspace: Path, check: Check) -> CheckResult | None:
     For a check where ``check.independent`` and ``check.blocking``:
 
     - no ``asset`` declared -> fail closed
-    - ``asset`` resolves INSIDE ``workspace`` (asset == ws, or ws is an ancestor)
-      -> fail closed
+    - ``asset`` is ``workspace`` or lies inside it, by any name of that folder
+      (:func:`lies_inside`) -> fail closed
     - ``asset`` does not exist -> fail closed
     - otherwise -> ``None`` (isolated; run it)
 
@@ -69,13 +70,12 @@ def isolation_result(workspace: Path, check: Check) -> CheckResult | None:
     if not check.asset:
         return _fail(check, 'blocking independent check declares no out-of-tree asset')
 
-    # Resolve both sides so containment survives symlinks, ``..`` and relative
-    # assets. ``strict=False``: a nonexistent asset must still resolve so we can
-    # test containment, then report the missing path.
-    ws = Path(workspace).resolve()
+    # Resolved so containment survives symlinks, ``..`` and relative assets.
+    # ``strict=False``: a nonexistent asset must still resolve so we can test
+    # containment, then report the missing path.
     asset = Path(check.asset).resolve()
 
-    if asset == ws or ws in asset.parents:
+    if lies_inside(asset, Path(workspace)):
         return _fail(check, f'asset {check.asset!r} is inside the scored workspace')
 
     if not asset.exists():

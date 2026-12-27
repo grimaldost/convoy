@@ -1816,6 +1816,24 @@ verify` answers for it and exits 3. Measured on Python 3.14.3 with an array 5000
 
 **Effort** S · **Source** [review]
 
+### CONV-B101 — An independent check's `asset` inside the judged tree passes the isolation guard when its path is written in another form. (consumer-affecting)
+
+**Cause / evidence.** `fs_probe.isolation_result` compared the text of the resolved paths. Resolving
+leaves the `\\?\` prefix of a Windows path in place, so an asset written `\\?\C:\work\held.py` was no
+part of the workspace `C:\work`: the gate ran the check and was green (measured on 0.20.0 and on the
+main branch). The author of the series writes that path, so the effect is a mistake nobody is told of,
+not a way in for the implementer. [review: 2026-12-25, while building CONV-B83]
+
+**Change.** The guard asks `lies_inside`, in the same module, which asks of the folders as well as of
+the text and already serves the run's record and `pins`.
+
+**Done when.** `convoy gate` refuses such an asset with exit 3 and starts no check, and an asset outside
+the workspace still passes in either form.
+
+**Status.** Built; unreleased.
+
+**Effort** S · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2416,7 +2434,8 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 
 Built from the rows the 2026-12-25 triage delta marked certain, those of the three questions the
 owner answered that day, and CONV-B95, from a review of CONV-B85, one branch per row. CONV-B96 and
-CONV-B97, from the reviews of the others, share the last branch.
+CONV-B97, from the reviews of the others, share the last branch; CONV-B101, from the building of
+CONV-B83, came after it.
 
 | Row | Promotion | Shipped by |
 |---|---|---|
@@ -2433,6 +2452,7 @@ CONV-B97, from the reviews of the others, share the last branch.
 | CONV-B95 | A gate asked for several phases judges each by itself. Cause: a selection by tags is the union of their checks and was judged as one, so a phase no blocking check covers passed beside one that was covered. Change: `gate_service.select_checks`, which `convoy verify` shares, refuses the request and names every phase that no blocking check covers, whether it has no check or only advising ones; a tag the gate does not know is still refused first. With it, for CONV-B85: the refusal of a tag no `[[prs]]` declares says the fact and the ways out, both loaders name it for the check with `phases_from` before they judge followers, the refusal of a follower says what leaving a PR out costs, and, in a file with `phases_from`, `[[prs]]` phases that differ only in case or end spaces get a `spec` advisory. **(consumer-affecting: a request answered green before can be refused)** | unreleased |
 | CONV-B96 | With no home folder known, the commands say what to set. Cause: `convoy_home` let Python's `RuntimeError` through, so the gate, `verify`, `validate` and the hook ended in a traceback with exit 1. Change: it raises a `SpecError` that names `CONVOY_HOME`; the commands exit 3, the hook answers as for a gate that could not run, and a gate that needs that folder for its slot alone runs without one. | unreleased |
 | CONV-B97 | A `timeout_seconds` has a ceiling. Cause: a value too large for a thread's wait loaded, and ended the gate in a traceback with the command still running. Change: both loaders refuse more than 2592000 (30 days), for `[governance]` and for a check. **(consumer-affecting: a file with a larger value loaded before, in `run` too)** | unreleased |
+| CONV-B101 | The isolation guard knows the workspace by any of its names. Cause: it compared the text of two paths, and the `\\?\` form of a Windows path stays apart when resolved, so an asset inside the judged tree passed. Change: `isolation_result` asks `lies_inside`, as the run's record and `pins` do. **(consumer-affecting: such a file is refused)** | unreleased |
 
 ### Built in the 2026-12-22 round (served by 0.20.0)
 
