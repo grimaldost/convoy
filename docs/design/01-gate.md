@@ -254,9 +254,12 @@ silently to self-grading — the exact thing the marker was for. So `isolation_r
 runs before execution and, if a blocking independent check declares no asset, or
 its asset resolves inside the scored workspace, or its asset does not exist,
 injects a failing `CheckResult` — the gate **fails closed** rather than running a
-check whose independence it cannot back. (Non-blocking or non-independent checks
-run normally.) convoy verifies workspace containment and existence, not write
-permissions. This is cheap and it protects the one property the marker claims.
+check whose independence it cannot back. Whether the asset is inside is asked of the
+folders and not only of the text of the paths, so a second name of the workspace,
+such as its `\\?\` form on Windows, is refused like the first. (Non-blocking or
+non-independent checks run normally.) convoy verifies workspace containment and
+existence, not write permissions. This is cheap and it protects the one property the
+marker claims.
 
 ## Pinned files (a red that is not about the work)
 

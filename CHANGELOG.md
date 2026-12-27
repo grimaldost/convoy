@@ -196,6 +196,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **(consumer-affecting) An independent check's `asset` inside the judged tree is refused by any name
+  of that folder (CONV-B101).** The guard compared the text of the two paths, so on Windows an asset
+  written in the `\\?\` form, `\\?\C:\work\held.py` for a file of the workspace `C:\work`, passed as
+  out of the tree and its check ran. It now asks of the folders, as the run's record and `pins` do. A
+  file whose `asset` was written so is refused by `convoy gate`, `convoy_gate`, `convoy validate` and
+  the pre-flight of `convoy run`.
 - **With no home folder known, convoy says to set `CONVOY_HOME` (CONV-B96).** Without that variable,
   and where Python cannot tell the user's home folder, `convoy gate`, `convoy verify`, `convoy
   validate` of a project's gate file, `gate --trust` and `gate --init --independent` ended in a

@@ -68,6 +68,46 @@ def test_asset_equal_to_workspace_fails_closed(tmp_path: Path) -> None:
     assert result.passed is False
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows: the \\\\?\\ form of a path')
+@pytest.mark.parametrize('below', ['', 'oracles/probe.py'], ids=['the workspace', 'a file in it'])
+def test_asset_inside_the_workspace_by_another_name_fails_closed(
+    tmp_path: Path, below: str
+) -> None:
+    # Resolving leaves the prefix in place, so by its text this path is no part of the workspace.
+    asset = tmp_path / below
+    if below:
+        asset.parent.mkdir()
+        asset.write_text('# in-tree oracle\n', encoding='utf-8')
+    other_name = Path(f'\\\\?\\{asset}')
+    assert other_name.exists()
+    assert not other_name.resolve().is_relative_to(tmp_path.resolve())
+
+    check = _check(blocking=True, independent=True, asset=str(other_name))
+    result = isolation_result(tmp_path, check)
+
+    assert isinstance(result, CheckResult)
+    assert result.passed is False
+    assert 'is inside the scored workspace' in result.detail
+
+
+def test_the_workspace_by_another_name_does_not_hide_an_asset_inside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``resolve`` is silenced here, to stand for a second name of a folder that stays apart, as a
+    bind mount does on Linux."""
+    workspace, other = tmp_path / 'workspace', tmp_path / 'other-name'
+    workspace.mkdir()
+    (workspace / 'probe.py').write_text('# in-tree oracle\n', encoding='utf-8')
+    _link(other, workspace)
+    monkeypatch.setattr(Path, 'resolve', lambda self, strict=False: self)
+
+    check = _check(blocking=True, independent=True, asset=str(other / 'probe.py'))
+    result = isolation_result(workspace, check)
+
+    assert isinstance(result, CheckResult)
+    assert 'is inside the scored workspace' in result.detail
+
+
 def test_nonexistent_out_of_tree_asset_fails_closed(tmp_path: Path) -> None:
     # Out-of-tree but missing: still fail closed — there is no oracle to trust.
     missing = tmp_path.parent / 'does-not-exist-oracle' / 'probe.py'
@@ -84,8 +124,10 @@ def test_real_out_of_tree_asset_is_isolated(tmp_path: Path) -> None:
     outside.mkdir(exist_ok=True)
     asset = outside / 'probe.py'
     asset.write_text('# out-of-tree oracle\n', encoding='utf-8')
-    check = _check(blocking=True, independent=True, asset=str(asset))
-    assert isolation_result(tmp_path, check) is None
+    names = [str(asset), f'\\\\?\\{asset}'] if sys.platform == 'win32' else [str(asset)]
+    for name in names:
+        check = _check(blocking=True, independent=True, asset=name)
+        assert isolation_result(tmp_path, check) is None
 
 
 # --- lies_inside --------------------------------------------------------------------------
