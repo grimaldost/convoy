@@ -3,10 +3,11 @@
 - **Date:** 2026-12-25, amended on 2026-12-26 and 2026-12-27
 - **Status:** accepted for construction; not built. Each section becomes one pull request
 
-Paths and line numbers are relative to the repository root at commit `b6bd602`. A section says which part of it that commit already has.
-The work starts from `bc489d7`, which adds one fix (CONV-B101) and moves no line cited here. Before any code this text was reviewed as a whole and again at each amendment, by readers who did not write it.
-The checks that judge this work ran once on `b6bd602`: the 16 that judge the repository as it is were green, and the 18 that hold the new
-behaviour, one for each section, were red because it is not there yet.
+Paths and line numbers are relative to the repository root at commit `7e002d5`, release 0.21.0. A section says which part of it that
+commit already has. The work starts from that release. Before any code this text was reviewed as a whole and again at each amendment, by readers who did not write it.
+The checks that judge this work first ran on `b6bd602`, the commit before the last two fixes of that release: the 16 that
+judge the repository as it is were green, and the 18 that hold the new behaviour, one for each section, were red because
+it is not there yet. They run again before the first pull request, on the release with this text added.
 Parallel tasks, several harnesses in one series, a model router and checks made by a model are out of it: they are decided after
 one real series has been driven by what this text delivers, and measured.
 
@@ -50,7 +51,7 @@ Part of this was built before the series: the table says what each merged row le
 | CONV-B86, `[env]` and `env` tables, their names and the locale in the envelope | the names of the declared variables | §6 | the key itself |
 | CONV-B87, a `pins` table per check (ADR-0014) | the pin, its path rules, and a red apart in the repair brief, addressed to the operator | §8, §2 | the command, the record, `seal_normalise_eol`, the advisory for a held-out check with no pins, the live look by `verify`; the class and the role |
 | CONV-B88, the guide on proving a held-out check | prose | §10 | the mechanism |
-| CONV-B89, the runner's wait after a timeout | bounded, with a note in ADR-0011 that excepts it | §12 | §12 cites the note |
+| CONV-B89 and CONV-B98, the runner's wait after a timeout, and its kill that cannot start | both end, each with a note in ADR-0011 that excepts it | §12 | §12 cites the first note |
 | CONV-B90, `convoy verify` (ADR-0015) | answers for the tree of a commit from envelopes; the latest result of each platform decides; a file given by the caller accepts a red, with exit code 5 | §7 | the key, the workspace as it is, the scope, the acceptance record in the store and another rule for two results |
 | CONV-B91 and CONV-B97, a slot and a limit per check (ADR-0016) | one slot per account, in arrival order, with the wait recorded; `timeout_seconds` on a check | §4 | the machine-wide folder, `hook_waits_for_slot`, `silence_seconds`, and a hook that ends `busy` when its wait ends |
 
@@ -111,14 +112,14 @@ For work in the convoy repository: `uv lock --check`, `uv run ruff check src tes
   declares them, so no existing run changes. What it writes as `independent_red` in
   `gate_complete` narrows to `product` reds, with the telemetry `schema_version` raised (§2). Those
   refusals, that shift and what the shared modules bring fit none of ADR-0011's exceptions (four, and at
-  `b6bd602` a fifth in a note, for the wait of an agent spawn), so
+  `7e002d5` two more in notes, for the wait of an agent spawn and for its kill that cannot start), so
   the pull request of §1 adds
-  one more to that record (§2), whose wording the owner accepts before it merges. The frozen runner's own
+  one more to that record (§2), whose wording the owner accepted on 2026-12-27. The frozen runner's own
   gates take no slot (§4), take no tree id (§6) and write no store (§5). One limit is stated and not fixed: `convoy run` still spends up to
   `max_fix_attempts` fix spawns on a blocking red of any class, and never merges on one (§2).
   Series B adds a new package beside the frozen runner and needs the ADR of §12 before any of its
   code. That ADR also amends the closing clause of ADR-0011
-  (`docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md:162-165`), which stays in force
+  (`docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md:166-169`), which stays in force
   for the frozen runner until that runner is retired.
 - A run is reproducible from its own file (ADR-0010) and governance is static (ADR-0007, which
   superseded ADR-0005). Kept: no command is consulted at run time for a model.
@@ -153,10 +154,10 @@ result counts only for the content it was computed on.
 
 | Invariant | Status | Gate/mechanism |
 |---|---|---|
-| verdict-holds-for-one-tree | absent | planned: result key (§6), `verify` by that key (§7); at `b6bd602` `verify` answers for the tree of a commit |
-| no-verdict-is-not-green | review-only | planned: `verify` lists never-run checks (§7; at `b6bd602` it does for the tree of a commit); landing requires it (§13) |
-| judge-out-of-reach | absent | planned: seal (§8; its `pins` are built at `b6bd602`), barrier record (§11), contract (§15), protected paths (§16) |
-| a-red-names-who-acts | absent | planned: outcome classes (§2); at `b6bd602` a failed pin alone is told apart |
+| verdict-holds-for-one-tree | absent | planned: result key (§6), `verify` by that key (§7); at `7e002d5` `verify` answers for the tree of a commit |
+| no-verdict-is-not-green | review-only | planned: `verify` lists never-run checks (§7; at `7e002d5` it does for the tree of a commit); landing requires it (§13) |
+| judge-out-of-reach | absent | planned: seal (§8; its `pins` are built at `7e002d5`), barrier record (§11), contract (§15), protected paths (§16) |
+| a-red-names-who-acts | absent | planned: outcome classes (§2); at `7e002d5` a failed pin alone is told apart |
 | gate-does-not-import-loop | planned | a test that imports the gate service in a fresh interpreter and reads the loaded modules (§2, §13) |
 | runs-on-any-os | review-only | planned: a CI leg per operating system (§1) and an OS adapter tested on each (§4) |
 | every-rule-is-a-setting | review-only | planned: the three lists below, compared both ways with what each loader accepts (§1) |
@@ -247,7 +248,7 @@ and the structural keys, which say where something is and choose no rule either.
 | A harness that reports no cost | `unmetered_harness`, `[loop]`, series | `refuse`, `time-only` | `time-only` | such a harness is still bounded by `series_hours` |
 
 Declarations: keys of a check in the series file that state a fact about it. Each is optional, and
-absent means the check declares nothing of the kind. The keys a check has at `b6bd602` (`phases_from`, `env`, `independent`,
+absent means the check declares nothing of the kind. The keys a check has at `7e002d5` (`phases_from`, `env`, `independent`,
 `asset`, `repair_hint`, `phases`) keep their meaning.
 
 | Declaration | Section | What it states |
@@ -294,7 +295,11 @@ where another tool keeps what it needs in the file. The names inside `[env]`, a 
 one. A file whose stamp is newer than the engine is refused with the versions named. A file with
 no stamp loads as it does today, with an advisory naming each unknown key or table, and a key that
 ships with or after the stamp is refused there with the instruction to add the stamp: an old file
-keeps working and a new key is never dropped in silence. The dump of a spec keeps every field it
+keeps working and a new key is never dropped in silence. One unknown table is refused with no stamp too: a
+top-level `check`, written `[[check]]` or `[check]`. It is `[[checks]]` misspelt, and the checks in it would not
+run while the gate is green. The reason names `[[checks]]`. It is refused by `convoy gate`, its tool and its hook,
+`convoy verify`, `convoy validate` (for a full series too) and every later command that reads a gate file.
+`convoy run`, which has a loader of its own, neither refuses nor tells it in a file with no stamp. The dump of a spec keeps every field it
 reads, the stamp included. The other three settings files (machine, account and policy) carry the
 stamp from their first release. The account and policy files always refuse an unknown key the same
 way. Nothing written in the machine file refuses a gate, since one typing error there would stop every
@@ -310,7 +315,7 @@ creates the file (§4, §5, §15).
 
 Order: this section was meant to ship before any new key. A key that shipped before it, with the merged
 construction, counts as known to an unstamped file from its own release, and this section's release
-notes list such keys; from this release on no key ships before its refusal exists. At `b6bd602` they
+notes list such keys; from this release on no key ships before its refusal exists. At `7e002d5` they
 are the top-level table `[env]` and, on a check, `phases_from`, `env`, `pins` and its own limit. The
 advisory for `[[checks]]` keys and top-level tables is there too (CONV-B84), so what remains here is
 the stamp, the refusals, the advisory for keys inside `[governance]`, `[series]` and `[[prs]]`,
@@ -321,11 +326,11 @@ that hosted run.
 **Acceptance criterion:** a stamped gate file with a misspelt `[governance]` key, an unknown
 `[[checks]]` key or an unknown top-level table is refused with the name and the nearest known key,
 and one with an `[extra]` table loads; an unstamped file with the same three defects loads with
-three advisories and the verdict it had before; a key registered as shipping with the stamp is
+three advisories and the verdict it had before; a gate file with a top-level `check` table is refused, stamped or not, with `[[checks]]` named; a key registered as shipping with the stamp is
 refused in an unstamped file with the instruction to add it; a file with a newer stamp is refused;
 the two-way test fails when the series loader accepts an undocumented key and when a documented
 series key is accepted by no loader; CI runs the suite on Linux and on Windows. Blast radius, to be
-listed in the release notes: none for a file without the stamp, except one that already uses a
+listed in the release notes: none for a file without the stamp, except one that holds a top-level `check` table (a hook whose file holds one judges nothing until the file is corrected and trusted again), and one that already uses a
 name this spec adds (`[gate]`, `[policy]`, `[roles]`, `[harness]`, `[loop]`, `[requirements]`, or
 a check key such as `covers`) for something of its own, which is refused from the
 release of the section that adds the name; a file that adds the stamp moves
@@ -363,7 +368,7 @@ heading below, for the operator.
 One gate may hold several classes, and the verdict lists each check's own. `repair_brief` lists
 the `product` reds as it does today and, apart from them, the reds of every other class under a
 second heading, which names the role of each class and says that these reds are not to be repaired
-and that the implementer edits neither the check nor its files. At `b6bd602` a
+and that the implementer edits neither the check nor its files. At `7e002d5` a
 list apart exists for a pin failure alone, addressed to the operator (CONV-B87); this section gives
 one to every class but `product`, and addresses it to the role of the class. One thing ADR-0014 allows
 stays: a pinned file that lies in the workspace is put back by the implementer that changed it. For such a
@@ -397,7 +402,7 @@ a kill after the last repeat. There is no `load` class: nothing measures load, a
 wait (§4) with `cap` answers the two killed runs. A check that is itself wrong has no class a
 program can assign; it enters through the implementer's "cannot be done as specified" claim (§18).
 
-A check's command runs through the platform's shell (`src/convoy/interface/proc.py:296`), so a
+A check's command runs through the platform's shell (`src/convoy/interface/proc.py:287`), so a
 command that does not exist is not a failure to start: measured on Windows on 2026-12-25, it
 exits 127 under `sh` and 1 under `cmd.exe`, the
 code of an ordinary failure, and a script of the product that a task deleted exits the same way.
@@ -416,16 +421,15 @@ only `product` reds. That is a semantic shift of an existing field, so the telem
 (`src/convoy/core/telemetry.py:16`), so every line carries the new number.
 
 Series A changes what `convoy run` does in two ways, and ADR-0011 excepts neither
-(`docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md:100-110`). In the runner's own path
+(`docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md:104-114`). In the runner's own path
 there are three things: that shift, the pre-flight refusal §3 builds, and the keys §9, §10 and §11
 add to it. Through the gate modules the runner shares there is the list in Invariants touched:
 the refusal of unknown keys and that of §3 on the three variables, the class and the wording of the brief, how a check is killed and its
 silence limit, and `requires`. The limit per check, a kill that always ends, `pins` and an
 `independent_red` that leaves out failed pins reached `convoy run` with the merged construction, so the
 paragraph does not cover them. The first of the list lands with §1, so the pull request
-of §1 adds one exception paragraph to ADR-0011 that names both lists, and the owner accepts its
-wording before that pull
-request merges (the third open question). The rest of what `convoy run` does not honour is stated
+of §1 adds one exception paragraph to ADR-0011 that names both lists, and the owner accepted its
+wording on 2026-12-27 (the third open question). The rest of what `convoy run` does not honour is stated
 and not built: it takes no tree id (§6), so none of its results is `tree-changed`, and it honours
 no `[gate]` setting. Two of those settings would weaken what the file promises if they were lost
 in silence, `feedback = "hint"` and `barrier = "separate-user"`, and §11 adds them to the
@@ -433,7 +437,7 @@ pre-flight refusal; the others (slot, store, `untracked`) only describe the gate
 
 The exit-code constants move from the frozen driver to `core/exit_codes.py`. The frozen driver
 imports them from there, which is its only change, and `railform.toml` adds the new module to its
-contract surfaces, where the driver is listed today. The code 5 of `convoy verify` (§7) exists at `b6bd602` in
+contract surfaces, where the driver is listed today. The code 5 of `convoy verify` (§7) exists at `7e002d5` in
 `src/convoy/interface/verify_service.py`, which imports from the driver too, and moves with the
 five in use (0 to 4, `docs/design/02-formats.md:459-465`), and the formats document lists it. In
 series B `convoy land` (§13) adds one more, 6, for a result that waits for an answer; the formats
@@ -471,7 +475,7 @@ a check with `phases` gates the tasks whose `phase` is among them
 `convoy land` also reads `branch`. The plain gate loader goes on loading a file with no `[[prs]]`,
 and a task argument against such a file is a usage refusal. A scope in which no blocking check runs
 is refused, as the gate refuses an empty selection today
-(`src/convoy/interface/gate_service.py:939-945`), unless every task in it states `ungated = true`. At `b6bd602`
+(`src/convoy/interface/gate_service.py:939-945`), unless every task in it states `ungated = true`. At `7e002d5`
 a phase asked for is refused by itself when no blocking check covers it, whatever covers the others
 (`src/convoy/interface/gate_service.py:873-900`); a task a caller names is held to the same rule
 at the point being judged: some blocking check judged there gates it, unless it states `ungated`, whatever
@@ -532,7 +536,7 @@ task none of whose checks block is refused unless it states `ungated`.
 Changes `src/convoy/interface/gate_runner.py`, `src/convoy/core/spec.py`,
 `src/convoy/interface/proc.py`, `src/convoy/interface/gate_service.py`,
 `src/convoy/interface/hook.py` and `src/convoy/interface/cli.py`; creates
-`src/convoy/interface/machine.py`. *Delivered in part at `b6bd602`: the limit per check, slots for
+`src/convoy/interface/machine.py`. *Delivered in part at `7e002d5`: the limit per check, slots for
 each account (one by default) in arrival order, with the wait recorded and bounded by `wait_seconds`
 when that is set, a kill that always ends, and on POSIX the kill
 of the group. There a hook whose wait for a slot ends runs its gate without one, and this section ends
@@ -610,7 +614,7 @@ project holds the slot leaves a "not judged" line in the hook log.
 ### §5 The whole output is kept, and the envelope says what was left out
 Creates `src/convoy/interface/verdict_store.py`; changes `src/convoy/interface/gate_service.py`,
 `src/convoy/interface/gate_runner.py`, `src/convoy/interface/hook.py` and
-`src/convoy/interface/cli.py`. *Delivered in part at `b6bd602`: the folder per run, the whole output
+`src/convoy/interface/cli.py`. *Delivered in part at `7e002d5`: the folder per run, the whole output
 of each check, lines written as each check ends, with a `schema_version`, and the list of what the
 invocation left out. What remains: the store as the default place in place of a temporary folder, the
 hook's record, a stored outcome for each run of a repeated check, the account file and
@@ -649,7 +653,7 @@ the limit, and a gate removes none.
 ### §6 A result bound to what determined it
 Creates `src/convoy/core/verdict.py`; changes `src/convoy/interface/gate_service.py`,
 `src/convoy/interface/gate_runner.py` and `src/convoy/interface/verdict_store.py`. *Delivered in part at
-`b6bd602`: the envelope holds the tree of `HEAD`, the folder judged in it, whether the tree was clean, and
+`7e002d5`: the envelope holds the tree of `HEAD`, the folder judged in it, whether the tree was clean, and
 the platform, and each check a `definition`, a digest of five things that leaves out the time limit. What
 remains is the key. `definition` keeps its name and takes the hash described here, so a check has one
 digest and not two; its meaning changes, so the version of the records that hold it is raised, and results
@@ -704,8 +708,6 @@ that runs while another process edits the same tree, as several subagents in one
 (`src/convoy/interface/hook.py:86-88`): today it gives a verdict, and from this release such a
 subagent stops unjudged after the hook's second firing (§2).
 
-That the folder judged is part of the key is provisional (Open questions, 7).
-
 Where the workspace is not a git tree, or git is absent, the gate runs as it does today
 (`tests/test_gate_service.py:414-419`), stores no key, and `verify` answers never run. It stores no key either
 where the id would not notice an edit: when git ignores the judged folder, and when a submodule, or another
@@ -751,7 +753,7 @@ runs and stores no key; two accounts whose
 ### §7 `convoy verify`, and recorded acceptances
 Changes `src/convoy/core/coverage.py`, `src/convoy/interface/verify_service.py`,
 `src/convoy/interface/gate_service.py` and `src/convoy/interface/cli.py`. *Delivered in part at
-`b6bd602` (CONV-B90, ADR-0015): `convoy verify` answers for the tree of a commit (`--commit`, `HEAD` by
+`7e002d5` (CONV-B90, ADR-0015): `convoy verify` answers for the tree of a commit (`--commit`, `HEAD` by
 default), from the envelopes of a folder it must be given (`--results`), with "never run" for a check no
 result covers; `--phase` and `--platform` narrow it; a red listed in a file (`--accepted`) is accepted, with
 exit code 5, or 0 with `--pass-accepted`; and the latest result of each platform decides. The owner
@@ -763,7 +765,7 @@ refusal. A landing (§13) passes no `--accepted`. What remains: the key, the wor
 is what names a store, and the rule for two results. That rule is stricter for a green and a `product` red with
 one key, which stay red. It is looser where a killed run follows a green and where a check states `reruns`. Two guards
 of the merged command stay: a red of another platform counts, below, and a green counts only for the folder that
-was judged, through the key (§6). Whether both stay is open (Open questions, 7); until that is decided they do.*
+was judged, through the key (§6).*
 
 `convoy verify <series file> [--workspace <dir>] [--tree <id>] [--results <folder> | --run <folder>]
 [--at <point>] [--tasks <ids>] [--base <commit>] [--members <ids>]` answers, for every blocking
@@ -840,7 +842,7 @@ Creates `src/convoy/interface/seal.py`; changes `src/convoy/core/spec.py`,
 `src/convoy/interface/gate_runner.py` and `src/convoy/interface/cli.py`. A check is *held-out* when it sets `independent = true`,
 the key that exists today (`src/convoy/core/spec.py:217`); `asset` keeps its meaning and its
 isolation guard. A held-out check states `pins`, a table from path to SHA-256 for every file it
-executes, its asset and its helpers included. *Delivered in part at `b6bd602` (CONV-B87, ADR-0014): the
+executes, its asset and its helpers included. *Delivered in part at `7e002d5` (CONV-B87, ADR-0014): the
 table, the hash of each file before the command, and the red apart in the brief, these three in
 `convoy run` too, and a hook that asks for no fix. What remains: the class, `seal_normalise_eol`, the advisory for a check
 with no `pins`, `convoy seal`, its record, and the live look of `verify`.* The rules of the table: `${CONVOY_*}` expands in a path as it does for `asset`, a relative path resolves
@@ -1090,10 +1092,10 @@ neither adopts nor rejects the position ADR-0009 defers, so the reading that ADR
 successor is not owed, and why; that ADR-0002, ADR-0007 and ADR-0010 are kept as they are in this
 series; and that the repository names no other tool of the owner in code. It also amends
 ADR-0011's clause on what reopens that record
-(`docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md:162-165`): the loop is built
+(`docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md:166-169`): the loop is built
 beside the frozen runner, and ADR-0011 stays in force for that runner until it is retired. One
 thing it cites and does not register: the exception for the runner's unbounded wait after a timeout,
-which a note at the head of ADR-0011 records at `b6bd602`.
+which a note at the head of ADR-0011 records at `7e002d5`.
 **Acceptance criterion:** the ADR is accepted by the owner before any code of §13 to §18 merges.
 
 ### §13 `convoy land`
@@ -1765,7 +1767,7 @@ measurement under a plan frozen beforehand, not an acceptance criterion.
 ## PR ↔ section manifest
 
 One PR per section, in build order. "In part" marks a section of which the merged construction
-(`b6bd602`) delivered a piece that its own text states; what remains is the task, and no section left
+(released in 0.21.0) delivered a piece that its own text states; what remains is the task, and no section left
 the series.
 
 | PR | Implements section | One concern? |
@@ -1795,7 +1797,7 @@ the series.
 |---|---|---|---|
 | Accept the ADR of §12, which also amends the closing clause of ADR-0011 | owner | operator | series A merged |
 | Accept the three invariants that are not settings | owner | operator | done: accepted on 2026-12-25 (Open questions) |
-| Accept the exception paragraph series A adds to ADR-0011 (§2), in its full wording | owner | operator | before the pull request of §1 merges; the exception itself was accepted on 2026-12-25 (Open questions) |
+| Accept the exception paragraph series A adds to ADR-0011 (§2), in its full wording | owner | operator | done: accepted in its full wording on 2026-12-27 (Open questions, 3); the exception itself was accepted on 2026-12-25 (Open questions) |
 | Emit requirement fingerprints from the planning tool | owner | operator | §9's file format documented |
 | Run `convoy machine init` on each machine | owner | operator | §4 released |
 | Declare, with `convoy loop --logins removed` or `--logins watched`, that the account's push logins are removed or that someone watches the run (§18) | owner | operator | each start of the loop under barrier `seal` |
@@ -1828,16 +1830,16 @@ Answered by the maintainer on 2026-12-25:
    (`check_changes`), both in §15: the shipped default of both is `park`, and `notify` is there for a series that prefers to be told once a
    day and to refuse afterwards. The estimated cost is in §15.
 2. The three invariants that are not settings are accepted.
-3. ADR-0011 gains one more exception, for what series A changes in the frozen runner (§2, §3 and Invariants touched). Its full wording is
-   accepted, or corrected, before the pull request of §1 merges.
+3. ADR-0011 gains one more exception, for what series A changes in the frozen runner (§2, §3 and Invariants touched). Its full wording
+   was accepted on 2026-12-27.
 4. An unknown key or a wrong value in the machine file is an advisory; of the three files beside the series file, only the account and
    policy files refuse (§1).
 5. Of the environment a series file declares, only the names enter the key and the hash of a check's definition. A changed value that is no
    secret, such as a locale, then goes unnoticed too (§6).
-6. `convoy verify` ships first with the rule merged at `b6bd602`, and §7 makes it stricter later.
+6. `convoy verify` ships first with the rule released in 0.21.0, and §7 makes it stricter later.
 
-Open:
+Decided on 2026-12-27 during the work, and open to the maintainer's veto:
 
-7. Two guards of the merged `convoy verify`: a green counts only for the folder that was judged, and a red on one platform is not hidden by
-   a green on another. Options: keep both; keep the folder alone, and have another platform's red told with no effect on the state; or give
-   both up. The rule in §6 and §7 is provisional: this text keeps both until that is decided.
+7. Two guards of the merged `convoy verify` stay: a green counts only for the folder that was judged, and a red on one platform is not hidden by
+   a green on another (§6, §7).
+8. A gate file with a top-level `check` table is refused, stamped or not (§1).
