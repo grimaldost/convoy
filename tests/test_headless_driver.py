@@ -32,6 +32,7 @@ from survivors import wait_for_file
 from test_headless_spawn import _result_line, _write_stub, end_the_stub
 from test_reporter import RecordingReporter
 
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_BUDGET, EXIT_INFRASTRUCTURE, EXIT_OK
 from convoy.core.gate import CheckResult, decide, repair_brief
 from convoy.core.preflight import Advisory
 from convoy.core.spec import (
@@ -46,10 +47,6 @@ from convoy.core.spec import (
     Tools,
 )
 from convoy.interface.drivers.headless import (
-    EXIT_BLOCKED,
-    EXIT_BUDGET,
-    EXIT_INFRASTRUCTURE,
-    EXIT_OK,
     RunOutcome,
     _commit_subject,
     _fix_brief,

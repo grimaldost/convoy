@@ -5,7 +5,11 @@ engine's decisions must stay testable without I/O and reusable behind any surfac
 """
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 _CORE = Path(__file__).resolve().parent.parent / 'src' / 'convoy' / 'core'
 _FORBIDDEN_PREFIX = 'convoy.interface'
@@ -33,3 +37,36 @@ def test_core_imports_nothing_from_interface() -> None:
         if name.startswith(_FORBIDDEN_PREFIX)
     ]
     assert offenders == []
+
+
+@pytest.mark.parametrize('module', ['gate_service', 'hook', 'verify_service'])
+def test_the_gate_s_modules_do_not_load_the_frozen_driver(module: str) -> None:
+    """Asked of a fresh interpreter: what this one has loaded says nothing of an import."""
+    script = (
+        f'import sys, convoy.interface.{module}\n'
+        'print([name for name in sys.modules\n'
+        "       if name.startswith(('convoy.interface.drivers', 'convoy.loop'))])\n"
+    )
+    loaded = subprocess.run(
+        [sys.executable, '-c', script],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        check=True,
+    ).stdout.strip()
+    assert loaded == '[]'
+
+
+def test_the_exit_codes_are_the_ones_the_formats_document_lists() -> None:
+    from convoy.core import exit_codes
+
+    codes = (
+        exit_codes.EXIT_OK,
+        exit_codes.EXIT_BLOCKED,
+        exit_codes.EXIT_INFRASTRUCTURE,
+        exit_codes.EXIT_USAGE,
+        exit_codes.EXIT_BUDGET,
+        exit_codes.EXIT_ACCEPTED,
+    )
+    assert codes == (0, 1, 2, 3, 4, 5)

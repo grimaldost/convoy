@@ -43,8 +43,8 @@ from convoy.core.coverage import (
     unasked_reds,
     with_lines,
 )
+from convoy.core.exit_codes import EXIT_ACCEPTED, EXIT_BLOCKED, EXIT_OK
 from convoy.core.spec import GateSpec, SpecError, load_gate_spec
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_service import (
     gate_root,
     gate_spec_env,
@@ -56,7 +56,6 @@ from convoy.interface.git import GitError
 from convoy.interface.tree_probe import holds_folder, path_in_tree, resolve_object
 
 # An accepted red is a decision somebody signed and not a green, so a caller has to ask for it.
-EXIT_ACCEPTED = 5
 _EXIT_CODES = {'covered': EXIT_OK, 'uncovered': EXIT_BLOCKED, 'accepted': EXIT_ACCEPTED}
 
 _RESULTS = 'results.jsonl'

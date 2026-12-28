@@ -16,8 +16,9 @@ from typing import Any
 import pytest
 
 from convoy import __version__
+from convoy.core.exit_codes import EXIT_OK
 from convoy.interface.detached import Launch
-from convoy.interface.drivers.headless import EXIT_OK, RunOutcome
+from convoy.interface.drivers.headless import RunOutcome
 from convoy.interface.git import GitError
 from convoy.interface.mcp import server as srv
 from convoy.interface.mcp.server import (

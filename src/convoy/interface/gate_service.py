@@ -49,6 +49,7 @@ import tomli_w
 
 from convoy import __version__
 from convoy.core.advisory import Advisory
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
@@ -66,7 +67,6 @@ from convoy.core.gate import (
     shell_advisories,
 )
 from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec, spelled
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner

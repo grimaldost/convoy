@@ -23,6 +23,7 @@ import pytest
 from convoy import __version__
 from convoy.core.advisory import Advisory
 from convoy.core.coverage import definition
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
@@ -34,7 +35,6 @@ from convoy.core.gate import (
 )
 from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface import gate_service, tree_probe
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_runner import SubprocessGateRunner
 from convoy.interface.gate_service import (

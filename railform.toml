@@ -21,6 +21,7 @@ contract_surfaces = [
     "src/convoy/core/telemetry.py",
     "src/convoy/core/spec.py",
     "src/convoy/interface/drivers/headless.py",
+    "src/convoy/core/exit_codes.py",
 ]
 
 [release]

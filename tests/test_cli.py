@@ -30,16 +30,16 @@ from typer.testing import CliRunner, Result
 
 import convoy.interface.cli as cli
 from convoy import __version__
-from convoy.core.governance import GovernanceError
-from convoy.core.spec import CONVOY_SCHEMA, SpecError, load_gate_spec, load_series
-from convoy.interface.drivers.headless import (
+from convoy.core.exit_codes import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
     EXIT_INFRASTRUCTURE,
     EXIT_OK,
     EXIT_USAGE,
-    RunOutcome,
 )
+from convoy.core.governance import GovernanceError
+from convoy.core.spec import CONVOY_SCHEMA, SpecError, load_gate_spec, load_series
+from convoy.interface.drivers.headless import RunOutcome
 from convoy.interface.gate_service import GATE_BUDGET_SECONDS
 from convoy.interface.git import Git, GitError
 from convoy.interface.headless_spawn import HeadlessSpawn

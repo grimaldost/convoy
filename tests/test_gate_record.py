@@ -27,10 +27,10 @@ import convoy.interface.cli as cli
 import convoy.interface.gate_runner as gate_runner
 import convoy.interface.gate_service as gate_service
 import convoy.interface.mcp.server as srv
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.core.gate import LogDirError
 from convoy.core.spec import Check, GateSpec
 from convoy.interface import gate_record
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 
 runner = CliRunner()
 

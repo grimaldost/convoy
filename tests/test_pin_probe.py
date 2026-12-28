@@ -13,9 +13,9 @@ from clocks import HANG_GUARD_SECONDS
 from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.core.gate import CheckResult, decide, repair_brief
 from convoy.core.spec import Check
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_runner import SubprocessGateRunner
 from convoy.interface.pin_probe import outside_pin_problem, pin_result

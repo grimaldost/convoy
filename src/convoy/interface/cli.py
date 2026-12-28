@@ -13,6 +13,7 @@ from typing import Annotated
 import typer
 
 from convoy import __version__
+from convoy.core.exit_codes import EXIT_OK, EXIT_USAGE
 from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
@@ -27,8 +28,6 @@ from convoy.core.spec import (
     unread_key_advisories,
 )
 from convoy.interface.drivers.headless import (
-    EXIT_OK,
-    EXIT_USAGE,
     format_advisories,
     format_problems,
     make_run_id,
