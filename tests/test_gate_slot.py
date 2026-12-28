@@ -1181,6 +1181,20 @@ def test_a_wrong_value_in_a_variable_is_refused(home: Path, name: str, value: st
         read_settings(home, {name: value})
 
 
+def test_the_file_may_carry_the_schema_stamp(home: Path) -> None:
+    _machine(home, 'convoy_schema = 1\n[gate]\nslots = 3\n')
+    assert read_settings(home, {}) == SlotSettings(3)
+
+
+@pytest.mark.parametrize('value', ['0', '99', 'true', '"1"'])
+def test_a_wrong_stamp_in_the_file_is_told_and_refuses_nothing(home: Path, value: str) -> None:
+    path = _machine(home, f'convoy_schema = {value}\n[gate]\nslots = 3\n')
+    settings = read_settings(home, {})
+    assert settings.slots == 3
+    [advisory] = settings.advisories
+    assert str(path) in advisory.message and 'convoy_schema' in advisory.message
+
+
 @pytest.mark.parametrize('value', ['-1', '1.0', 'true', '"2"', '[]'])
 @pytest.mark.parametrize('key', ['slots', 'wait_seconds'])
 def test_a_wrong_value_in_the_file_counts_as_absent_and_is_told(
