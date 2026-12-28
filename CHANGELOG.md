@@ -27,7 +27,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 - **(consumer-affecting) A check may list what it needs.** `requires` lists programs, looked up
   on the `PATH` the check runs with before it runs, on every caller, `convoy run` included: a
   missing one is `environment` and the command does not run. `environment_exit_codes` lists
-  exit codes that mean the same. Both are read only in a file with the schema stamp. `convoy
+  exit codes that mean the same, and refuses a 0, which is a green. Both are read only in a file with the schema stamp. `convoy
   validate` advises each check that names no `requires`, with the advisory kind `requires`.
 - **(consumer-affecting) The gate repeats a killed or unsteady check.** A check a limit killed is
   run again `[gate] repeat_after_kill` times (0 to 3, **default 1**, so a hung check now takes

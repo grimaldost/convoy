@@ -330,7 +330,7 @@ Keys that choose a rule.
 | `[governance] timeout_seconds` | a whole number from `1` to `2592000` (30 days) | `300`, the gate's; `convoy run` requires the key | the limit of a check, and of a spawn |
 | `timeout_seconds` | a whole number from `1` to `2592000` | none: the `[governance]` value applies | the limit of one check |
 | `blocking` | `true`, `false` | required | whether a red of the check fails the gate |
-| `environment_exit_codes` | a list of whole numbers | `[]` | the exit codes that make a red of the check one of class `environment` |
+| `environment_exit_codes` | a list of whole numbers other than 0 | `[]` | the exit codes that make a red of the check one of class `environment` |
 | `[gate] repeat_after_kill` | `0`, `1`, `2`, `3` | `1` | how often the gate repeats a check that a limit killed ("Repeats" below) |
 | `reruns` | `0`, `1`, `2`, `3` | `0` | how often the gate repeats a `product` red of the check, where one green run makes it green |
 | `[governance] model` | a model id | none: `tier` then names one | the model of a spawn |

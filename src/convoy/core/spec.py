@@ -500,6 +500,13 @@ def _optional_int_tuple(data: Mapping[str, Any], key: str, where: str) -> tuple[
     return tuple(values)
 
 
+def _environment_exit_codes(data: Mapping[str, Any], where: str) -> tuple[int, ...]:
+    codes = _optional_int_tuple(data, 'environment_exit_codes', where)
+    if 0 in codes:
+        raise SpecError(f"{where}: 'environment_exit_codes' may not hold 0: a 0 is a green")
+    return codes
+
+
 def _optional_repeats(data: Mapping[str, Any], key: str, where: str, *, default: int) -> int:
     value = data.get(key, default)
     if type(value) is not int or not 0 <= value <= MAX_REPEATS:
@@ -1122,7 +1129,7 @@ def _parse_check(
         ),
         pins=tuple(_parse_pins(data, env, where).items()),
         requires=_optional_commands(data, 'requires', where),
-        environment_exit_codes=_optional_int_tuple(data, 'environment_exit_codes', where),
+        environment_exit_codes=_environment_exit_codes(data, where),
         reruns=_optional_repeats(data, 'reruns', where, default=0),
     )
     # The names as the file writes them, not the merged ones: whether a pair in two cases is

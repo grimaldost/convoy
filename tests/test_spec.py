@@ -2448,6 +2448,11 @@ def test_a_wrong_value_of_a_class_key_is_refused(line: str) -> None:
         load_gate_spec(_stamped_gate(line + '\n'), env={})
 
 
+def test_a_0_among_the_exit_codes_of_the_environment_is_refused() -> None:
+    with pytest.raises(SpecError, match=r"'environment_exit_codes'.*a 0 is a green"):
+        load_gate_spec(_stamped_gate('environment_exit_codes = [9, 0]\n'), env={})
+
+
 @pytest.mark.parametrize('line', ['requires = ["git"]', 'environment_exit_codes = [9]'])
 def test_a_class_key_is_refused_in_a_file_without_the_stamp(line: str) -> None:
     text = _stamped_gate(line + '\n').replace('convoy_schema = 1\n', '')
