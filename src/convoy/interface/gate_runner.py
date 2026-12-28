@@ -286,10 +286,10 @@ class SubprocessGateRunner:
         started = time.monotonic()
         try:
             result = run_with_timeout(check.run, workspace, limit, env=env)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:  # ValueError: no system takes it, as with a NUL
             if not Path(workspace).is_dir():
                 raise  # no class: the gate has nothing to judge
-            reason = exc.strerror or str(exc)
+            reason = (exc.strerror if isinstance(exc, OSError) else None) or str(exc)
             return _environment(
                 check, f'the shell could not be started: {reason}. The check did not run.'
             )

@@ -888,6 +888,14 @@ def test_a_shell_that_cannot_be_started_is_environment_and_the_next_check_runs(
     assert following.passed is True
 
 
+def test_a_command_with_a_nul_is_a_shell_that_cannot_be_started(tmp_path: Path) -> None:
+    checks = [_check('nul', 'exit 0\0'), _check('next', 'exit 0')]
+    first, following = SubprocessGateRunner().run(tmp_path, checks)
+    assert (first.passed, first.outcome_class, first.duration_s) == (False, 'environment', None)
+    assert 'the shell could not be started' in first.detail
+    assert following.passed is True
+
+
 def test_a_workspace_that_is_gone_is_no_class(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         SubprocessGateRunner().run(tmp_path / 'gone', [_check('ok', 'exit 0')])

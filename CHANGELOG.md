@@ -19,8 +19,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   command ran and failed: the implementer), `seal` (a pinned file is not as pinned: the check
   author), `environment` (a shell that cannot be started, a missing command or a listed exit
   code: the operator) and `cap` (killed by its time limit: the operator). `blocked` still means
-  any blocking check that is not green. A shell that cannot be started is such a red and the next
-  check runs, where the gate ended in an error. Each check entry of the envelope, each line of
+  any blocking check that is not green. A shell that cannot be started, as for a command that holds
+  a NUL character, is such a red and the next check runs, where the gate ended in an error. Each check entry of the envelope, each line of
   `results.jsonl` and each check of a hook log line has `class` and, in the first two, `runs`;
   the brief envelope has `classes`; a hook log line has `left_out`, and a stop the hook lets
   through without a verdict has the `outcome` `not_judged` and a `reason`.
