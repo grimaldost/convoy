@@ -31,7 +31,7 @@ from typer.testing import CliRunner, Result
 import convoy.interface.cli as cli
 from convoy import __version__
 from convoy.core.governance import GovernanceError
-from convoy.core.spec import SpecError, load_gate_spec, load_series
+from convoy.core.spec import CONVOY_SCHEMA, SpecError, load_gate_spec, load_series
 from convoy.interface.drivers.headless import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
@@ -3266,3 +3266,40 @@ def test_validate_refuses_a_stamped_series_with_a_key_the_run_does_not_read(
 
     assert result.exit_code == EXIT_USAGE
     assert '[review]' in result.stderr and "'colour'" in result.stderr
+
+
+@pytest.mark.parametrize('shape', ['series', 'gate'])
+def test_validate_names_both_versions_of_a_newer_stamp_beside_a_check_table(
+    tmp_path: Path, shape: str
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    text = {
+        'series': _series_toml(prompts, outputs),
+        'gate': _gate_toml(_gate_check('suite', _GATE_OK)),
+    }[shape]
+    series_file = tmp_path / 'series.toml'
+    newer = CONVOY_SCHEMA + 1
+    series_file.write_text(f'convoy_schema = {newer}\n{text}{_LINT}', encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert f'convoy_schema = {newer}' in result.stderr
+    assert f'up to {CONVOY_SCHEMA}' in result.stderr
+
+
+@pytest.mark.parametrize('header', ['[[check]]', '[check]'])
+def test_trust_refuses_a_gate_file_with_a_check_table_and_pins_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    project = tmp_path / 'proj'
+    _project_spec(project, _gate_check('suite', _GATE_OK), _LINT.replace('[[check]]', header))
+
+    result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert '[[checks]]' in result.stderr
+    assert not (home / 'hook-trust.toml').exists()

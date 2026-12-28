@@ -54,8 +54,9 @@ not (under "One gate at a time", below).
 
 **A top-level `check` table is refused, stamp or no stamp.** Written `[[check]]` or `[check]`, it
 is `[[checks]]` misspelt, and the checks in it would not run while the gate is green.
-`convoy gate`, `convoy_gate`, `convoy verify` and `convoy validate` (of a series too) refuse the
-file with exit code 3 and name `[[checks]]`, and the hook judges nothing by it. `convoy run`,
+`convoy gate`, `convoy gate --trust`, `convoy_gate`, `convoy verify` and `convoy validate` (of a
+series too) refuse the file with exit code 3 and name `[[checks]]`; `--trust` then pins nothing,
+and the hook judges nothing by the file. `convoy run`,
 which reads the file with a loader of its own, neither refuses nor tells it in a file without
 the stamp.
 

@@ -30,9 +30,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 - **(consumer-affecting) A top-level `check` table is refused (CONV-B102).** Written `[[check]]`
   or `[check]`, it is `[[checks]]` misspelt: the checks in it did not run while the gate was
-  green, and 0.21.0 only told it. `convoy gate`, `convoy_gate`, `convoy verify` and `convoy
-  validate` now refuse the file, stamp or no stamp, and name `[[checks]]`, and the hook judges
-  nothing by it. `convoy run` neither refuses nor tells it in a file without the stamp.
+  green, and 0.21.0 only told it. `convoy gate`, `convoy gate --trust`, `convoy_gate`, `convoy
+  verify` and `convoy validate` now refuse the file, stamp or no stamp, and name `[[checks]]`;
+  `--trust` pins nothing, and the hook judges nothing by it. `convoy run` neither refuses nor
+  tells it in a file without the stamp.
 - **(consumer-affecting) More unread keys are told (CONV-B102).** Since 0.21.0 an unread key
   inside `[governance]`, `[series]` or `[[prs]]` got no advisory; the gate now tells them, and
   `convoy validate` of a series tells those of `[branches]`, `[paths]`, `[review]` and the two

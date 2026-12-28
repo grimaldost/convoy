@@ -721,6 +721,10 @@ def gate(
                 f'(run `convoy gate --init` to scaffold one)'
             )
             raise typer.Exit(EXIT_USAGE)
+        # The hook would refuse such a file at every firing, so it is not armed with it.
+        if fault := check_table_fault(_read_or_exit(found)):
+            say(fault)
+            raise typer.Exit(EXIT_USAGE)
         root = gate_root(found, target)
         try:
             trust_path = trust_project(root, os.environ, found)

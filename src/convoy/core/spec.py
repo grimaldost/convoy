@@ -657,11 +657,14 @@ def check_table_fault(text: str) -> str:
     """What the gate says of a top-level ``check`` table in *text*; ``''`` when it has none.
 
     For a command that reads a gate file with the run's loader, which says nothing of one in a
-    file without the stamp. ``''`` too for a text that is no TOML, which a loader refuses.
+    file without the stamp, and for one that arms the hook. ``''`` too for a text that is no TOML
+    or whose stamp this convoy cannot read, so that the loader that follows gives its reason.
     """
     try:
         data = tomllib.loads(text)
     except ValueError:
+        return ''
+    if 'convoy_schema' in data and stamp_fault(data['convoy_schema']):
         return ''
     return _check_table_fault(data)
 
