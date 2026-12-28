@@ -342,7 +342,20 @@ def _unstamped_file() -> dict[str, Any]:
     for (table, name), value in _SAMPLES.items():
         if (table, name) not in spec._STAMPED_KEYS | {('', 'convoy_schema')}:
             _table_of(file, table).setdefault(name, copy.deepcopy(value))
+    assert [key for key in _unstamped_keys() if key[1] not in _table_of(file, key[0])] == []
     return file
+
+
+def _required_file() -> dict[str, Any]:
+    """A series file without the stamp that holds every key the run requires and no other."""
+    file = _file()
+    del file['convoy_schema']
+    return file
+
+
+def _required_gate_file() -> dict[str, Any]:
+    """A file that holds every key the gate requires and no other."""
+    return {'series': {'id': 's'}, 'checks': [{'name': 'c', 'run': 'exit 0', 'blocking': True}]}
 
 
 # Looked up in a table of the file although it is no key of that table, each with why.
@@ -353,25 +366,28 @@ _LOOKED_UP_AND_NOT_KNOWN: dict[Key, str] = {
 }
 
 
+# Each loader on a file with every key, so that each branch for a key that is there is taken,
+# and on one with the required keys alone, for what is read when a key is left out.
 @pytest.mark.parametrize(
-    ('load', 'reached'),
+    ('load', 'make', 'reached'),
     [
         # The run's loader reads every table, so it looks up every key the file holds.
-        (load_series, _unstamped_keys),
+        (load_series, _unstamped_file, _unstamped_keys),
         # The gate's reads [[prs]] only for phases_from, which the file has.
-        (load_gate_spec, lambda: {('[[checks]]', 'pins'), ('[[prs]]', 'phase')}),
+        (load_gate_spec, _unstamped_file, lambda: {('[[checks]]', 'pins'), ('[[prs]]', 'phase')}),
+        (load_series, _required_file, lambda: {('[[checks]]', 'run'), ('[[prs]]', 'phase')}),
+        (load_gate_spec, _required_gate_file, lambda: {('[[checks]]', 'run')}),
     ],
-    ids=['series', 'gate'],
+    ids=['series, every key', 'gate, every key', 'series, required', 'gate, required'],
 )
 def test_a_loader_looks_up_no_key_that_is_not_known(
     load: Callable[..., object],
+    make: Callable[[], dict[str, Any]],
     reached: Callable[[], set[Key]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The other side of the comparison with the lists: a parser cannot read a key unlisted."""
-    file = _unstamped_file()
-    assert [key for key in _unstamped_keys() if key[1] not in _table_of(file, key[0])] == []
-    text = tomli_w.dumps(file)
+    text = tomli_w.dumps(make())
     seen: set[Key] = set()
     read = spec._read_toml
     monkeypatch.setattr(spec, '_read_toml', lambda text: _recording(read(text), '', seen))
