@@ -26,7 +26,7 @@ from typing import Any
 
 from convoy.core.advisory import Advisory
 from convoy.core.coverage import definition
-from convoy.core.gate import CheckResult, LogDirError
+from convoy.core.gate import CheckResult, CheckRun, LogDirError
 from convoy.interface.fs_probe import lies_inside
 from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
 
@@ -58,6 +58,8 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'timed_out': result.timed_out,
         'timeout_seconds': result.timeout_seconds,
         'pin_failed': result.pin_failed,
+        'class': result.outcome_class,
+        'runs': [_run_entry(run) for run in result.runs],
         'detail': result.detail,
         'command': result.check.run,
         'definition': definition(result.check),
@@ -66,6 +68,18 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'output_tail': result.output_tail,
         'output_truncated': result.output_truncated,
         'output_path': result.output_path,
+    }
+
+
+def _run_entry(run: CheckRun) -> dict[str, Any]:
+    """One object of the ``runs`` of a check's entry."""
+    return {
+        'passed': run.passed,
+        'class': run.outcome_class,
+        'exit_code': run.exit_code,
+        'duration_s': run.duration_s,
+        # The file of a run of its own is not named yet: ``output_path`` of the entry has it.
+        'output_path': None,
     }
 
 

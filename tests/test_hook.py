@@ -456,18 +456,15 @@ def drifted(tmp_path: Path) -> Path:
     return helper
 
 
-def _asks_for_no_fix(stderr: str) -> None:
+def _asks_for_no_fix(stderr: str, *named: str) -> None:
+    """*stderr* names the red, its class and role, and asks nobody to repair it."""
     header = stderr.splitlines()[0]
-    assert 'BLOCKED' in header
-    assert 'operator' in header
-    assert 'back as it was' in header
+    for said in named:
+        assert said in header, said
     for asked in ('repair', 'fix', "fails the project's gate"):
         assert asked not in header.lower(), asked
-    _, said, brief = stderr.partition('Nothing here is for the implementer to repair')
-    assert said
-    assert 'puts that file back as it was' in brief
-    assert 'Failing checks to repair' not in brief
-    assert 'helper.py' in brief
+    assert 'not to be repaired' in stderr
+    assert '## Failing checks to repair' not in stderr
 
 
 def test_a_failed_pin_alone_asks_neither_the_subagent_nor_the_orchestrator_for_a_fix(
@@ -480,8 +477,13 @@ def test_a_failed_pin_alone_asks_neither_the_subagent_nor_the_orchestrator_for_a
     judged = decide(_stop_payload(root, None), env)
     gated = decide(_payload(root), env)
     assert (gated.exit_code, judged.exit_code) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_FEEDBACK)
-    _asks_for_no_fix(gated.stderr)
-    _asks_for_no_fix(judged.stderr)
+    named = ("'oracle'", 'seal', 'check author')
+    _asks_for_no_fix(gated.stderr, *named)
+    _asks_for_no_fix(judged.stderr, *named)
+    # The pinned file lies outside the workspace: nothing is the implementer's.
+    for stderr in (gated.stderr, judged.stderr):
+        assert 'helper.py' in stderr and 'put back' not in stderr
+        assert 'operator' not in stderr
     assert judged.record is not None
     assert judged.record['independent_red'] is False
 
@@ -495,7 +497,7 @@ def test_a_failed_pin_alone_asks_neither_the_subagent_nor_the_orchestrator_for_a
     reused = decide(_payload(root), env)
     assert reused.record is not None
     assert reused.record['reused_from'] == stored['ts']
-    _asks_for_no_fix(reused.stderr)
+    _asks_for_no_fix(reused.stderr, "'oracle'", 'seal', 'check author')
 
 
 def test_a_red_beside_a_failed_pin_is_still_asked_to_be_repaired(
@@ -527,7 +529,8 @@ def test_the_log_says_of_each_check_whether_a_pin_failed_when_the_gate_has_pins(
     without = decide(_stop_payload(plain, None), _env_trusting(tmp_path, plain)).record
     assert with_pins is not None and without is not None
     assert [check['pin_failed'] for check in with_pins['checks']] == [True, False]
-    # A gate file that uses none of it leaves the line it always left.
+    assert [check['class'] for check in with_pins['checks']] == ['seal', None]
+    # A gate file without pins has no such key.
     assert list(without['checks'][0]) == [
         'name',
         'passed',
@@ -535,6 +538,7 @@ def test_the_log_says_of_each_check_whether_a_pin_failed_when_the_gate_has_pins(
         'independent',
         'exit_code',
         'timed_out',
+        'class',
         'detail',
     ]
 
@@ -1161,8 +1165,7 @@ def test_a_judge_lock_still_held_on_the_retry_is_recorded_as_an_ungated_stop(
 
     The repair round stays the bound: the subagent cannot free the lock, and blocking every
     stop until it frees would spin a gate that leaves no room to wait. But the stop is
-    recorded as `busy`, apart from a gate that could not run, so the log counts the
-    subagents that stopped without a verdict because the tree was busy.
+    recorded as `not_judged` with its reason, apart from a gate that could not run.
     """
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
@@ -1175,8 +1178,15 @@ def test_a_judge_lock_still_held_on_the_retry_is_recorded_as_an_ungated_stop(
         retry = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
     assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
     blocked, released = _log_lines(root)
-    assert blocked['outcome'] == released['outcome'] == 'busy'
+    assert (blocked['outcome'], released['outcome']) == ('busy', 'not_judged')
     assert released['reason'] == 'judge lock still held on the retry; the subagent stops ungated'
+    assert released['left_out'] == [
+        {'name': 'ok', 'reason': 'another firing held the judge lock of the tree'}
+    ]
+    # The orchestrator hears of it, though the stop before it was not a verdict either.
+    told = decide(_payload(root, tool_response={'agentId': 'agent-a'}), env)
+    assert told.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'not judged' in told.stderr and 'judge lock' in told.stderr
 
 
 def test_a_firing_that_runs_no_gate_does_not_wait_for_the_judge_lock(
@@ -2325,7 +2335,7 @@ def test_the_hook_s_log_of_a_file_without_env_is_as_it_was(tmp_path: Path) -> No
 
     assert result.record is not None
     assert [sorted(check) for check in result.record['checks']] == [
-        ['blocking', 'detail', 'exit_code', 'independent', 'name', 'passed', 'timed_out']
+        ['blocking', 'class', 'detail', 'exit_code', 'independent', 'name', 'passed', 'timed_out']
     ]
 
 
@@ -2422,3 +2432,147 @@ def test_the_hook_judges_nothing_by_a_file_with_a_top_level_check_table(tmp_path
     assert 'could not run' in result.stderr and '[[checks]]' in result.stderr
     assert result.record is not None and result.record['outcome'] == 'usage'
     assert not marker.exists()
+
+
+# --- reds that are not the implementer's --------------------------------------------------------
+
+_AGENT = {'agent_id': 'a1b909db97960854e', 'session_id': 'session-0000'}
+
+
+def _stamped(root: Path, *checks: str) -> Path:
+    spec = _project(root, *checks)
+    spec.write_text('convoy_schema = 1\n' + spec.read_text(encoding='utf-8'), encoding='utf-8')
+    return spec
+
+
+def _missing_tool(name: str = 'tool') -> str:
+    return _check(name, _OK) + 'requires = ["no-such-command-zz"]\n'
+
+
+def _counting(runs: Path) -> str:
+    code = f"open('{runs.as_posix()}', 'a').write('x')"
+    return _check('counts', f'"{sys.executable}" -c "{code}"')
+
+
+def _fire(root: Path, env: dict[str, str], payload: dict[str, Any]) -> int:
+    return run_hook(json.dumps(payload).encode(), env)
+
+
+@pytest.mark.parametrize(
+    ('check', 'outcome_class', 'role'),
+    [
+        (_missing_tool(), 'environment', 'operator'),
+        (
+            _check('tool', f'"{sys.executable}" -c "import time; time.sleep(60)"')
+            + 'timeout_seconds = 1\n',
+            'cap',
+            'operator',
+        ),
+    ],
+)
+def test_a_hook_gate_with_no_product_red_asks_for_no_fix_on_either_leg(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    check: str,
+    outcome_class: str,
+    role: str,
+) -> None:
+    root, runs = tmp_path / 'proj', tmp_path / 'runs'
+    _stamped(root, _counting(runs), check)
+    env = _env_trusting(tmp_path, root)
+    named = ("'tool'", outcome_class, role)
+
+    first = _fire(root, env, _stop_payload(root, None, **_AGENT))
+    said = capsys.readouterr().err
+
+    assert first == HOOK_EXIT_FEEDBACK
+    _asks_for_no_fix(said, *named)
+
+    second = _fire(root, env, _stop_payload(root, None, **_AGENT, stop_hook_active=True))
+    assert second == HOOK_EXIT_SILENT
+    assert runs.read_text(encoding='utf-8') == 'xx', 'the gate runs again at the second stop'
+    blocked, let_go = _log_lines(root)
+    assert (blocked['outcome'], let_go['outcome']) == ('blocked', 'not_judged')
+    assert let_go['blocked_stop'] is False
+    for said_in_record in named:
+        assert said_in_record in let_go['reason']
+    assert [each['class'] for each in let_go['checks']] == [None, outcome_class]
+    assert let_go['left_out'] == []
+    capsys.readouterr()
+
+    # The messenger reads the last stop, not the blocked one before it.
+    assert _fire(root, env, _payload(root)) == HOOK_EXIT_FEEDBACK
+    told = capsys.readouterr().err
+    assert runs.read_text(encoding='utf-8') == 'xx'
+    _asks_for_no_fix(told, *named)
+    assert 'not judged' in told.splitlines()[0]
+    assert _log_lines(root)[-1]['reused_from'] == let_go['ts']
+
+
+def test_the_messenger_reports_the_last_stop_when_an_older_one_was_blocked(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    now = datetime.now(UTC).isoformat(timespec='seconds')
+    older = {
+        'ts': now,
+        'event': 'SubagentStop',
+        **_AGENT,
+        'outcome': 'blocked',
+        'repair_brief': 'older-brief',
+    }
+    last = {**older, 'outcome': 'not_judged', 'repair_brief': '', 'reason': 'the last stop'}
+    (root / '.convoy' / 'hook.log').write_text(
+        json.dumps(older) + '\n' + json.dumps(last) + '\n', encoding='utf-8'
+    )
+
+    result = decide(_payload(root), env)
+
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'the last stop' in result.stderr and 'older-brief' not in result.stderr
+    assert result.record is not None and result.record['outcome'] == 'not_judged'
+
+
+def test_a_product_red_at_the_second_stop_is_a_residual_red(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _stamped(root, _missing_tool(), _check('bad', _RED))
+    env = _env_trusting(tmp_path, root)
+
+    first = decide(_stop_payload(root, None), env)
+    second = decide(_stop_payload(root, None, stop_hook_active=True), env)
+
+    assert 'Repair it' in first.stderr
+    assert second.record is not None
+    assert second.record['outcome'] == 'blocked'
+    assert second.record['reason'].startswith('residual red')
+
+
+def test_the_hook_s_log_names_the_checks_it_did_not_run(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _project(
+        root,
+        _check('core-only', _OK, phases='"core"'),
+        _check('api-only', _OK, phases='"api"'),
+    )
+    transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: api]', 'Edit')
+
+    result = decide(_stop_payload(root, transcript), _env_trusting(tmp_path, root))
+
+    assert result.record is not None
+    (left,) = result.record['left_out']
+    assert left['name'] == 'core-only'
+    assert 'api' in left['reason']
+
+
+def test_a_pinned_file_in_the_workspace_is_told_to_be_put_back(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('oracle', _OK) + f"pins = {{ 'data.txt' = '{'ab' * 32}' }}\n")
+    (root / 'data.txt').write_text('changed', encoding='utf-8')
+
+    result = decide(_stop_payload(root, None), _env_trusting(tmp_path, root))
+
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    (said,) = [line for line in result.stderr.splitlines() if 'put back' in line]
+    assert 'data.txt' in said

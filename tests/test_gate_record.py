@@ -804,6 +804,8 @@ def test_an_oserror_that_ends_the_gate_keeps_what_finished(
 
     def vanishing(command: str, *arguments: Any, **options: Any) -> Any:
         if 'check-1.py' in command:
+            # The workspace is what went: a shell that alone cannot start is a class of the check.
+            gate.workspace.rename(tmp_path / 'vanished')
             raise OSError('mount vanished')
         return real_run(command, *arguments, **options)
 
@@ -811,6 +813,7 @@ def test_an_oserror_that_ends_the_gate_keeps_what_finished(
     code, envelope, _ = gate.run('--log-dir', tmp_path / 'cli')
     assert (code, envelope['error_kind']) == (EXIT_USAGE, 'filesystem')
     assert envelope['log_dir'] == str(tmp_path / 'cli')
+    (tmp_path / 'vanished').rename(gate.workspace)
     assert gate.call(log_dir=str(tmp_path / 'mcp'))['log_dir'] == str(tmp_path / 'mcp')
     for folder in (tmp_path / 'cli', tmp_path / 'mcp'):
         assert [entry['name'] for entry in _results(folder)] == ['first']
@@ -987,3 +990,22 @@ def test_the_suites_gates_record_under_the_sessions_directory(
     )
     for envelope in (gate.run()[1], json.loads(child.stdout)):
         assert Path(envelope['log_dir']).is_relative_to(tmp_path_factory.getbasetemp())
+
+
+def test_a_check_that_its_class_kept_from_running_has_its_line(tmp_path: Path) -> None:
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    checks = (
+        Check(name='tool', run='exit 0', blocking=True, requires=('no-such-command-zz',)),
+        Check(name='sealed', run='exit 0', blocking=True, pins=(('gone.py', 'ab' * 32),)),
+    )
+    spec = GateSpec(id='rec', checks=checks, timeout_seconds=60)
+    recorder = gate_record.GateRecorder(tmp_path / 'log')
+
+    gate_service.run_gate(spec, workspace, recorder=recorder)
+
+    lines = (tmp_path / 'log' / 'results.jsonl').read_text(encoding='utf-8').splitlines()
+    assert [(line['class'], line['output_path']) for line in map(json.loads, lines)] == [
+        ('environment', None),
+        ('seal', None),
+    ]

@@ -112,7 +112,7 @@ from typing import Any, Protocol
 
 from convoy import __version__
 from convoy.core.advisory import Advisory
-from convoy.core.gate import GateUsageError, repair_brief
+from convoy.core.gate import PRODUCT, SEAL, GateUsageError, repair_brief, role_of
 from convoy.core.spec import GateSpec, SpecError
 from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
@@ -538,7 +538,8 @@ def latest_stop_record(
             and entry.get('event') == 'SubagentStop'
             and entry.get('agent_id') == agent_id
             and entry.get('session_id') == session_id
-            and entry.get('outcome') in ('completed', 'blocked', 'skipped', 'spec_changed')
+            and entry.get('outcome')
+            in ('completed', 'blocked', 'not_judged', 'skipped', 'spec_changed')
         ):
             latest = entry
     if latest is None:
@@ -559,8 +560,8 @@ def _gate(
     phases: tuple[str, ...],
     env: Mapping[str, str],
     waits: Waits,
-) -> tuple[GateOutcome, int, str] | HookResult:
-    """Run the gate: the outcome, its wall-clock and the spec id, or the loud result.
+) -> tuple[GateOutcome, int, GateSpec] | HookResult:
+    """Run the gate: the outcome, its wall-clock and the spec, or the loud result.
 
     The waits come after every refusal of the gate. Its wall-clock begins once both are over, and
     is 0 for a gate that did not come that far.
@@ -588,20 +589,41 @@ def _gate(
                 yield granted
 
         outcome = run_gate(spec, workspace, phases, turn=turn)
-    except (OSError, UnicodeDecodeError, SpecError, GateUsageError, JudgeBusyError) as exc:
-        return HookResult(
-            HOOK_EXIT_FEEDBACK,
-            f'convoy hook: the gate could not run ({spec_path}): {exc}\n',
-            _record(
-                payload,
-                outcome='busy' if isinstance(exc, JudgeBusyError) else 'usage',
-                error=str(exc),
-                phases=list(phases),
-                gate_ms=gate_ms(),
-                **_slot_fields(granted.waited_s, granted.advisories),
-            ),
-        )
-    return outcome, gate_ms(), spec.id
+    except (OSError, UnicodeDecodeError, SpecError, GateUsageError) as exc:
+        return _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+    except JudgeBusyError as exc:
+        # Another firing kept the tree for the whole wait: none of the checks ran.
+        result = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+        if result.record is not None:
+            why = 'another firing held the judge lock of the tree'
+            result.record.update(
+                outcome='busy',
+                left_out=[{'name': check.name, 'reason': why} for check in spec.checks],
+            )
+        return result
+    return outcome, gate_ms(), spec
+
+
+def _could_not_run(
+    payload: Mapping[str, Any],
+    spec_path: Path,
+    phases: tuple[str, ...],
+    exc: Exception,
+    gate_ms: int,
+    granted: Turn,
+) -> HookResult:
+    return HookResult(
+        HOOK_EXIT_FEEDBACK,
+        f'convoy hook: the gate could not run ({spec_path}): {exc}\n',
+        _record(
+            payload,
+            outcome='usage',
+            error=str(exc),
+            phases=list(phases),
+            gate_ms=gate_ms,
+            **_slot_fields(granted.waited_s, granted.advisories),
+        ),
+    )
 
 
 def _slot_fields(waited_s: float | None, advisories: Sequence[Advisory]) -> dict[str, Any]:
@@ -614,7 +636,7 @@ def _verdict_record(
     outcome: GateOutcome,
     phases: tuple[str, ...],
     gate_ms: int,
-    series_id: str,
+    spec: GateSpec,
 ) -> dict[str, Any]:
     verdict = outcome.verdict
     results = verdict.results
@@ -627,7 +649,7 @@ def _verdict_record(
     return _record(
         payload,
         outcome='blocked' if verdict.blocking_red else 'completed',
-        series_id=series_id,
+        series_id=spec.id,
         phases=list(phases),
         blocking_red=verdict.blocking_red,
         independent_red=verdict.independent_red,
@@ -640,11 +662,18 @@ def _verdict_record(
                 'independent': result.check.independent,
                 'exit_code': result.exit_code,
                 'timed_out': result.timed_out,
+                'class': result.outcome_class,
                 **({'pin_failed': result.pin_failed} if pinned else {}),
                 'detail': result.detail,
                 **({'env_names': sorted(result.check.env)} if sets_env else {}),
             }
             for result in results
+        ],
+        # Only the phases of the brief leave a check out of the hook's gate.
+        left_out=[
+            {'name': check.name, 'reason': f'not a check of phase {", ".join(phases)}'}
+            for check in spec.checks
+            if check not in outcome.selected
         ],
         repair_brief=repair_brief(verdict),
         gate_ms=gate_ms,
@@ -652,19 +681,36 @@ def _verdict_record(
     )
 
 
-def _only_pins_failed(record: Mapping[str, Any]) -> bool:
-    """Whether a failed pin is why each blocking red of a verdict's *record* is red.
+def _blocking_reds(record: Mapping[str, Any]) -> list[tuple[str, str | None]]:
+    """The name and class of each blocking red of a verdict's *record*.
 
     The record may be a line read back from the log, so nothing in it is taken for granted.
     """
     checks = record.get('checks')
-    entries = checks if isinstance(checks, list) else []
-    reds = [
-        entry
-        for entry in entries
-        if isinstance(entry, dict) and entry.get('blocking') and not entry.get('passed')
-    ]
-    return bool(reds) and all(entry.get('pin_failed') is True for entry in reds)
+    reds: list[tuple[str, str | None]] = []
+    for entry in checks if isinstance(checks, list) else []:
+        if not isinstance(entry, dict) or not entry.get('blocking') or entry.get('passed'):
+            continue
+        # A line written before reds had a class says only whether a pin failed.
+        outcome_class = entry.get('class', SEAL if entry.get('pin_failed') is True else PRODUCT)
+        reds.append(
+            (str(entry.get('name')), outcome_class if isinstance(outcome_class, str) else None)
+        )
+    return reds
+
+
+def _none_is_product(record: Mapping[str, Any]) -> bool:
+    """Whether the verdict has blocking reds and none of them is the implementer's to repair."""
+    reds = _blocking_reds(record)
+    return bool(reds) and all(outcome_class != PRODUCT for _, outcome_class in reds)
+
+
+def _who_acts(record: Mapping[str, Any]) -> str:
+    """Each blocking red of *record* with its class and the role that acts on it."""
+    return ', '.join(
+        f'{name!r} is {outcome_class or "of no class"}, for the {role_of(outcome_class)}'
+        for name, outcome_class in _blocking_reds(record)
+    )
 
 
 def _decide_stop(
@@ -698,37 +744,43 @@ def _decide_stop(
         if retry:
             # The gate could not run on the retry either; the subagent cannot act on
             # that (it cannot edit its brief or the spec, or free another firing's lock),
-            # so it may stop. Recorded, and a busy tree under its own reason: that stop
-            # carries no verdict, and the log is where it can be counted.
+            # so it may stop. Recorded, and a busy tree as a stop that was not judged: it
+            # carries no verdict, and the messenger tells the orchestrator of it.
             record = dict(gated.record or {})
-            record['reason'] = (
-                'judge lock still held on the retry; the subagent stops ungated'
-                if record.get('outcome') == 'busy'
-                else 'gate could not run on the retry; the subagent may stop'
-            )
+            if record.get('outcome') == 'busy':
+                record['outcome'] = 'not_judged'
+                record['reason'] = 'judge lock still held on the retry; the subagent stops ungated'
+            else:
+                record['reason'] = 'gate could not run on the retry; the subagent may stop'
             return HookResult(HOOK_EXIT_SILENT, '', record)
         if (gated.record or {}).get('outcome') == 'busy':
             # Waiting is all the subagent can do about another firing's lock, and its next
             # stop is the retry: it gates again, or stops ungated if the lock is still held.
             return replace(gated, stderr=gated.stderr.rstrip('\n') + '; stopping again retries\n')
         return gated
-    outcome, gate_ms, series_id = gated
-    record = _verdict_record(payload, outcome, phases, gate_ms, series_id)
+    outcome, gate_ms, spec = gated
+    record = _verdict_record(payload, outcome, phases, gate_ms, spec)
     record['model'] = record['model'] or facts.model
     if not outcome.verdict.blocking_red:
         return HookResult(HOOK_EXIT_SILENT, _notice(tree), record)
+    others_alone = _none_is_product(record)
     if retry:
-        # One repair round is the bound: on the retry a residual red is recorded and the
-        # subagent may stop, so a red it cannot fix never holds it forever.
         record['blocked_stop'] = False
-        record['reason'] = 'residual red after the repair round; the subagent may stop'
+        if others_alone:
+            # Still nothing the subagent can do, so it stops, with no verdict on its work.
+            record['outcome'] = 'not_judged'
+            record['reason'] = f"no red is the work's: {_who_acts(record)}"
+        else:
+            # One repair round is the bound: on the retry a residual red is recorded and the
+            # subagent may stop, so a red it cannot fix never holds it forever.
+            record['reason'] = 'residual red after the repair round; the subagent may stop'
         return HookResult(HOOK_EXIT_SILENT, _notice(tree), record)
     record['blocked_stop'] = True
     scope = f' (phase {", ".join(phases)})' if phases else ''
     asked = (
-        "a file the gate pins is not as pinned, which is the operator's to settle. If you "
-        'changed that file, put it back as it was before finishing'
-        if _only_pins_failed(record)
+        f"none of this is the implementer's to change: {_who_acts(record)}. The brief below "
+        'says what, if anything, is yours to do before finishing'
+        if others_alone
         else "your work fails the project's gate. Repair it before finishing"
     )
     header = f'convoy gate: BLOCKED{scope} — {asked}; the gate re-runs when you stop again.\n'
@@ -745,11 +797,10 @@ def _decide_stop(
 def _orchestrator_header(agent_id: str, phases: tuple[str, ...], verdict: Mapping[str, Any]) -> str:
     who = f'subagent {agent_id}' if agent_id else 'the subagent'
     scope = f' (phase {", ".join(phases)})' if phases else ''
-    if _only_pins_failed(verdict):
+    if _none_is_product(verdict):
         return (
-            f'convoy gate: BLOCKED after {who}{scope} — a file the gate pins is not as pinned. '
-            f'The brief below is for the operator; only a subagent that changed that file has '
-            f'something to do, which is to put it back as it was.\n'
+            f"convoy gate: BLOCKED after {who}{scope} — none of this is a subagent's to "
+            f'change: {_who_acts(verdict)}. The brief below says who acts.\n'
         )
     return (
         f'convoy gate: BLOCKED after {who}{scope} — dispatch a fix subagent with the brief '
@@ -787,12 +838,21 @@ def _decide_dispatch(
             phases=list(phases),
             reused_from=judged.get('ts'),
             counts=judged.get('counts'),
+            checks=judged.get('checks'),
             repair_brief=brief,
             judged_workspace=judged.get('workspace'),
             judged_spec=judged.get('spec'),
             judged_tree_mismatch=judged.get('tree_mismatch'),
         )
         line = _judged_line(judged.get('spec'), judged.get('workspace'))
+        if judged['outcome'] == 'not_judged':
+            record['reason'] = judged.get('reason')
+            who = f'subagent {agent_id}' if agent_id else 'the subagent'
+            return HookResult(
+                HOOK_EXIT_FEEDBACK,
+                f'convoy gate: {who} was not judged — {judged.get("reason") or ""}\n{line}{brief}',
+                record,
+            )
         if judged['outcome'] == 'spec_changed':
             record['reason'] = judged.get('reason')
             who = f'subagent {agent_id}' if agent_id else 'the subagent'
@@ -807,7 +867,7 @@ def _decide_dispatch(
             return HookResult(HOOK_EXIT_SILENT, notice, record)
         return HookResult(
             HOOK_EXIT_FEEDBACK,
-            _orchestrator_header(agent_id, phases, judged) + line + brief,
+            _orchestrator_header(agent_id, phases, record) + line + brief,
             record,
         )
     if _string(payload.get('tool_input'), 'isolation') == 'worktree':
@@ -829,8 +889,8 @@ def _decide_dispatch(
     gated = _gate(payload, tree, phases, env, waits)
     if isinstance(gated, HookResult):
         return gated
-    outcome, gate_ms, series_id = gated
-    record = _verdict_record(payload, outcome, phases, gate_ms, series_id)
+    outcome, gate_ms, spec = gated
+    record = _verdict_record(payload, outcome, phases, gate_ms, spec)
     if not outcome.verdict.blocking_red:
         return HookResult(HOOK_EXIT_SILENT, _notice(tree), record)
     return HookResult(

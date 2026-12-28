@@ -2413,3 +2413,43 @@ def test_a_hint_of_a_series_key_is_given_only_when_that_key_is_the_one_refused(
         load(text)
     assert "'colour'" in str(refused.value)
     assert hint not in str(refused.value)
+
+
+_CLASS_KEYS = 'requires = ["git", "uv"]\nenvironment_exit_codes = [9, -1]\n'
+
+
+def _stamped_gate(more: str) -> str:
+    return (
+        'convoy_schema = 1\n[series]\nid = "s"\n'
+        f'[[checks]]\nname = "c"\nrun = "exit 0"\nblocking = true\n{more}'
+    )
+
+
+def test_a_check_states_the_commands_it_needs_and_the_codes_of_the_environment() -> None:
+    (check,) = load_gate_spec(_stamped_gate(_CLASS_KEYS), env={}).checks
+    assert (check.requires, check.environment_exit_codes) == (('git', 'uv'), (9, -1))
+    spec = load_gate_spec(_stamped_gate(_CLASS_KEYS), env={})
+    assert load_gate_spec(dump_gate_spec(spec), env={}) == spec
+
+
+@pytest.mark.parametrize(
+    'line',
+    [
+        'requires = "git"',
+        'requires = [""]',
+        'requires = [1]',
+        'environment_exit_codes = 9',
+        'environment_exit_codes = ["9"]',
+        'environment_exit_codes = [true]',
+    ],
+)
+def test_a_wrong_value_of_a_class_key_is_refused(line: str) -> None:
+    with pytest.raises(SpecError, match=line.split()[0]):
+        load_gate_spec(_stamped_gate(line + '\n'), env={})
+
+
+@pytest.mark.parametrize('line', ['requires = ["git"]', 'environment_exit_codes = [9]'])
+def test_a_class_key_is_refused_in_a_file_without_the_stamp(line: str) -> None:
+    text = _stamped_gate(line + '\n').replace('convoy_schema = 1\n', '')
+    with pytest.raises(SpecError, match='convoy_schema'):
+        load_gate_spec(text, env={})

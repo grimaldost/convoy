@@ -40,7 +40,13 @@ def _check(name: str, *, blocking: bool, independent: bool = False) -> Check:
 
 
 def _result(check: Check, *, passed: bool) -> CheckResult:
-    return CheckResult(check=check, passed=passed, detail='' if passed else 'red')
+    """A green, or the red of a command that ran to its own exit and failed."""
+    return CheckResult(
+        check=check,
+        passed=passed,
+        detail='' if passed else 'red',
+        outcome_class=None if passed else 'product',
+    )
 
 
 def test_decide_wraps_results_in_order() -> None:
@@ -115,6 +121,8 @@ def test_independent_blocking_red_still_blocks_alongside_a_plain_red() -> None:
 # independence can only add independent_red on top, never remove the block.
 
 _BOOL = st.booleans()
+_NOT_PRODUCT = ('seal', 'environment', 'cap', None)
+_CLASSES = ('product', *_NOT_PRODUCT)
 
 
 @st.composite
@@ -127,7 +135,9 @@ def _results(draw: st.DrawFn) -> tuple[CheckResult, ...]:
         passed = draw(_BOOL)
         check = _check(f'c{i}', blocking=blocking, independent=independent)
         result = _result(check, passed=passed)
-        out.append(replace(result, pin_failed=not passed and draw(_BOOL)))
+        if not passed:
+            result = replace(result, outcome_class=draw(st.sampled_from(_CLASSES)))
+        out.append(result)
     return tuple(out)
 
 
@@ -142,7 +152,7 @@ def _mark_all_independent(results: tuple[CheckResult, ...]) -> tuple[CheckResult
             ),
             passed=r.passed,
             detail=r.detail,
-            pin_failed=r.pin_failed,
+            outcome_class=r.outcome_class,
         )
         for r in results
     )
@@ -160,12 +170,12 @@ def test_independence_never_suppresses_blocking_red(results: tuple[CheckResult, 
 
 
 @given(_results())
-def test_a_red_is_independent_exactly_when_an_independent_blocking_check_ran_and_failed(
+def test_a_red_is_independent_exactly_when_an_independent_blocking_check_is_product(
     results: tuple[CheckResult, ...],
 ) -> None:
     verdict = decide(results)
-    ran_and_failed = [r for r in results if not r.passed and not r.pin_failed]
-    expected = any(r.check.blocking and r.check.independent for r in ran_and_failed)
+    product = [r for r in results if r.outcome_class == 'product']
+    expected = any(r.check.blocking and r.check.independent for r in product)
     assert verdict.independent_red == expected
     assert verdict.blocking_red or not verdict.independent_red
 
@@ -287,7 +297,8 @@ def test_repair_brief_is_empty_when_nothing_blocking_failed() -> None:
 def test_repair_brief_names_the_check_its_detail_and_its_hint() -> None:
     """The three facts a repair is briefed with reach the section verbatim."""
     check = _hinted('refs-fresh', 'run scripts/generate_references.py and commit the diff')
-    verdict = decide([CheckResult(check=check, passed=False, detail='exited 1: stale mirror')])
+    red = _result(check, passed=False)
+    verdict = decide([replace(red, detail='exited 1: stale mirror')])
 
     section = repair_brief(verdict)
 
@@ -299,58 +310,118 @@ def test_repair_brief_names_the_check_its_detail_and_its_hint() -> None:
 
 def test_repair_brief_marks_an_independent_red_as_trustworthy() -> None:
     check = Check(name='oracle', run='true', blocking=True, independent=True)
-    verdict = decide([CheckResult(check=check, passed=False, detail='exited 1')])
+    verdict = decide([_result(check, passed=False)])
     assert 'independent' in repair_brief(verdict)
 
 
-# --- a pin that failed --------------------------------------------------------------------
+# --- reds that are not the implementer's --------------------------------------------------
 
 
-def _pin_failure(name: str, *, blocking: bool = True, hint: str = '') -> CheckResult:
-    check = Check(name=name, run='x', blocking=blocking, independent=True, repair_hint=hint)
-    detail = f'pin failed: /held-out/{name}.py'
-    return CheckResult(check=check, passed=False, detail=detail, pin_failed=True)
+def _red(
+    name: str,
+    outcome_class: str | None,
+    *,
+    blocking: bool = True,
+    independent: bool = True,
+    hint: str = '',
+    restorable: tuple[str, ...] = (),
+) -> CheckResult:
+    check = Check(
+        name=name,
+        run='x',
+        blocking=blocking,
+        independent=independent,
+        repair_hint=hint,
+    )
+    return CheckResult(
+        check=check,
+        passed=False,
+        detail=f'why-{name}',
+        outcome_class=outcome_class,
+        restorable=restorable,
+    )
 
 
-def test_a_failed_pin_blocks_and_is_no_independent_red() -> None:
-    verdict = decide([_pin_failure('oracle')])
+@pytest.mark.parametrize('outcome_class', ['seal', 'environment', 'cap', None])
+def test_a_red_that_is_not_product_blocks_and_is_no_independent_red(
+    outcome_class: str | None,
+) -> None:
+    verdict = decide([_red('oracle', outcome_class)])
     assert verdict.blocking_red is True
     assert verdict.independent_red is False
 
 
-def test_a_failed_pin_hides_no_independent_red_beside_it() -> None:
-    red = _result(_check('other', blocking=True, independent=True), passed=False)
-    assert decide([_pin_failure('oracle'), red]).independent_red is True
+def test_a_red_of_another_class_hides_no_independent_red_beside_it() -> None:
+    assert decide([_red('a', 'seal'), _red('b', 'product')]).independent_red is True
 
 
-def test_a_brief_of_pin_failures_alone_opens_by_giving_the_implementer_nothing() -> None:
-    first, _, rest = repair_brief(decide([_pin_failure('oracle', hint='hint-x')])).partition('\n')
-    assert first.startswith('Nothing here is for the implementer to repair')
-    # A pinned file may lie in the workspace, and then only the implementer's own undoing helps.
-    assert 'except a file named below that the implementer changed' in first
-    assert first.endswith('it puts that file back as it was, and never edits the pin.')
-    assert '## Failing checks to repair' not in rest
-    assert '- oracle: pin failed: /held-out/oracle.py' in rest
-    assert 'For the operator' in rest
-    assert 'edits neither the pinned file nor the pin, with one exception' in rest
-    assert 'puts that file back as it was' in rest
-    assert 'hint-x' not in rest
+def test_a_product_red_is_listed_to_repair_and_an_environment_red_apart() -> None:
+    suite = _red('suite', 'product', independent=False, hint='hint-suite')
+    tool = _red('tool', 'environment', hint='hint-tool')
+
+    brief = repair_brief(decide([tool, suite]))
+
+    to_repair, heading, apart = brief.partition('\n\n## ')
+    assert to_repair.startswith('## Failing checks to repair')
+    assert '- suite: why-suite' in to_repair and 'hint-suite' in to_repair
+    assert 'tool' not in to_repair
+    assert heading
+    assert 'not to be repaired' in apart
+    assert 'the implementer edits neither the check nor its files' in apart
+    assert '- tool (environment, for the operator): why-tool' in apart
+    assert 'hint-tool' not in brief
+    assert 'suite' not in apart
 
 
-def test_a_brief_lists_pin_failures_after_the_reds_to_repair() -> None:
-    suite = _hinted('suite', 'hint-suite')
-    red = CheckResult(check=suite, passed=False, detail='exited 1')
-    alone = repair_brief(decide([red]))
-    both = repair_brief(
-        decide([_pin_failure('oracle'), _pin_failure('advice', blocking=False), red])
+@pytest.mark.parametrize(
+    ('outcome_class', 'role'),
+    [
+        ('seal', 'check author'),
+        ('environment', 'operator'),
+        ('cap', 'operator'),
+        (None, 'operator'),
+    ],
+)
+def test_the_brief_names_the_role_of_the_reds_it_holds_and_no_other(
+    outcome_class: str | None, role: str
+) -> None:
+    brief = repair_brief(decide([_red('only', outcome_class)]))
+    said = f'- only ({outcome_class or "no class"}, for the {role}): why-only'
+    assert said in brief
+    other = 'operator' if role == 'check author' else 'check author'
+    assert other not in brief
+
+
+def test_a_brief_with_nothing_to_repair_opens_by_giving_the_implementer_nothing() -> None:
+    brief = repair_brief(decide([_red('oracle', 'seal', hint='hint-x')]))
+    first = brief.partition('\n')[0]
+    assert (
+        first == 'Nothing here is for the implementer to repair, whatever the text above it says.'
     )
-    # What the implementer repairs is worded as it is without a pin failure.
-    assert both.startswith(alone + '\n\n## ')
-    operator = both.removeprefix(alone)
-    assert '- oracle: pin failed' in operator
-    assert 'edits neither the pinned file nor the pin, with one exception' in operator
-    assert 'puts that file back as it was' in operator
-    assert 'advice' not in both
+    assert '## Failing checks to repair' not in brief
+    assert 'hint-x' not in brief
+    assert 'put back' not in brief
+
+
+def test_a_pinned_file_in_the_workspace_is_to_be_put_back_by_the_implementer() -> None:
+    sealed = _red('oracle', 'seal', restorable=('fixtures/data.txt',))
+    other = _red('second', 'seal', restorable=('fixtures/data.txt',))
+
+    brief = repair_brief(decide([sealed, other]))
+
+    first = brief.partition('\n')[0]
+    assert first.startswith('Nothing here is for the implementer to repair')
+    assert 'pinned file in the workspace' in first
+    (said,) = [line for line in brief.splitlines() if 'put back' in line]
+    assert said.count('fixtures/data.txt') == 1
+    assert 'implementer that changed it' in said
+    assert 'never edits the pin' in said
+
+
+def test_an_advisory_red_of_another_class_is_not_in_the_brief() -> None:
+    advice = _red('advice', 'seal', blocking=False, restorable=('a.txt',))
+    brief = repair_brief(decide([_red('suite', 'product'), advice]))
+    assert 'advice' not in brief and 'put back' not in brief
 
 
 # --- shell_advisories ---------------------------------------------------------------------

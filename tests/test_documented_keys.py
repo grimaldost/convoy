@@ -148,6 +148,8 @@ _SAMPLES: dict[Key, object] = {
     (_CHECKS, 'env'): {'NAME': 'value'},
     (_CHECKS, 'timeout_seconds'): 5,
     (_CHECKS, 'pins'): {'held.py': '0' * 64},
+    (_CHECKS, 'requires'): ['git'],
+    (_CHECKS, 'environment_exit_codes'): [9],
     ('[[prs]]', 'id'): 'q',
     ('[[prs]]', 'branch'): 'q',
     ('[[prs]]', 'prompt'): 'q.md',
@@ -207,6 +209,10 @@ _DEFAULTS: dict[Key, Callable[[str], object]] = {
     (_CHECKS, 'env'): lambda text: dict(_series(text).checks[0].env),
     (_CHECKS, 'timeout_seconds'): lambda text: _series(text).checks[0].timeout_seconds,
     (_CHECKS, 'pins'): lambda text: dict(_series(text).checks[0].pins),
+    (_CHECKS, 'requires'): lambda text: _series(text).checks[0].requires,
+    (_CHECKS, 'environment_exit_codes'): (
+        lambda text: _series(text).checks[0].environment_exit_codes
+    ),
     ('[[prs]]', 'depends_on'): lambda text: _series(text).prs[0].depends_on,
     ('[[prs]]', 'model'): lambda text: _series(text).prs[0].model,
     ('[[prs]]', 'tier'): lambda text: _series(text).prs[0].tier,

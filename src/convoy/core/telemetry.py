@@ -13,7 +13,7 @@ import dataclasses
 import json
 from dataclasses import dataclass
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # The fraction of a spawn's cap at which its spend is called out. The cap itself is not
 # softened — a spawn that busts it is truncated and the PR halts, which is the feature — but

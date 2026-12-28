@@ -91,7 +91,7 @@ def test_every_file_that_failed_is_named_with_both_digests_or_the_reason(
     assert f'{held} (expected {_ABSENT}, but it is not a file)' in detail
     assert f'(expected {_ABSENT}, but it cannot be read: ' in detail
     assert 'same.py' not in detail
-    assert detail.endswith('the operator restores the file, or pins it again.')
+    assert detail.endswith('the check author restores the file, or pins it again.')
 
 
 def test_what_the_implementer_reads_never_tells_it_to_pin_again(
@@ -99,8 +99,8 @@ def test_what_the_implementer_reads_never_tells_it_to_pin_again(
 ) -> None:
     brief = repair_brief(decide([_refused(workspace, _pinning({str(helper): _ABSENT}))]))
     assert 'pin it again' not in brief
-    assert 'the operator restores the file, or pins it again' in brief
-    # The operator needs both, and the implementer is shown them.
+    assert 'the check author restores the file, or pins it again' in brief
+    # The check author needs both, and the implementer is shown them.
     assert str(helper) in brief
     assert _ABSENT in brief
     assert _digest(b'VALUE = 1\n') in brief
@@ -285,7 +285,7 @@ def _gate_file(
     return file, marker
 
 
-def test_a_gate_blocks_on_a_failed_pin_and_tells_the_operator(
+def test_a_gate_blocks_on_a_failed_pin_and_tells_the_check_author(
     workspace: Path, helper: Path, tmp_path: Path
 ) -> None:
     file, marker = _gate_file(
@@ -301,6 +301,7 @@ def test_a_gate_blocks_on_a_failed_pin_and_tells_the_operator(
     assert not marker.exists()
     brief = envelope['repair_brief']
     assert 'helper.py' in brief
+    assert 'for the check author' in brief
     assert 'hint-x' not in brief
 
     helper.write_bytes(b'VALUE = 1\n')
@@ -437,6 +438,25 @@ def test_validate_only_advises_of_a_failed_pin_of_a_check_that_does_not_block(
     helper.write_bytes(b'VALUE = 2\n')
     told = CliRunner().invoke(cli.app, ['validate', str(file), '-w', str(workspace)])
     assert (told.exit_code, told.stdout.strip()) == (EXIT_OK, 'ok (gate-only)')
-    assert '1 advisory(ies):' in told.stderr
+    assert told.stderr.count('[pins]') == 1
     assert "[[checks]] 'a' [pins] pin failed" in told.stderr
     assert 'problem' not in told.stderr
+
+
+@pytest.mark.parametrize('inside', [True, False])
+def test_a_failed_pin_is_a_seal_red_and_only_a_file_in_the_workspace_is_to_put_back(
+    tmp_path: Path, inside: bool
+) -> None:
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    helper = (workspace if inside else tmp_path) / 'helper.py'
+    helper.write_bytes(b'drifted')
+    written = 'helper.py' if inside else str(helper)
+    check = Check(name='oracle', run='exit 0', blocking=True, pins=((written, 'ab' * 32),))
+
+    (result,) = SubprocessGateRunner().run(workspace, [check])
+
+    assert result.outcome_class == 'seal'
+    assert result.restorable == ((written,) if inside else ())
+    assert 'check author' in result.detail and 'operator' not in result.detail
+    assert 'put back' not in result.detail

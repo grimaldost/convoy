@@ -471,7 +471,7 @@ async def convoy_gate(
         bool,
         Field(
             description=(
-                'Return the compact envelope {ok, outcome, repair_brief, partial, '
+                'Return the compact envelope {ok, outcome, repair_brief, partial, classes, '
                 'convoy_version} instead of the full one — for reading the verdict inside a '
                 'model turn '
                 'with nothing else in it. It tells neither the phases nor the counts, so '
@@ -521,16 +521,18 @@ async def convoy_gate(
     ``checks`` named what ran; ``outcome`` and ``exit_code`` then speak for those checks
     alone), per-check verdicts with a
     failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
-    pins changed, so its command did not run: a red for the operator, unless the
-    implementer changed that file) and a
+    pins changed, so its command did not run), ``class`` (of a red, who acts on it: ``product``
+    the implementer, ``seal`` the check author, ``environment`` or ``cap`` the operator; ``null``
+    on a green), ``runs`` (one object for each run of the command) and a
     record of what ran (``command``, ``definition``, a digest of its ``run``, ``independent``,
     ``asset``, ``pins`` and environment names,
     ``env_names``, the sorted names the file set in its environment and never a value,
     ``timeout_seconds``, the limit the check had,
     ``duration_s``, ``output_tail``, the labelled tail of the output kept on a pass as on a red,
     ``output_truncated``, true when that tail leaves output out, and ``output_path``, the file with
-    all of it), ``blocking_red`` / ``independent_red``, ``repair_brief`` (the ready-to-append
-    failing-checks section, the same text convoy briefs its own fix spawn with; ``''`` when green),
+    all of it), ``blocking_red`` / ``independent_red`` (the latter counts only ``product`` reds),
+    ``repair_brief`` (the ready-to-append failing-checks section, the same text convoy briefs its
+    own fix spawn with, with the reds that are not the implementer's apart; ``''`` when green),
     ``counts``, ``environment`` (``{shell, bash, lang, lc_all, lc_ctype, platform}``: the shell the
     checks ran under and the host's ``bash``, ``LANG``, ``LC_ALL``, ``LC_CTYPE`` and system),
     ``advisories``
@@ -555,7 +557,8 @@ async def convoy_gate(
     ``exit_code`` (0 green — a non-blocking red advises without blocking — 1 blocking red), and
     ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
-    ``ok``, ``outcome``, ``repair_brief``, ``partial`` and ``convoy_version`` come back. With no
+    ``ok``, ``outcome``, ``repair_brief``, ``partial``, ``classes`` (the class of each blocking
+    check that is not green, by name) and ``convoy_version`` come back. With no
     ``series_file`` the project's ``.convoy/gate.toml`` is discovered from the workspace.
 
     LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30

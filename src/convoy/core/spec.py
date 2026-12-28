@@ -110,6 +110,8 @@ _KNOWN_CHECK_KEYS = frozenset(
         'env',
         'timeout_seconds',
         'pins',
+        'requires',
+        'environment_exit_codes',
     }
 )
 _KNOWN_ROLE_KEYS = frozenset({'implementation', 'review', 'fix'})
@@ -142,7 +144,9 @@ _KNOWN_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
 _GATE_TABLES = frozenset({'', '[series]', '[governance]', '[[checks]]', '[[prs]]'})
 # The keys that ship with the stamp or after it, each as its table and name: a file without the
 # stamp that holds one is refused. Whoever adds a key to a loader adds it here too.
-_STAMPED_KEYS: frozenset[tuple[str, str]] = frozenset({('', 'extra')})
+_STAMPED_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {('', 'extra'), ('[[checks]]', 'requires'), ('[[checks]]', 'environment_exit_codes')}
+)
 
 
 class SpecError(ValueError):
@@ -299,6 +303,12 @@ class Check:
     # plain mapping given here is read into them. The files are hashed at gate time
     # (``interface.pin_probe``).
     pins: tuple[tuple[str, str], ...] = ()
+    # The commands that must be on the PATH for this check: a missing one is an
+    # ``environment`` red, and the command does not run.
+    requires: tuple[str, ...] = ()
+    # The exit codes that mean the command could not run here, which make its red
+    # ``environment`` rather than ``product``.
+    environment_exit_codes: tuple[int, ...] = ()
     # The text of the file this check was loaded from; ``None`` for one built without a file.
     # Two checks that run alike are equal, so it takes no part in that. It is what
     # ``core.coverage.definition`` reads, so a field added there is added here.
@@ -450,6 +460,20 @@ def _require_timeout_seconds(data: Mapping[str, Any], where: str) -> int:
             f"{where}: 'timeout_seconds' must be at most {MAX_TIMEOUT_SECONDS} (30 days)"
         )
     return value
+
+
+def _optional_commands(data: Mapping[str, Any], key: str, where: str) -> tuple[str, ...]:
+    commands = _optional_str_tuple(data, key, where)
+    if any(not command.strip() for command in commands):
+        raise SpecError(f'{where}: {key!r} entries must be non-empty')
+    return commands
+
+
+def _optional_int_tuple(data: Mapping[str, Any], key: str, where: str) -> tuple[int, ...]:
+    values = data.get(key, [])
+    if not isinstance(values, list) or any(type(value) is not int for value in values):
+        raise SpecError(f'{where}: {key!r} must be an array of integers')
+    return tuple(values)
 
 
 def _require_float(data: Mapping[str, Any], key: str, where: str) -> float:
@@ -1060,6 +1084,8 @@ def _parse_check(
             _require_timeout_seconds(data, where) if 'timeout_seconds' in data else None
         ),
         pins=tuple(_parse_pins(data, env, where).items()),
+        requires=_optional_commands(data, 'requires', where),
+        environment_exit_codes=_optional_int_tuple(data, 'environment_exit_codes', where),
     )
     # The names as the file writes them, not the merged ones: whether a pair in two cases is
     # kept or one of it dropped depends on the expanded values, which differ by machine.
@@ -1533,7 +1559,8 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
 def _check_table(check: Check) -> dict[str, Any]:
     """One ``[[checks]]`` table for ``dump_series``.
 
-    ``asset``, ``repair_hint``, ``phases``, ``env`` and ``pins`` are omitted when empty, and
+    ``asset``, ``repair_hint``, ``phases``, ``env``, ``pins``, ``requires`` and
+    ``environment_exit_codes`` are omitted when empty, and
     ``timeout_seconds`` when unset (each re-parses as its own default), so a check that never
     used them round-trips to the same minimal table. ``phases`` is the resolved list, so no
     ``phases_from`` is written. ``env`` is the merged one, values included, so no ``[env]`` is
@@ -1557,6 +1584,10 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['timeout_seconds'] = check.timeout_seconds
     if check.pins:
         table['pins'] = dict(check.pins)
+    if check.requires:
+        table['requires'] = list(check.requires)
+    if check.environment_exit_codes:
+        table['environment_exit_codes'] = list(check.environment_exit_codes)
     return table
 
 

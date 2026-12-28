@@ -5,8 +5,12 @@ Turns per-check results into a ``GateVerdict``. Two properties drive the run:
 ``independent_red`` reports whether a *trustworthy* red (a blocking check the
 implementer cannot reach) failed, which is what a fix loop may safely repair
 against. Independence never suppresses ``blocking_red``: an independent-blocking
-red is still a red. A check that did not run because a pinned file changed can be a
-``blocking_red`` and never an ``independent_red``. All command execution lives in the shell runner
+red is still a red.
+
+A red also carries a class, assigned by rule, which decides who acts on it and nothing else.
+Only a ``product`` red, from a command that ran to its own exit and failed, is the
+implementer's to repair; one of any other class can be a ``blocking_red`` and never an
+``independent_red``. All command execution lives in the shell runner
 (``convoy.interface.gate_runner``); this module never touches the filesystem.
 """
 
@@ -16,6 +20,22 @@ from types import MappingProxyType
 
 from convoy.core.advisory import Advisory
 from convoy.core.spec import PR, Check
+
+# The class of a red (``CheckResult.outcome_class``).
+PRODUCT = 'product'
+SEAL = 'seal'
+ENVIRONMENT = 'environment'
+CAP = 'cap'
+# Who acts on a red of each class. A role names a part and not a person: where nobody has
+# divided the parts, each is whoever runs the gate.
+_ROLES: Mapping[str, str] = MappingProxyType(
+    {PRODUCT: 'implementer', SEAL: 'check author', ENVIRONMENT: 'operator', CAP: 'operator'}
+)
+
+
+def role_of(outcome_class: str | None) -> str:
+    """Who acts on a red of *outcome_class*; the operator for one with no class."""
+    return _ROLES.get(outcome_class or '', 'operator')
 
 
 class GateUsageError(ValueError):
@@ -72,9 +92,10 @@ class IsolationRefusedError(GateUsageError):
     anything executes; the gate-only surface classifies it the same way rather than
     synthesizing a failing check result, so an auto-repair loop keyed on
     ``independent_red`` is never launched against a misconfiguration it cannot fix.
-    ``blocked`` alone does not say that the work is bad: a file a check pins may have
-    changed, which is a red of that check (``CheckResult.pin_failed``) and not a refusal,
-    so that it does not cost the verdict of the others.
+    ``blocked`` alone does not say that the work is bad: the class of each red says who acts.
+    A file a check pins may have changed, which is a red of that check
+    (``CheckResult.pin_failed``) and not a refusal, so that it does not cost the verdict of
+    the others.
     """
 
 
@@ -85,6 +106,16 @@ class LogDirError(GateUsageError):
     caller asked for a record in that place, so the gate is refused before any check runs
     rather than run without one.
     """
+
+
+@dataclass(frozen=True)
+class CheckRun:
+    """One run of a check's command: what it gave, and the class when that was a red."""
+
+    passed: bool
+    outcome_class: str | None
+    exit_code: int | None
+    duration_s: float
 
 
 @dataclass(frozen=True)
@@ -117,6 +148,15 @@ class CheckResult:
     # (``interface.pin_probe``). Such a red blocks like any other and is no evidence about the
     # work. No run telemetry field carries it.
     pin_failed: bool = False
+    # The class of a red: ``PRODUCT``, ``SEAL``, ``ENVIRONMENT`` or ``CAP``. ``None`` for a
+    # green, and for the one red that only ``convoy run`` can have: an isolation that nothing
+    # backs. No run telemetry field carries it.
+    outcome_class: str | None = None
+    # The runs of the command, in order; empty for a check whose command did not run.
+    runs: tuple[CheckRun, ...] = ()
+    # Of a seal red, the pinned files that lie in the workspace and are not as pinned, as the
+    # check writes them: an implementer that changed one can put it back.
+    restorable: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -132,10 +172,10 @@ class GateVerdict:
     def independent_red(self) -> bool:
         """A blocking *independent* check failed — a trustworthy signal (safe to auto-fix against).
 
-        One that did not run for a failed pin is no evidence about the work and does not count.
+        Only a ``product`` red counts: one of any other class is no evidence about the work.
         """
         return any(
-            not r.passed and r.check.blocking and r.check.independent and not r.pin_failed
+            not r.passed and r.check.blocking and r.check.independent and r.outcome_class == PRODUCT
             for r in self.results
         )
 
@@ -148,17 +188,19 @@ def decide(results: Sequence[CheckResult]) -> GateVerdict:
 def repair_brief(verdict: GateVerdict) -> str:
     """The failing-checks section a repair attempt is briefed with — ``''`` when nothing blocks.
 
-    Lists every blocking check that is red, with its ``name`` and ``detail`` — and, when
-    the check declares a ``repair_hint``, the repo's own repair recipe verbatim, so a fix
-    attempt is not left inferring a regeneration command from failure text. Whether any
-    of those reds is *independent* is recorded as provenance only — it never changes that
-    the red blocks; the re-gate is the arbiter.
+    Lists every blocking check that is red, with its ``name`` and ``detail``. The ``product``
+    reds come first, as what there is to repair, and — when the check declares a
+    ``repair_hint`` — with the repo's own repair recipe verbatim, so a fix attempt is not left
+    inferring a regeneration command from failure text. Whether any of those reds is
+    *independent* is recorded as provenance only — it never changes that the red blocks; the
+    re-gate is the arbiter.
 
-    A check whose pinned file is not as pinned (``CheckResult.pin_failed``) stands apart,
-    after those: it is the operator's to settle, and gets no hint. When there is nothing
-    else, the first line says so, because the caller may put a request to repair above it.
+    A red of any other class stands apart, after those, with the role that acts on it
+    (:func:`role_of`) and no hint. When there is nothing else, the first line says that the
+    implementer has nothing to repair, because the caller may put a request to repair above it.
     A pinned file may lie where the implementer reaches it, and one it changed is the
-    exception: putting it back is then what turns the check green, so both places say it.
+    exception: putting it back is then what turns the check green, so both places say it, and
+    neither says it of any other file.
 
     Pure text over a verdict, so the run's own fix loop and the gate-only envelope hand
     out the same words: an orchestrator that runs the gate standalone gets the section
@@ -166,19 +208,21 @@ def repair_brief(verdict: GateVerdict) -> str:
     the per-check fields.
     """
     failures = [r for r in verdict.results if not r.passed and r.check.blocking]
-    repairable = [r for r in failures if not r.pin_failed]
-    not_run = [r for r in failures if r.pin_failed]
+    repairable = [r for r in failures if r.outcome_class == PRODUCT]
+    others = [r for r in failures if r.outcome_class != PRODUCT]
     sections: list[str] = []
     if repairable:
         sections.append(_to_repair(repairable, trustworthy=verdict.independent_red))
-    elif not_run:
+    elif others:
+        exception = ''
+        if any(r.restorable for r in others):
+            exception = ' The one exception is a pinned file in the workspace, named below.'
         sections.append(
-            'Nothing here is for the implementer to repair, whatever the text above it says, '
-            'except a file named below that the implementer changed: it puts that file back as '
-            'it was, and never edits the pin.'
+            'Nothing here is for the implementer to repair, whatever the text above it says.'
+            + exception
         )
-    if not_run:
-        sections.append(_for_the_operator(not_run))
+    if others:
+        sections.append(_not_to_repair(others))
     return '\n\n'.join(sections)
 
 
@@ -197,20 +241,28 @@ def _to_repair(failures: Sequence[CheckResult], *, trustworthy: bool) -> str:
     return '\n'.join(lines)
 
 
-def _for_the_operator(failures: Sequence[CheckResult]) -> str:
-    return '\n'.join(
-        [
-            '## Checks that did not run',
+def _not_to_repair(failures: Sequence[CheckResult]) -> str:
+    lines = [
+        '## Reds for others',
+        '',
+        'These reds are not to be repaired: the implementer edits neither the check nor its '
+        'files. After each name stand the class of the red and who acts on it.',
+        '',
+    ]
+    lines += [
+        f'- {r.check.name} ({r.outcome_class or "no class"}, for the '
+        f'{role_of(r.outcome_class)}): {r.detail}'
+        for r in failures
+    ]
+    restorable = dict.fromkeys(path for r in failures for path in r.restorable)
+    if restorable:
+        named = ', '.join(f'`{path}`' for path in restorable)
+        lines += [
             '',
-            'For the operator: a file that each of these checks pins is not as pinned, so its '
-            'command did not run and its red says nothing about the work. The implementer '
-            'edits neither the pinned file nor the pin, with one exception: a file named here '
-            'that the implementer changed or removed. It puts that file back as it was, and '
-            'leaves the pin alone.',
-            '',
-            *(f'- {result.check.name}: {result.detail}' for result in failures),
+            f'One exception, for pinned files in the workspace: {named}. The implementer that '
+            f'changed it is to put back what was there, and never edits the pin.',
         ]
-    )
+    return '\n'.join(lines)
 
 
 def checks_for(checks: Sequence[Check], pr: PR) -> tuple[Check, ...]:

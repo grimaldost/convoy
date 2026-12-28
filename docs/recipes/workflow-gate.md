@@ -266,9 +266,11 @@ the gate in the tree the agent worked in (its worktree, for an isolated agent), 
 - blocking red: the hook exits 2 with the repair brief on stderr, which Claude Code hands to the
   **agent** as the reason it may not stop yet. The agent repairs its own work and tries to stop
   again, and the gate re-runs. This is the one repair round; the brief is the failing checks'
-  `detail` plus each check's `repair_hint`. A check that did not run because a file it pins changed
-  is listed apart, for the operator. The agent has nothing to repair in it, unless it changed that
-  file itself: then it puts the file back as it was.
+  `detail` plus each check's `repair_hint`. A red that is not the work's (a pinned file that
+  changed, a missing program, a check killed by its limit) is listed apart, with its class and who
+  acts. The agent has nothing to repair in it; a pinned file it changed in the workspace it puts
+  back. When no red is the work's, the retry runs the gate again and lets the agent stop with
+  `outcome` `not_judged`.
 
 The script above never sees either exchange. Its only evidence is the log.
 
@@ -319,7 +321,8 @@ Other `outcome` values on a judge line, all from `hook.py`:
 |---|---|---|
 | `skipped` | Read-only subagent; not gated. `reason` says so. | 0 |
 | `usage` | The gate could not run: an unknown phase tag, a phase no blocking check covers, an invalid spec, a dead workspace. `error` has the reason; on the retry the agent may stop. A workspace a `convoy run` is driving is also `usage`, but refused with exit 2 on every firing. | 2, then 0 on the retry |
-| `busy` | Another firing held `.convoy/judge.lock` past the wait bound. On the retry the agent stops ungated, with its own `reason`. | 2, then 0 on the retry |
+| `busy` | Another firing held `.convoy/judge.lock` past the wait bound. On the retry the agent stops ungated, and that line is `not_judged`. | 2 |
+| `not_judged` | The agent was let go without a verdict, on a retry: no red was the work's, or the judge lock was still held. `reason` says which. | 0 |
 | `spec_changed` | The spec no longer matches the trusted hash. Re-run `convoy gate --trust`. | 2 |
 | `untrusted` | Written only for an agent in a worktree of a trusted project, when the worktree carries a spec nothing trusted vouches for and the project has no spec of its own (next section). Nothing ran. `reason` says so. | 0 |
 
@@ -417,8 +420,8 @@ the result it returns names the log line and the `agent_id`, and the failing che
 from running `convoy gate --phase <tag> --brief` in the project, which prints the repair brief as
 JSON on stdout. That text is what a fix agent should be given, with the same `[convoy-phase]` marker so the
 fix is judged too. One that begins with `Nothing here is for the implementer to repair` goes to the
-operator instead, because a pinned file changed, and to a fix agent only when an agent changed that
-file, to put it back as it was. The script does not read `repair_brief` from the log because a long one is
+operator instead, or to whoever the brief names for each red, and to a fix agent only for a pinned
+file in the workspace that the brief names, when an agent changed it, to put it back. The script does not read `repair_brief` from the log because a long one is
 omitted by the Grep tool (Step 4).
 
 ## Known limits

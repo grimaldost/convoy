@@ -1101,6 +1101,7 @@ def test_convoy_gate_matches_the_cli_envelope(tmp_path: Path) -> None:
         folder = Path(envelope.pop('log_dir'))
         for position, check in enumerate(envelope['checks'], start=1):
             assert isinstance(check.pop('duration_s'), float)
+            assert all(isinstance(run.pop('duration_s'), float) for run in check['runs'])
             log = folder / 'checks' / f'{position:02d}-{check["name"]}.log'
             assert Path(check.pop('output_path')) == log
     assert cli_envelope == mcp_result
@@ -1197,7 +1198,7 @@ def test_convoy_gate_brief_returns_the_compact_envelope(tmp_path: Path) -> None:
     result = asyncio.run(
         srv.convoy_gate(workspace=str(tmp_path), series_file=str(series_file), brief=True)
     )
-    assert set(result) == {'ok', 'outcome', 'repair_brief', 'partial', 'convoy_version'}
+    assert set(result) == {'ok', 'outcome', 'repair_brief', 'partial', 'classes', 'convoy_version'}
     assert result['outcome'] == 'blocked'
     assert 'second' in result['repair_brief']
 

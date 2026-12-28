@@ -2324,3 +2324,16 @@ def test_a_run_gives_its_checks_the_env_and_records_no_value(harness: Harness) -
             harness.outputs / 'spawns.jsonl', run_id='run-env', series_id=series.id, outcome=outcome
         )
     )
+
+
+def test_a_check_killed_by_its_limit_is_never_merged(harness: Harness) -> None:
+    """One check that sleeps past its limit: blocked, exit 1, nothing integrated."""
+    sleeps = f'"{sys.executable}" -c "import time; time.sleep(60)"'
+    check = Check(name='sleeps', run=sleeps, blocking=True, timeout_seconds=1)
+    series = _one_pr_series(_make_series(harness.repo, check))
+
+    outcome = _run(harness, series, MarkerSpawn([ok_result()], ['PR-1']), 'killed')
+
+    assert (outcome.outcome, outcome.integrated, outcome.exit_code) == ('blocked', False, 1)
+    (gate, *_) = _events_of(_read_events(harness.outputs), 'gate_complete')
+    assert (gate['blocking_red'], gate['independent_red']) == (True, False)

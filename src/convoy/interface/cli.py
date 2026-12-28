@@ -13,11 +13,13 @@ from typing import Annotated
 import typer
 
 from convoy import __version__
+from convoy.core.advisory import Advisory
 from convoy.core.exit_codes import EXIT_OK, EXIT_USAGE
 from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
+    Check,
     GateSpec,
     Series,
     SpecError,
@@ -270,8 +272,9 @@ def _validate_gate_only_or_exit(
     ]
     pin_problems, pin_advisories = check_pins(spec.checks, target)
     problems += pin_problems
-    if pin_advisories:
-        say(format_advisories(pin_advisories))
+    advisories = (*_requires_advisories(spec.checks), *pin_advisories)
+    if advisories:
+        say(format_advisories(advisories))
     if problems:
         say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
@@ -279,6 +282,22 @@ def _validate_gate_only_or_exit(
     if warning:
         say(warning)
     typer.echo('ok (gate-only)')
+
+
+def _requires_advisories(checks: Sequence[Check]) -> tuple[Advisory, ...]:
+    """An advisory for each check that names no command it ``requires``; ``validate``'s alone."""
+    return tuple(
+        Advisory(
+            kind='requires',
+            where=f'[[checks]] {check.name!r}',
+            message=(
+                'names no command it requires, so a program it needs and does not find is a '
+                'red of the work; list the programs in requires, and it is one of the environment'
+            ),
+        )
+        for check in checks
+        if not check.requires
+    )
 
 
 # With less than this for its two waits, a firing of the hook hardly ever meets the end of
@@ -405,7 +424,8 @@ def validate(
     would refuse while a check is scoped, a name in the file that convoy tells as
     unread (``env`` under ``[series]`` among them), a pinned file outside the workspace that is
     not as pinned for a check that does not block, and with ``phases_from`` phases that differ
-    only in case or end spaces) print to stderr and do NOT change the exit code: stdout stays
+    only in case or end spaces, and a check that names no command it ``requires``) print to
+    stderr and do NOT change the exit code: stdout stays
     ``ok`` and the exit stays 0, because an advisory describes an unusual series, not an invalid
     one.
 
@@ -452,6 +472,7 @@ def validate(
         *alike,
         *report.advisories,
         *unlisted_phases(series),
+        *_requires_advisories(series.checks),
         *pin_advisories,
     )
     if advisories:
@@ -586,7 +607,7 @@ def gate(
         typer.Option(
             '--brief',
             help=(
-                'Print the compact envelope — {ok, outcome, repair_brief, partial, '
+                'Print the compact envelope — {ok, outcome, repair_brief, partial, classes, '
                 'convoy_version} — as one JSON object, for a caller that reads the verdict '
                 'inside a model '
                 'turn and wants nothing else in it. It tells neither the phases nor the '
@@ -1369,8 +1390,9 @@ def hook() -> None:
     it may not stop yet — one repair round, then it may stop; read-only subagents are
     not gated. On ``PostToolUse`` for ``Agent``/``Task`` (the messenger, synchronous
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
-    shown to the orchestrator, its cue to dispatch a fix subagent. When every blocking red is
-    a failed pin, neither leg asks for a fix: the brief is the operator's. Nothing happens
+    shown to the orchestrator, its cue to dispatch a fix subagent. When no blocking red is of
+    class ``product``, neither leg asks for a fix: each names the reds, their classes and who
+    acts, and a stop that is let through so is logged ``not_judged``. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
     upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
     ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this

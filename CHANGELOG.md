@@ -15,6 +15,20 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) Every red carries a class, which says who acts on it.** `product` (the
+  command ran and failed: the implementer), `seal` (a pinned file is not as pinned: the check
+  author), `environment` (a shell that cannot be started, a missing command or a listed exit
+  code: the operator) and `cap` (killed by its time limit: the operator). `blocked` still means
+  any blocking check that is not green. Each check entry of the envelope, each line of
+  `results.jsonl` and each check of a hook log line has `class` and, in the first two, `runs`;
+  the brief envelope has `classes`; a hook log line has `left_out`, and a stop the hook lets
+  through without a verdict has the `outcome` `not_judged` and a `reason`.
+- **(consumer-affecting) A check may list what it needs.** `requires` lists programs, looked up
+  on the `PATH` the check runs with before it runs, on every caller, `convoy run` included: a
+  missing one is `environment` and the command does not run. `environment_exit_codes` lists
+  exit codes that mean the same. Both are read only in a file with the schema stamp. `convoy
+  validate` advises each check that names no `requires`, with the advisory kind `requires`.
+
 - **(consumer-affecting) A series file may carry a schema stamp, and under it an unknown key is
   refused (CONV-B102).** `convoy_schema = 1` at the top of the file, above its first table. In a
   file with it, a name no loader reads is refused with exit 3, and the refusal names it and,
@@ -31,6 +45,19 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Changed
 
+- **(consumer-affecting) `independent_red` counts only `product` reds, and the telemetry
+  `schema_version` is `2`.** A held-out check killed by its limit, or an isolation that nothing
+  backed under `convoy run`, counted before and no longer does. Every telemetry line carries the
+  new number.
+- **(consumer-affecting) A failed pin is for the check author, and only the work's reds are to be
+  repaired.** The brief lists the `product` reds to repair and, apart from them, the others with
+  the role of each; a pinned file in the workspace is named for the implementer that changed it
+  to put back. Both legs of the hook ask for a fix only when some red is `product`: otherwise the
+  judge blocks once, runs the gate again at the next stop and lets the agent go as
+  `not_judged`, which the messenger reports with exit 2. A stop let through because the judge
+  lock was still held is `not_judged` too, where it was `busy`, and the orchestrator hears it.
+- **The exit codes live in `convoy.core.exit_codes`.** `convoy run` imports them from there, and
+  no module of the gate loads the run driver. The codes are unchanged.
 - **(consumer-affecting) A top-level `check` table is refused (CONV-B102).** Written `[[check]]`
   or `[check]`, it is `[[checks]]` misspelt: the checks in it did not run while the gate was
   green, and 0.21.0 only told it. `convoy gate`, `convoy gate --trust`, `convoy_gate`, `convoy

@@ -431,7 +431,7 @@ def test_validate_stays_quiet_when_a_gate_fits_the_budget(
     result = runner.invoke(cli.app, ['validate', str(series_file)])
     assert result.exit_code == EXIT_OK
     assert result.stdout.strip() == 'ok (gate-only)'
-    assert result.stderr == ''
+    assert 'warning' not in result.stderr
 
 
 def test_validate_gate_only_refuses_a_selection_with_no_blocking_check(
@@ -2523,7 +2523,7 @@ def test_gate_brief_prints_the_compact_envelope(tmp_path: Path) -> None:
     )
     assert result.exit_code == EXIT_BLOCKED
     payload = json.loads(result.stdout)
-    assert set(payload) == {'ok', 'outcome', 'repair_brief', 'partial', 'convoy_version'}
+    assert set(payload) == {'ok', 'outcome', 'repair_brief', 'partial', 'classes', 'convoy_version'}
     assert payload['outcome'] == 'blocked'
     assert 'bad' in payload['repair_brief']
 
@@ -3338,3 +3338,34 @@ def test_trust_pins_a_gate_file_nested_too_deep_without_a_traceback(
 
     assert result.exit_code == EXIT_OK, repr(result.exception)
     assert (home / 'hook-trust.toml').exists()
+
+
+@pytest.mark.parametrize('series', [False, True])
+def test_validate_advises_a_check_that_names_no_command_it_requires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, series: bool
+) -> None:
+    checks = (
+        '[[checks]]\nname = "bare-one"\nrun = "exit 0"\nblocking = true\n'
+        '[[checks]]\nname = "says-it"\nrun = "exit 0"\nblocking = true\nrequires = ["git"]\n'
+    )
+    if series:
+        workspace, prompts, outputs = _layout(tmp_path)
+        (prompts / 'pr1.md').write_text('do it', encoding='utf-8')
+        series_file = tmp_path / 'series.toml'
+        text = _series_toml(prompts, outputs)
+        start, end = text.index('[[checks]]'), text.index('[[prs]]')
+        series_file.write_text(
+            'convoy_schema = 1\n' + text[:start] + checks + text[end:], encoding='utf-8'
+        )
+    else:
+        workspace = tmp_path
+        series_file = tmp_path / 'gate.toml'
+        series_file.write_text('convoy_schema = 1\n[series]\nid = "s"\n' + checks, encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == 0, result.output
+    advised = [line for line in result.stderr.splitlines() if 'requires' in line]
+    assert len(advised) == 1 and "'bare-one'" in advised[0]
+    told = runner.invoke(cli.app, ['gate', str(series_file), '-w', str(workspace), '--json'])
+    assert 'requires' not in json.dumps(json.loads(told.stdout)['advisories'])

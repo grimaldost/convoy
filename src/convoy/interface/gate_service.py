@@ -51,6 +51,7 @@ from convoy import __version__
 from convoy.core.advisory import Advisory
 from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.core.gate import (
+    SEAL,
     AdvisoryOnlySelectionError,
     EmptySelectionError,
     GateVerdict,
@@ -989,7 +990,8 @@ def run_gate(
       fix.
 
     A pinned file that is not as pinned is no refusal: it is a red of the check that pins it
-    (:func:`~convoy.interface.pin_probe.pin_result`), and the others keep their verdict.
+    (:func:`~convoy.interface.pin_probe.pin_result`), and the others keep their verdict. Every red
+    carries its class (``core.gate``), which changes neither the verdict nor the exit code.
 
     With a *recorder* the run leaves a folder, made after those refusals, so that a refused gate
     leaves none. One whose caller leaves during the wait in *turn* leaves an empty record. Two
@@ -1016,7 +1018,7 @@ def run_gate(
     record_advisories = () if recorder is None else recorder.open(workspace)
     with (turn or _no_turn)(spec.id, workspace) as granted:
         gate_runner = runner or SubprocessGateRunner(
-            spec.timeout_seconds, recorder, granted.check_env
+            spec.timeout_seconds, recorder, granted.check_env, isolation_class=SEAL
         )
         head = head_commit(workspace)
         watch = TreeWatch(workspace, head) if tree_facts else None
@@ -1104,7 +1106,9 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     checks that ran. Every selected check appears (capped at ``_CHECK_CAP`` with the run envelope's
     ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
     verdict, the structured failure facts (``exit_code``, ``timed_out``, ``timeout_seconds``, the
-    limit it had, and ``pin_failed``, true when a pinned file is why the command did not run) and
+    limit it had, and ``pin_failed``, true when a pinned file is why the command did not run; the
+    ``class`` of a red, ``null`` on a green; and ``runs``, one object for each run of the command,
+    ``[]`` when it did not run) and
     the prose ``detail`` a repair can be briefed with, and a record of what ran: ``command``
     (the check's ``run``), ``env_names`` (the sorted names the file set in its environment, never a
     value), ``duration_s`` (wall time in seconds; ``null`` for a command that did not run),
@@ -1222,10 +1226,12 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
 
 
 def gate_brief_envelope(outcome: GateOutcome) -> dict[str, Any]:
-    """The compact envelope: ``ok``, ``outcome``, ``repair_brief``, ``partial``, ``convoy_version``.
+    """The compact envelope: ``ok``, ``outcome``, ``repair_brief``, ``partial``, ``classes``,
+    ``convoy_version``.
 
     For a caller that must read the verdict inside a model turn and wants nothing else
-    in it — the five fields a repair decision needs, and no per-check list to skim past.
+    in it — what a repair decision needs, and no per-check list to skim past. ``classes`` gives
+    the class of each blocking check that is not green, by its name.
     Agrees with :func:`gate_envelope` field for field; the full envelope remains the
     record.
     """
@@ -1234,6 +1240,11 @@ def gate_brief_envelope(outcome: GateOutcome) -> dict[str, Any]:
         'outcome': 'blocked' if outcome.verdict.blocking_red else 'completed',
         'repair_brief': repair_brief(outcome.verdict),
         'partial': outcome.partial,
+        'classes': {
+            result.check.name: result.outcome_class
+            for result in outcome.verdict.results
+            if not result.passed and result.check.blocking
+        },
         'convoy_version': __version__,
     }
 
