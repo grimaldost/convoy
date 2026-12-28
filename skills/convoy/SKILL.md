@@ -36,8 +36,8 @@ fire-and-walk-away, no human checkpoints.
 
 The gate is the half under development. The runner is frozen: it works as documented here and
 takes only security fixes, fixes for defects that corrupt data or a workspace, the replacement
-of a legacy floor model id, the removal of its parts, and two defects in how a spawn ends at its
-timeout
+of a legacy floor model id, the removal of its parts, two defects in how a spawn ends at its
+timeout, and what one series of gate work changes in the run
 ([ADR-0011](../../docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md)).
 
 The plugin exposes four MCP tools:

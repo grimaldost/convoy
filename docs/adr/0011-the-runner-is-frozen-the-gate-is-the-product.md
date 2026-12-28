@@ -103,14 +103,31 @@ for good. No reason is given beyond the decision itself.
 
 - **Frozen:** `convoy run` and `convoy_run`, the headless driver, the spawn adapter, the
   seat probe, detached runs, and the run telemetry. A new field, option, advisory, default
-  or behaviour is not a fix and does not land there. Four kinds of change are excepted:
+  or behaviour is not a fix and does not land there. Five kinds of change are excepted:
   - a security fix;
   - a fix for a defect that corrupts data or a workspace;
   - a backlog row that retires part of the runner;
   - the replacement of a floor model id the platform lists as legacy or retires, as the
     owner's decision of the same date does for `claude-haiku-4-5` and `claude-sonnet-5`
     (backlog row `CONV-B14 (lineup 5.5)`, whose CHANGELOG entry moves the floor's `weak`
-    and `mid` tiers to the 5.5 models).
+    and `mid` tiers to the 5.5 models);
+  - what the gate's series of 2026-12-25 changes in the run, by the owner's decision of that date. It covers two lists and
+    nothing else.
+    - *In the runner's own path:* the driver takes its exit codes from `core/exit_codes.py`; the pre-flight of
+      `convoy run` refuses a series file that asks for what the run does not honour (a check that declares `reads`,
+      `covers` or `new_behaviour`; `feedback = "hint"`; `barrier = "separate-user"`) and names `convoy gate` as the
+      caller that does; and the value the run writes as `independent_red` counts only the reds of a command that ran
+      to its own exit and failed, with the telemetry `schema_version` raised.
+    - *Through the gate modules the run shares:* a file that carries the schema stamp is refused for a key convoy does
+      not know; a check whose command names one of the three variables the gate now fills (the task, the tasks joined so
+      far and the base) is refused, since the run has none of them to give; a red carries a class, and the repair brief lists apart the reds that are not the implementer's; a
+      killed check takes its process tree with it, by the means each system has; a check may state a limit on its
+      silence; and a check whose required command is not on the path does not run.
+
+    No series file that exists on that date is refused by these changes, unless it uses one of the new names for
+    something of its own. The run repeats no check, takes no slot,
+    writes no store and honours no `[gate]` setting. It may still spend its fix attempts on a red that is not the
+    implementer's to repair, and it never merges on one.
 - **Developed:** `convoy gate`, `convoy hook` with the trust check that guards what it
   executes, the gate spec, the trust list, and the gate-only file shape (a `[series]` id
   plus `[[checks]]`, accepted without a full series).

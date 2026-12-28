@@ -8,9 +8,10 @@ one source of truth.
 **Which half is developed.** The gate (`convoy gate`, `convoy hook`, the gate spec and the
 trust list) is the product and takes new work. The runner (`convoy run` and everything that
 drives a spawn) is frozen to security fixes, fixes for defects that corrupt data or a
-workspace, the replacement of a legacy floor model id, rows that retire parts of it, and two
+workspace, the replacement of a legacy floor model id, rows that retire parts of it, two
 defects in how a spawn ends at its timeout (a wait without a limit, and a kill command that
-cannot start) — see
+cannot start), and what the gate's series of 2026-12-25 changes in the run (in the runner's own
+path and through the gate modules it shares, each listed in the record) — see
 [ADR-0011](docs/adr/0011-the-runner-is-frozen-the-gate-is-the-product.md).
 
 **Audience routing.** If you are *using* convoy to run a series, read
