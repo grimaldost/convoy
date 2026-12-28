@@ -176,7 +176,8 @@ neither a `model` nor a known `tier`.
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
-name in the file it tells as unread (`env` under `[series]` among them), one for each check that
+name in the file it tells as unread (`env` under `[series]` among them), one of kind `requires`
+for each check that names no `requires`, one for each check that
 does not block and pins a file outside the workspace that changed, when a check is scoped one for
 each PR whose tag `--phase` would refuse, and with `phases_from` one for `[[prs]]` phases that differ
 only in case or end spaces, all of which the dry run leaves out). Today
