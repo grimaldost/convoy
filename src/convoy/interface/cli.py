@@ -65,7 +65,7 @@ from convoy.interface.gate_service import (
 from convoy.interface.git import Git, GitError
 from convoy.interface.hook import run_hook, slot_wait_seconds, time_to_spare
 from convoy.interface.preflight_probe import check_pins, preflight
-from convoy.interface.proc import DRAIN_LIMIT_SECONDS, KILL_LIMIT_SECONDS
+from convoy.interface.proc import kill_seconds
 from convoy.interface.reporter import NullReporter, Reporter, StderrReporter
 from convoy.interface.run_service import (
     PreflightError,
@@ -336,7 +336,7 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     if worst_case > HOOK_TIMEOUT_SECONDS:
         consequence = killed
     else:
-        ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
+        ending = kill_seconds(len(spec.checks))
         consequence = (
             f'the hook needs {HOOK_MARGIN_SECONDS} s for itself and {ending:g} s to end checks '
             'that pass their limit, so '

@@ -109,6 +109,6 @@ another one of this queue. It makes the gate longer, not the machine busier. And
 remove every kill: a suite started by hand, a build or a `convoy run` still slows a gate, as above.
 A second run of the check is the cheapest thing that tells such a kill from a check that hangs.
 
-A repeat starts only when the check's limit fits before the caller's deadline, so the hook, which its
-host kills without a word, gives none it has no room for by that measure. `convoy run` repeats
-nothing. What this record says of the slot, the wait and the queue stands.
+A repeat starts only when it and the checks still to run fit before the caller's deadline, each with
+its limit and the time a kill takes, so the hook, which its host kills without a word, gives none it
+has no room for by that measure. `convoy run` repeats nothing. What this record says of the slot, the wait and the queue stands.

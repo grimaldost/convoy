@@ -722,9 +722,10 @@ at least one entry.
   whoever runs the gate. Under `convoy run` a fix spawn is still paid for a red of any class.
 - **Repeats.** The gate runs a check a limit killed again, `[gate] repeat_after_kill` times (0 to
   3, default 1), and a `product` red of a check as often as its `reruns` (0 to 3, default 0),
-  where one green run makes it green. `runs` lists every run. A repeat starts only in what is
-  left of the hook's deadline, or else the result says `not repeated: no time left`; `convoy
-  gate` and `convoy_gate` have no deadline, so a call may take longer than the sum of the limits.
+  where one green run makes it green. `runs` lists every run. A repeat starts only when it and
+  the checks still to run fit before the hook's deadline, or else the result says `not repeated:
+  no time left`; `convoy gate` and `convoy_gate` have no deadline, so a call may take longer than
+  the sum of the limits.
   A repeat that runs no command (a pin the first run broke, a missing command, a shell that
   cannot be started) leaves the result of the run before it, and `not_repeated` says why.
   `convoy run` repeats nothing. Both keys need the schema stamp.

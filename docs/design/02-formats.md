@@ -877,9 +877,9 @@ takes a class it does not know for one that is not the implementer's.
 schema stamp to use them. They are not part of a check's `definition`.
 
 **Repeats.** `[gate] repeat_after_kill` and a check's `reruns` say how often the gate runs a check
-again ([01-gate.md](01-gate.md), "Repeats"), and need the schema stamp too. A repeat starts only in
-what is left of a caller's deadline, so under the hook a killed check may not be run again; a gate
-without a deadline may take longer than the sum of its limits. The entry's `timeout_seconds` is
+again ([01-gate.md](01-gate.md), "Repeats"), and need the schema stamp too. A repeat starts only
+when it and the checks still to run fit before a caller's deadline, so under the hook a killed
+check may not be run again; a gate without a deadline may take longer than the sum of its limits. The entry's `timeout_seconds` is
 the limit of one run and its `duration_s` the time of the last one. `convoy run` repeats nothing.
 
 ## The tree a gate judged

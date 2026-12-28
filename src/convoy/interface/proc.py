@@ -56,6 +56,12 @@ TEXT_ERRORS = 'replace'
 KILL_LIMIT_SECONDS = 10.0
 DRAIN_LIMIT_SECONDS = 5.0
 
+
+def kill_seconds(commands: int) -> float:
+    """How long past their limits *commands* commands may take when each one passes its own."""
+    return commands * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
+
+
 _READ_BYTES = 65536
 
 

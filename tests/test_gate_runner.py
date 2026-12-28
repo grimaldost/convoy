@@ -1002,6 +1002,33 @@ def test_a_repeat_starts_only_when_the_limit_fits_before_the_deadline(
     assert (said is not None) == ('not repeated' in result.detail)
 
 
+@pytest.mark.parametrize(
+    ('checks_after', 'left', 'started'),
+    [
+        (1, 200, False),  # the limit of the check itself fits, not with that of the next
+        (1, 320, False),  # both limits fit, and the time of one kill but not of two
+        (0, 110, False),  # its own limit fits, not the time a kill takes past it
+        (1, 3600, True),
+    ],
+    ids=['the checks after it', 'a kill for each', 'the kill of the last check', 'everything'],
+)
+def test_a_repeat_leaves_room_for_the_checks_still_to_run_and_for_their_kills(
+    tmp_path: Path, checks_after: int, left: float, started: bool
+) -> None:
+    flaky = replace(_check('flaky', _script(tmp_path, _FAILS_ONCE)), reruns=1, timeout_seconds=100)
+    # Its limit is the runner's, and that it does not block changes nothing.
+    after = [Check(name='after', run='exit 0', blocking=False)] * checks_after
+    runner = SubprocessGateRunner(
+        timeout_seconds=200.0, rerun_red=True, deadline=time.monotonic() + left
+    )
+
+    first, *rest = runner.run(tmp_path, [flaky, *after])
+
+    said = None if started else 'not repeated: no time left'
+    assert (first.passed, len(first.runs), first.not_repeated) == (started, 1 + started, said)
+    assert [result.passed for result in rest] == [True] * checks_after
+
+
 def test_the_pins_are_looked_at_again_before_a_repeat(tmp_path: Path) -> None:
     (tmp_path / 'data.txt').write_bytes(b'sealed')
     digest = hashlib.sha256(b'sealed').hexdigest()

@@ -214,10 +214,11 @@ envelope and the line of `results.jsonl` list every run, and the run folder keep
 
 The limits of the file count each check once, and so do `convoy validate`, the gate budget and the
 time plan of the hook. A repeat starts only in what is left: with a caller's deadline, as the hook
-has, only when the check's limit fits before it, and otherwise the result says `not repeated: no
-time left`. The check's limit is all that is looked at, so a repeat can take time that the checks
-after it need. A gate the hook does not run has no deadline, so its repeats always start, and it may
-take that much longer than the sum of its limits.
+has, only when what is left before it holds the limit of this check and of every selected check
+after it, blocking or not, each with its own limit, and for each of them the time a kill takes;
+otherwise the result says `not repeated: no time left`. A repeat therefore takes no time that a
+first run of a later check may need. A gate the hook does not run has no deadline, so its repeats
+always start, and it may take that much longer than the sum of its limits.
 
 The gate service asks for both kinds. `convoy run` asks for neither, so it repeats nothing
 (ADR-0011).

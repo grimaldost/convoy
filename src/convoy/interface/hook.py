@@ -87,7 +87,8 @@ scaffold fits and ``convoy validate`` warns past for a gate-only file) with five
 about a minute and a half for a slot, and one whose worst case fills the timeout does not wait
 at all. The checks and their repeats draw on the same deadline, the timeout less the margin
 counted from the start of the firing: a plan counts each check once, and a repeat starts only
-when the check's limit still fits. The judge lock orders judges. It does not make concurrent
+when it and the checks still to run fit before the deadline, with the time to end each of them.
+The judge lock orders judges. It does not make concurrent
 writers safe: subagents that edit one tree at the same time need a tree each (a worktree per
 agent), because each gate judges whatever the others have half-written.
 
@@ -140,10 +141,9 @@ from convoy.interface.gate_service import (
 )
 from convoy.interface.gate_slot import Turn
 from convoy.interface.proc import (
-    DRAIN_LIMIT_SECONDS,
-    KILL_LIMIT_SECONDS,
     TEXT_ENCODING,
     TEXT_ERRORS,
+    kill_seconds,
 )
 from convoy.interface.workspace_lock import JudgeBusyError, judge_lock, lock_path
 
@@ -445,7 +445,7 @@ def time_to_spare(worst_case: float, checks: int, spent: float = 0.0) -> float:
     """
     if worst_case >= HOOK_TIMEOUT_SECONDS:
         return 0.0
-    ending = checks * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
+    ending = kill_seconds(checks)
     return max(0.0, HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS - worst_case - ending - spent)
 
 

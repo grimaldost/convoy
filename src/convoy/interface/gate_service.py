@@ -1010,7 +1010,8 @@ def run_gate(
 
     A check a limit killed is repeated as often as ``[gate] repeat_after_kill`` says, and a
     ``product`` red as often as the check's ``reruns``, all inside *turn*. With a *deadline*, a
-    value of ``time.monotonic()``, a repeat starts only when the check's limit fits before it.
+    value of ``time.monotonic()``, a repeat starts only when it and the checks still to run fit
+    before it (:class:`~convoy.interface.gate_runner.SubprocessGateRunner`).
     A *runner* the caller brings repeats what the caller made it repeat.
     """
     selected = select_checks(spec, phases, names)

@@ -33,7 +33,7 @@ from convoy.core.gate import CAP, ENVIRONMENT, PRODUCT, CheckResult, CheckRun
 from convoy.core.spec import Check
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.pin_probe import pin_result
-from convoy.interface.proc import ProcResult, run_with_timeout
+from convoy.interface.proc import ProcResult, kill_seconds, run_with_timeout
 
 # How much of a failing command's captured output to keep in the detail. Enough
 # to be useful in a re-brief without dragging a whole test log into telemetry.
@@ -176,7 +176,8 @@ class SubprocessGateRunner:
         *repeat_after_kill* is how often a check a limit killed is run again, and *rerun_red*
         whether a ``product`` red is run again as often as its check's ``reruns`` says.
         ``convoy run`` passes neither, so it repeats nothing. A repeat of either kind starts only
-        when the check's limit fits before *deadline*, a value of ``time.monotonic()``.
+        when the check's limit and those of the checks still to run fit before *deadline*, a value
+        of ``time.monotonic()``, with the time a kill takes for each of them.
         """
         self._timeout_seconds = timeout_seconds
         self._recorder = recorder
@@ -214,7 +215,7 @@ class SubprocessGateRunner:
         """
         results: list[CheckResult] = []
         for position, check in enumerate(checks, start=1):
-            result = self._judged(workspace, check, position)
+            result = self._judged(workspace, check, position, checks[position:])
             result = replace(result, timeout_seconds=self._limit_of(check))
             if self._recorder is not None:
                 self._recorder.check_finished(result)
@@ -224,11 +225,18 @@ class SubprocessGateRunner:
     def _limit_of(self, check: Check) -> float:
         return self._timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
 
-    def _judged(self, workspace: Path, check: Check, position: int) -> CheckResult:
+    def _longest(self, checks: Sequence[Check]) -> float:
+        """How long running each of *checks* once may take, when each one is killed."""
+        return sum(self._limit_of(check) for check in checks) + kill_seconds(len(checks))
+
+    def _judged(
+        self, workspace: Path, check: Check, position: int, later: Sequence[Check]
+    ) -> CheckResult:
         """The result of *check*: that of its last run, with every run it had.
 
-        A repeat that runs no command is no run: the result stays that of the run before it,
-        and says why the repeat did not run.
+        A repeat starts only when it and the checks of *later*, those still to run after this
+        one, fit before the deadline. A repeat that runs no command is no run: the result stays
+        that of the run before it, and says why the repeat did not run.
         """
         after_kill = self._repeat_after_kill
         after_red = check.reruns if self._rerun_red else 0
@@ -242,7 +250,10 @@ class SubprocessGateRunner:
             else:
                 return replace(result, runs=runs)
             deadline = self._deadline
-            if deadline is not None and time.monotonic() + self._limit_of(check) > deadline:
+            if (
+                deadline is not None
+                and time.monotonic() + self._longest((check, *later)) > deadline
+            ):
                 return _not_repeated(result, runs, _NO_TIME_LEFT)
             repeat = self._attempt(workspace, check, position, len(runs) + 1)
             if not repeat.runs:
