@@ -144,7 +144,8 @@ run one at a time by default, and `waited_s` says how long it was
 settings).
 The hook's 1800 s timeout does not bound a file given only to
 `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
-minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
+minutes, counting twice each one that a limit kills, since it is repeated once by default, run
+`convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
 its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped
 or is `brief`, because otherwise only the full answer names the folder.
 

@@ -46,7 +46,8 @@ def definition(check: Check) -> str:
     ``${CONVOY_*}`` expands, so that two machines with their own paths give one check one
     definition. The values of the environment stay out, since a digest of a short secret can be
     guessed, and so do the time limits of the gate and of the check, which say how long to wait
-    and not what is asked: a change to any of these is not noticed.
+    and not what is asked, and ``reruns`` and ``[gate] repeat_after_kill``, which say how often
+    a check is run: a change to any of these is not noticed.
     """
     written = check.written or CheckText(
         run=check.run, asset=check.asset, pins=check.pins, env_names=tuple(check.env)

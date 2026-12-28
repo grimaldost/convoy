@@ -304,16 +304,18 @@ If the agent then repairs its work, the next line for the same `agent_id` has
 `"stop_hook_active": true` and `outcome` `completed`. The last line for a task is what the script
 reads.
 
-**Residual red.** The agent stopped again and the gate is still red. `stop_hook_active` is true,
-`outcome` is still `blocked`, but `blocked_stop` is false, there is a `reason`, and the hook
-exits 0, so the agent is allowed to stop:
+**Residual red.** The agent stopped again and the gate still has a `product` red.
+`stop_hook_active` is true, `outcome` is still `blocked`, but `blocked_stop` is false, there is a
+`reason`, and the hook exits 0, so the agent is allowed to stop:
 
 ```json
 {"ts": "2026-10-19T22:14:12.511+00:00", "event": "SubagentStop", "leg": "judge", "agent_id": "agent-red", "agent_type": "workflow-subagent", "stop_hook_active": true, "outcome": "blocked", "series_id": "wave-demo", "phases": ["api"], "blocking_red": true, "independent_red": false, "counts": {"selected": 2, "passed": 1, "failed": 1}, "repair_brief": "## Failing checks to repair\n\n- api-contract: exited 1:\nstderr:\napi module missing\n  repair hint: the API module must expose the documented functions", "blocked_stop": false, "reason": "residual red after the repair round; the subagent may stop", "exit_code": 0}
 ```
 
-From a shell, `grep '"blocked_stop": false' .convoy/hook.log` lists every residual red (the log is
-written with Python's default JSON separators, so that spelling is exact).
+From a shell, `grep '"blocked_stop": false' .convoy/hook.log | grep '"outcome": "blocked"'` lists
+every residual red (the log is written with Python's default JSON separators, so those spellings are
+exact). The second `grep` leaves out the stops recorded `not_judged`, which can have
+`"blocked_stop": false` too.
 
 Other `outcome` values on a judge line, all from `hook.py`:
 
@@ -405,16 +407,16 @@ The tests that pin this, all in `tests/test_hook.py`:
 
 ## A residual red after the repair round
 
-The judge blocks an agent's stop once. If the gate is still red on the retry, the red is recorded
-(`blocked_stop` false, above) and the agent is let go, so it cannot be held forever by a failure
-it cannot fix. The hook's messenger leg is what tells an orchestrator of such a red on a synchronous
+The judge blocks an agent's stop once. If a `product` red is still there on the retry, it is recorded
+(`outcome` `blocked` with `blocked_stop` false, above) and the agent is let go, so it cannot be held
+forever by a failure it cannot fix. The hook's messenger leg is what tells an orchestrator of such a red on a synchronous
 `Agent` dispatch, and it did not fire for Workflow agents in the probe. So the script learns of a
 residual red only by reading `.convoy/hook.log`, which is why the example ends by reading it.
 
 This is the shape of backlog row
 [CONV-B60](../backlog.md#conv-b60--on-the-agent-tools-default-dispatch-a-residual-red-after-the-judges-repair-round-reaches-nobody),
 written for the Agent tool's default dispatch: the row proposes to measure first how often the
-judge's one round leaves a residual red (the `blocked_stop: false` records) and to add an
+judge's one round leaves a residual red (the records described above) and to add an
 orchestrator-side leg only if it is common. What to do with a residual red is the script's call:
 the result it returns names the log line and the `agent_id`, and the failing checks' text comes
 from running `convoy gate --phase <tag> --brief` in the project, which prints the repair brief as

@@ -790,9 +790,10 @@ def gate(
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
     except OSError as exc:
-        # A workspace vanishing mid-gate, a dead mount, an unspawnable shell: a usage
-        # failure, never a traceback — and never exit 1, which would read as a blocking
-        # red to a caller watching only the exit code (same rule as `run`).
+        # A workspace vanishing mid-gate, a dead mount: a usage failure, never a
+        # traceback — and never exit 1, which would read as a blocking red to a caller
+        # watching only the exit code (same rule as `run`). A shell that cannot be started
+        # does not come here: the runner makes it an `environment` red of its check.
         raise _gate_usage_exit(exc, machine, spec.id, recorder.log_dir) from exc
     envelope = gate_envelope(spec, target, outcome)
     recorder.write_envelope(envelope)

@@ -21,6 +21,7 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.budgets]` | `implementation`, `review`, `fix` | USD ceiling per role |
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
+| `[gate]` | `repeat_after_kill` | Optional, and needs the schema stamp. How often the gate repeats a check that a limit killed (see "Settings") |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
 | `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins`, `requires`, `environment_exit_codes`, `reruns` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
@@ -28,8 +29,9 @@ PR-sized tasks plus the governance and gate that apply to them.
 **Names convoy does not read.** In a file with the schema stamp (below) such a name is
 refused. In a file without it, a top-level key or table that is not in the table above, or a
 key that convoy does not read in one of those tables, is not refused for that: a file that is
-accepted otherwise loads and runs as if it were absent. A top-level `extra` is not such a name:
-it ships with the stamp, and is refused without it (below). A required table under a mistyped
+accepted otherwise loads and runs as if it were absent. A top-level `extra` or `gate`, and a
+check's `requires`, `environment_exit_codes` or `reruns`, are not such names: each ships with the
+stamp, and is refused without it (below). A required table under a mistyped
 name and under no right one (`[gouvernance]` for `[governance]` in a series) is refused as
 missing, with no suggestion. `convoy gate`, `convoy_gate` and `convoy validate` tell each unread
 name in an advisory of kind `spec`, with the nearest known name when one is close. The gate tells those
@@ -297,8 +299,8 @@ is written for. It is not `[series].version`, which is the series' own version. 
 carries it:
 
 - A name no loader reads is **refused**, in every table a loader reads. The gate's loader reads
-  the top level, `[series]`, `[governance]`, `[[checks]]` and `[[prs]]`; the run's reads those
-  and `[branches]`, `[paths]`, `[review]`, `[governance.budgets]` and `[governance.tools]`. The
+  the top level, `[series]`, `[governance]`, `[gate]`, `[[checks]]` and `[[prs]]`; the run's reads
+  those and `[branches]`, `[paths]`, `[review]`, `[governance.budgets]` and `[governance.tools]`. The
   refusal names the key, the one it was likely meant to be when one is close, and the known ones.
 - `[extra]` is reserved: convoy never reads it, and another tool keeps what it needs there. A
   table of your own that is in the file already moves under it. An `extra` that is not a table
@@ -309,8 +311,9 @@ carries it:
 A file with a newer stamp than the engine reads is refused, and the message names both; `convoy
 gate --trust` refuses it too, as any stamp convoy cannot read, and pins nothing. A file
 without a stamp loads as before, with the advisories above. A key that ships with the stamp or
-after it (`[extra]` so far) is refused there, with the instruction to add the stamp: an old file
-keeps working, and a new key is never dropped in silence. A `convoy_schema` written under
+after it (`[extra]`, the `[gate]` table and its `repeat_after_kill`, and a check's `requires`,
+`environment_exit_codes` and `reruns`) is refused there, with the instruction to add the stamp: an
+old file keeps working, and a new key is never dropped in silence. A `convoy_schema` written under
 `[series]` is no stamp: convoy reads it only at the top of the file, above the first table, and
 says so in the advisory, or in the refusal of a file that has a real one too. `convoy init` and
 `convoy gate --init` write the stamp. `machine.toml` may carry it too; nothing written there
@@ -874,13 +877,15 @@ A field or a class added later does not change the `schema_version` of `results.
 takes a class it does not know for one that is not the implementer's.
 
 `requires` and `environment_exit_codes` of a check say when a red is `environment`. A file needs the
-schema stamp to use them. They are not part of a check's `definition`.
+schema stamp to use them. They are not part of a check's `definition`. On Windows an exit code is
+unsigned, so a negative number in the list, such as `-1`, never matches there.
 
 **Repeats.** `[gate] repeat_after_kill` and a check's `reruns` say how often the gate runs a check
 again ([01-gate.md](01-gate.md), "Repeats"), and need the schema stamp too. A repeat starts only
 when it and the checks still to run fit before a caller's deadline, so under the hook a killed
-check may not be run again; a gate without a deadline may take longer than the sum of its limits. The entry's `timeout_seconds` is
-the limit of one run and its `duration_s` the time of the last one. `convoy run` repeats nothing.
+check may not be run again; a gate without a deadline may take longer than the sum of its limits.
+The entry's `timeout_seconds` is the limit of one run and its `duration_s` the time of the last one.
+`convoy run` repeats nothing.
 
 ## The tree a gate judged
 
@@ -1051,6 +1056,8 @@ the platform. A verdict can depend on more, and none of this is noticed:
 
 - a changed time limit, `[governance] timeout_seconds` or a check's own, and a changed value of the
   environment, the file's or the host's;
+- a changed `reruns` of a check, or `[gate] repeat_after_kill`, which are outside the `definition` too:
+  a green that took a repeat counts like one of the first run;
 - what a check reads from git and not from the files: the commit and its message, the history, a branch,
   a tag. The result of one commit counts for every other with its tree;
 - what a check reads from a remote, a service, the network or the clock;

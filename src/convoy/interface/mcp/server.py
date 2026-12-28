@@ -563,8 +563,9 @@ async def convoy_gate(
     ``series_file`` the project's ``.convoy/gate.toml`` is discovered from the workspace.
 
     LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30
-    minutes, run ``convoy gate --log-dir <dir>`` in a background shell instead and read the
-    folder. A dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
+    minutes, counting twice each one that a limit kills, since it is repeated once by default,
+    run ``convoy gate --log-dir <dir>`` in a background shell instead and read the folder. A
+    dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
     ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
     dropped or is ``brief``: only the full answer names the folder otherwise.
 

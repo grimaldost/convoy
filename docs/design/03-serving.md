@@ -170,7 +170,8 @@ run completes, and a real run is minutes to hours. There are two ways not to wai
 the CLI in a background shell, or `detach=true`.
 
 `convoy_gate` blocks too, and has no `detach`. A client may drop a call that lasts long, so a gate
-whose checks can sum past 30 minutes runs as `convoy gate --log-dir <dir>` in a background shell. A
+whose checks can sum past 30 minutes, counting twice each one that a limit kills, since it is
+repeated once by default, runs as `convoy gate --log-dir <dir>` in a background shell. A
 gate that was dropped or stopped leaves its finished checks in the `results.jsonl` of its folder,
 which a caller that passed no `log_dir` learns only from a full answer, never from a brief one
 ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)).
