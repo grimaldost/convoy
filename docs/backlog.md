@@ -1842,7 +1842,7 @@ table is refused either way, and the keys are listed in the formats document and
 
 **Status.** Built; unreleased.
 
-**Effort** M · **Source** [review]
+**Effort** M · **Source** [review] · **Row** T64b
 
 ## Later
 
@@ -2220,7 +2220,6 @@ the promotion gate.
 | T61b | Document, for a hand-rolled fan-out, the one thing it needs to copy: a worktree per writing agent, with reviewers read-only in a scratch worktree. Displaces part of the separability preamble in a guide under a word budget. Sibling of CONV-B68; pending a second instance. | `docs/authoring-series.md` |
 | T62b | The per-correct-trial framing in §Cost & latency: the gate costs +20% to +25% per trial and a third (weak tier) to a sixth (mid tier) of control's cost per correct trial (CONV-B53). Displaces the stale per-spawn figure. One measured wave; waits on CONV-B53's iteration 2, a paid run. | `skills/convoy/SKILL.md` §Cost & latency |
 | T64a | A declared-absent `[branches].base` — nullable with a note, or a documented sentinel — so a series generated for a workspace that does not exist yet is valid and unrunnable rather than valid and wrong. `base` is a required string today. **(consumer-affecting)** if built. Pending a second report or a priced instance. | `core/spec.py` |
-| T64b | A schema stamp in `[series]` (for example `schema = "convoy/1"`), written and checked. An engine older than 0.13.0 reading a file that carries `[governance.tier_models]` drops it in silence; 0.13.0's allow-list stops unknown keys from then on, but nothing stamps a file's schema generation. Makes the next skew loud, not the shipped ones. **(consumer-affecting)** if built. A hazard, not an incident. | `core/spec.py` |
 | T65a | The schema documentation for `[governance] effort` says the knob is inert for models with no effort dimension, naming the weak tier's floor model as the case a default lineup produces. Singleton, LOW. | `docs/design/02-formats.md`, `skills/convoy/SKILL.md` schema table |
 | T66b | An `--allow-dirty` override that records the paths already dirty before the first spawn and keeps them out of every commit the run makes, so a deliberate dirty start never sweeps them. Only if a legitimate dirty-start case appears; CONV-B70 ships the refusal with no override, the smaller shape. Waits for the next phase under [ADR-0011](adr/0011-the-runner-is-frozen-the-gate-is-the-product.md). | `interface/git.py::commit_all`, `interface/drivers/headless.py` |
 | T68a | Each `prs[]` entry carries `cost_usd`, `num_turns`, `input_tokens` and `output_tokens`, summed over its spawns in the fold that already computes the run totals; co-lands with CONV-B43(c). Today a per-PR economy table needs a second parse of `spawns.jsonl`. **(consumer-affecting)** if built. Singleton, LOW. Waits for the next phase under [ADR-0011](adr/0011-the-runner-is-frozen-the-gate-is-the-product.md). | `interface/run_summary.py` |
@@ -2439,6 +2438,12 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 ---
 
 ## Shipped
+
+### Built in the 2026-12-28 round (unreleased; served by the next tag)
+
+| Row | Promotion | Shipped by |
+|---|---|---|
+| CONV-B102 (T64b) | A series file says which schema it is written for. Cause: nothing stamped the schema of a file, so an engine older than a key could drop it in silence. Change: the top-level `convoy_schema`, not a key of `[series]` as the watch row had it; in a file with it a name no loader reads is refused and `[extra]` is reserved, and a top-level `check` table is refused with or without it. | unreleased |
 
 ### Built in the 2026-12-25 round (served by 0.21.0)
 
@@ -2871,7 +2876,8 @@ shipped (see above) or carried forward unchanged in the watch table.
 | T122b | CONV-B90 (shipped 0.21.0) |
 | T102b | CONV-B90 (shipped 0.21.0) |
 | T92a | CONV-B91 (shipped 0.21.0) |
-| T58c, T59c, T60b, T61b, T62b, T64a, T64b, T65a, T66b, T68a | watch table |
+| T64b | CONV-B102 (built; unreleased) |
+| T58c, T59c, T60b, T61b, T62b, T64a, T65a, T66b, T68a | watch table |
 
 Rows received from the 2026-08-11 cross-project pass resolve as **KEEL-B16 → CONV-B36**
 (the spec pin). CONV-B37 was routed here from the collection's review with no foreign row
