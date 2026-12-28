@@ -679,8 +679,12 @@ def test_fix_brief_carries_a_declared_repair_hint() -> None:
     bare = Check(name='suite', run='pytest', blocking=True)
     verdict = decide(
         [
-            CheckResult(check=hinted, passed=False, detail='exited 1: stale mirror'),
-            CheckResult(check=bare, passed=False, detail='exited 1: 3 failed'),
+            CheckResult(
+                check=hinted, passed=False, detail='exited 1: stale mirror', outcome_class='product'
+            ),
+            CheckResult(
+                check=bare, passed=False, detail='exited 1: 3 failed', outcome_class='product'
+            ),
         ]
     )
 
@@ -709,9 +713,15 @@ def test_fix_brief_is_the_brief_plus_the_shared_repair_section() -> None:
     advice = Check(name='advice', run='x', blocking=False)
     verdict = decide(
         [
-            CheckResult(check=oracle, passed=False, detail='exited 1: 2 failed'),
-            CheckResult(check=bare, passed=False, detail='exited 1: 3 failed'),
-            CheckResult(check=advice, passed=False, detail='exited 1: nit'),
+            CheckResult(
+                check=oracle, passed=False, detail='exited 1: 2 failed', outcome_class='product'
+            ),
+            CheckResult(
+                check=bare, passed=False, detail='exited 1: 3 failed', outcome_class='product'
+            ),
+            CheckResult(
+                check=advice, passed=False, detail='exited 1: nit', outcome_class='product'
+            ),
         ]
     )
 
