@@ -695,9 +695,12 @@ def _tables(
         for index, table in enumerate(value if isinstance(value, list) else ()):
             if not isinstance(table, Mapping):
                 continue
-            name = table.get('name')
-            named = label == '[[checks]]' and isinstance(name, str)
-            yield label, f'{label} {name!r}' if named else f'{label}[{index}]', table
+            name = table.get('name') if label == '[[checks]]' else None
+            yield (
+                label,
+                f'{label} {name!r}' if isinstance(name, str) else f'{label}[{index}]',
+                table,
+            )
 
 
 def _refuse_by_the_stamp(data: Mapping[str, Any], read: frozenset[str]) -> None:

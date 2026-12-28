@@ -2274,6 +2274,74 @@ def test_a_later_key_registered_with_the_stamp_is_refused_in_a_file_without_it(
     load(f'{_STAMP}\n{text}')
 
 
+# Every key a file without the stamp may hold. The list is closed: see the test below.
+# convoy_schema is the stamp itself.
+_KEYS_WITHOUT_THE_STAMP = {
+    ('', 'convoy_schema'),
+    ('', 'series'),
+    ('', 'branches'),
+    ('', 'paths'),
+    ('', 'governance'),
+    ('', 'review'),
+    ('', 'env'),
+    ('', 'checks'),
+    ('', 'prs'),
+    ('[series]', 'id'),
+    ('[series]', 'version'),
+    ('[series]', 'spec_path'),
+    ('[series]', 'spec_sha256'),
+    ('[branches]', 'base'),
+    ('[branches]', 'integration'),
+    ('[paths]', 'prompts'),
+    ('[paths]', 'outputs'),
+    ('[governance]', 'effort'),
+    ('[governance]', 'permission_mode'),
+    ('[governance]', 'timeout_seconds'),
+    ('[governance]', 'budgets'),
+    ('[governance]', 'tools'),
+    ('[governance]', 'model'),
+    ('[governance]', 'tier'),
+    ('[governance]', 'tier_models'),
+    ('[governance.budgets]', 'implementation'),
+    ('[governance.budgets]', 'review'),
+    ('[governance.budgets]', 'fix'),
+    ('[governance.tools]', 'implementation'),
+    ('[governance.tools]', 'review'),
+    ('[governance.tools]', 'fix'),
+    ('[review]', 'blocking'),
+    ('[review]', 'max_fix_attempts'),
+    ('[[checks]]', 'name'),
+    ('[[checks]]', 'run'),
+    ('[[checks]]', 'blocking'),
+    ('[[checks]]', 'independent'),
+    ('[[checks]]', 'asset'),
+    ('[[checks]]', 'repair_hint'),
+    ('[[checks]]', 'phases'),
+    ('[[checks]]', 'phases_from'),
+    ('[[checks]]', 'env'),
+    ('[[checks]]', 'timeout_seconds'),
+    ('[[checks]]', 'pins'),
+    ('[[prs]]', 'id'),
+    ('[[prs]]', 'branch'),
+    ('[[prs]]', 'prompt'),
+    ('[[prs]]', 'phase'),
+    ('[[prs]]', 'depends_on'),
+    ('[[prs]]', 'model'),
+    ('[[prs]]', 'tier'),
+    ('[[prs]]', 'effort'),
+}
+
+
+def test_no_key_is_added_to_what_a_file_without_the_stamp_may_hold() -> None:
+    known = {(table, name) for table, names in spec_module._KNOWN_KEYS.items() for name in names}
+    held = known - spec_module._STAMPED_KEYS
+
+    assert held == _KEYS_WITHOUT_THE_STAMP, (
+        f'{sorted(held ^ _KEYS_WITHOUT_THE_STAMP)}: a new key goes in _STAMPED_KEYS of '
+        'core/spec.py, so that a file without the stamp refuses it, and never in this list'
+    )
+
+
 _CHECK_TABLE = 'name = "lint"\nrun = "x"\nblocking = true'
 
 

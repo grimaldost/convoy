@@ -288,3 +288,97 @@ def test_the_loader_takes_every_value_of_a_closed_set_and_no_other(key: Key) -> 
         _series(_with(key, int(value) if key == ('', 'convoy_schema') else parsed))
     with pytest.raises(SpecError):
         _series(_with(key, 99))
+
+
+class _Recording(dict[str, Any]):
+    """A table of the file that notes in *seen* each key looked up in it by name."""
+
+    def __init__(self, table: str, values: dict[str, Any], seen: set[Key]) -> None:
+        super().__init__(values)
+        self._table = table
+        self._seen = seen
+
+    def __getitem__(self, name: str) -> Any:
+        self._seen.add((self._table, name))
+        return super().__getitem__(name)
+
+    def __contains__(self, name: object) -> bool:
+        self._seen.add((self._table, str(name)))
+        return super().__contains__(name)
+
+    def get(self, name: str, default: Any = None) -> Any:
+        self._seen.add((self._table, name))
+        return super().get(name, default)
+
+    def pop(self, name: str, *default: Any) -> Any:
+        self._seen.add((self._table, name))
+        return super().pop(name, *default)
+
+
+def _recording(value: object, path: str, seen: set[Key], *, in_array: bool = False) -> Any:
+    """*value* as it was read, with each table of it replaced by a :class:`_Recording` one."""
+    if isinstance(value, list):
+        return [_recording(item, path, seen, in_array=True) for item in value]
+    if not isinstance(value, dict):
+        return value
+    table = f'[[{path}]]' if in_array else f'[{path}]' if path else ''
+    values = {
+        name: _recording(inner, f'{path}.{name}' if path else name, seen)
+        for name, inner in value.items()
+    }
+    return _Recording(table, values, seen)
+
+
+def _unstamped_keys() -> set[Key]:
+    """The keys a file without the stamp may hold, the stamp itself apart."""
+    known = {(table, name) for table, names in spec._KNOWN_KEYS.items() for name in names}
+    return known - spec._STAMPED_KEYS - {('', 'convoy_schema')}
+
+
+def _unstamped_file() -> dict[str, Any]:
+    """A series file without the stamp that holds every key such a file may hold."""
+    file = _file()
+    del file['convoy_schema']
+    for (table, name), value in _SAMPLES.items():
+        if (table, name) not in spec._STAMPED_KEYS | {('', 'convoy_schema')}:
+            _table_of(file, table).setdefault(name, copy.deepcopy(value))
+    return file
+
+
+# Looked up in a table of the file although it is no key of that table, each with why.
+_LOOKED_UP_AND_NOT_KNOWN: dict[Key, str] = {
+    ('', 'check'): 'the gate looks for a table of this name, [[checks]] misspelt, to refuse it',
+    ('[[prs]]', 'budget'): 'a budget on a PR is refused in words of its own',
+    ('[[prs]]', 'budgets'): 'a budget on a PR is refused in words of its own',
+}
+
+
+@pytest.mark.parametrize(
+    ('load', 'reached'),
+    [
+        # The run's loader reads every table, so it looks up every key the file holds.
+        (load_series, _unstamped_keys),
+        # The gate's reads [[prs]] only for phases_from, which the file has.
+        (load_gate_spec, lambda: {('[[checks]]', 'pins'), ('[[prs]]', 'phase')}),
+    ],
+    ids=['series', 'gate'],
+)
+def test_a_loader_looks_up_no_key_that_is_not_known(
+    load: Callable[..., object],
+    reached: Callable[[], set[Key]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other side of the comparison with the lists: a parser cannot read a key unlisted."""
+    file = _unstamped_file()
+    assert [key for key in _unstamped_keys() if key[1] not in _table_of(file, key[0])] == []
+    text = tomli_w.dumps(file)
+    seen: set[Key] = set()
+    read = spec._read_toml
+    monkeypatch.setattr(spec, '_read_toml', lambda text: _recording(read(text), '', seen))
+
+    load(text, env={})
+
+    assert sorted(reached() - seen) == []
+    looked_up = {(table, name) for table, name in seen if table in spec._KNOWN_KEYS}
+    unknown = {(table, name) for table, name in looked_up if name not in spec._KNOWN_KEYS[table]}
+    assert sorted(unknown - _LOOKED_UP_AND_NOT_KNOWN.keys()) == []

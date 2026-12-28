@@ -1598,20 +1598,14 @@ def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path)
 
 
 @pytest.mark.parametrize('top', ['', 'convoy_schema = 1'], ids=['unstamped', 'stamped'])
-def test_a_check_table_beside_checks_is_refused_before_any_check_runs(
-    tmp_path: Path, top: str
-) -> None:
-    marker = tmp_path / 'ran'
-    tables = [('[[checks]]', 'suite', _touch(marker)), ('[[check]]', 'lint', _touch(marker))]
+def test_the_loader_refuses_a_check_table_beside_checks(top: str) -> None:
+    tables = [('[[checks]]', 'suite'), ('[[check]]', 'lint')]
     text = f'{top}\n[series]\nid = "mixed"\n' + ''.join(
-        f"{table}\nname = \"{name}\"\nrun = '''{run}'''\nblocking = true\n"
-        for table, name, run in tables
+        f'{table}\nname = "{name}"\nrun = "exit 0"\nblocking = true\n' for table, name in tables
     )
 
     with pytest.raises(SpecError, match=re.escape('[[checks]]')):
         load_gate_spec(text)
-
-    assert not marker.exists()
 
 
 def test_an_unstamped_file_with_unknown_names_keeps_its_verdict(tmp_path: Path) -> None:
