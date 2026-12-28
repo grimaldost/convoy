@@ -801,7 +801,7 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 | `passed` | `false` | The check is not green. It says nothing about the work |
 | `pin_failed` | `true` | A pinned file is why the command did not run. `false` for any other reason, and for every command that ran |
 | `class` | `seal` or `environment` | Why the command did not run, as "The class of a red" says: `seal` for a failed pin or an asset that went away, `environment` for a required command that is missing or a shell that could not be started |
-| `runs` | `[]` | The command had no run. A repeat that did not run, for a pin its first run broke, leaves the runs before it |
+| `runs` | `[]` | The command had no run. A repeat that runs no command makes no such entry: the entry stays that of the last run, and `not_repeated` says why |
 | `exit_code` | `null` | There was no command to exit. A timeout has `null` too, with `timed_out` `true` |
 | `timed_out` | `false` | No time limit ran out |
 | `timeout_seconds` | a number | The limit the command would have had |
@@ -864,7 +864,7 @@ It says who acts ([01-gate.md](01-gate.md), "The class of a red", for the rules 
 |---|---|---|
 | each check entry of the envelope, so each line of `results.jsonl` | `class` | `product`, `seal`, `environment` or `cap`; `null` for a green |
 | each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command, in order: `passed`, `class`, `exit_code`, `duration_s` and `output_path`, which is `null` here: the entry's own `output_path` names the log of the last run. `[]` when the command did not run |
-| each check entry of the envelope, so each line of `results.jsonl` | `not_repeated` | A text that says why a repeat that was due did not start (`not repeated: no time left`), which the `detail` says too; else `null` |
+| each check entry of the envelope, so each line of `results.jsonl` | `not_repeated` | A text that says why a repeat that was due did not run, as `not repeated: <reason>`, which the `detail` says too: no time left, or what stopped it before its command, such as a failed pin or a shell that could not be started. The rest of the entry stays that of the last run. Else `null` |
 | the brief envelope | `classes` | An object from the name of each blocking check that is not green to its class |
 | each check of a line of the hook log | `class` | As in the envelope |
 | a line of the hook log with a verdict or `not_judged` | `left_out` | Each check the hook did not run, as `{name, reason}`; `[]` when it ran them all |

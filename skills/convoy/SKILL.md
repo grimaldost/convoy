@@ -725,6 +725,8 @@ at least one entry.
   where one green run makes it green. `runs` lists every run. A repeat starts only in what is
   left of the hook's deadline, or else the result says `not repeated: no time left`; `convoy
   gate` and `convoy_gate` have no deadline, so a call may take longer than the sum of the limits.
+  A repeat that runs no command (a pin the first run broke, a missing command, a shell that
+  cannot be started) leaves the result of the run before it, and `not_repeated` says why.
   `convoy run` repeats nothing. Both keys need the schema stamp.
 - **`requires`** lists the programs a check needs: `requires = ["uv", "git"]`. Each is looked up
   on the `PATH` the check runs with, and a missing one is `environment` with no run. A shell

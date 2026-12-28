@@ -32,9 +32,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 - **(consumer-affecting) The gate repeats a killed or unsteady check.** A check a limit killed is
   run again `[gate] repeat_after_kill` times (0 to 3, **default 1**, so a hung check now takes
   twice its limit), and a `product` red of a check as often as its `reruns` (0 to 3, default 0),
-  where one green run makes it green. The result is that of the last run; each check entry lists
-  them in `runs`, says in `not_repeated` why a repeat did not start, and the run folder keeps
-  each output (`<NN>-<name>.run<K>.log`). Under the hook a repeat starts only when the check's
+  where one green run makes it green. The result is that of the last run, also when the next one
+  could not run its command; each check entry lists them in `runs`, says in `not_repeated` why a
+  repeat did not run, and the run folder keeps each output (`<NN>-<name>.run<K>.log`). Under the hook a repeat starts only when the check's
   limit fits before the hook's deadline. `convoy run` repeats nothing. The two keys, and the
   `[gate]` table, are read only in a file with the schema stamp; a file that already has a
   `[gate]` table of its own is refused.

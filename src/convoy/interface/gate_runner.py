@@ -11,7 +11,8 @@ who acts on it (``core.gate``). A command the check ``requires`` is looked up be
 runs, and a missing one is an ``environment`` red with no run.
 
 A caller may ask for repeats: of a check a limit killed, and of a ``product`` red of a check
-that says ``reruns``. The result is that of the last run.
+that says ``reruns``. The result is that of the last run: a repeat that runs no command does not
+replace it.
 
 Checks run under a sanitized environment (:func:`gate_env`): the host env minus the
 variables that make a Python launcher print an environment-mismatch warning, which would
@@ -38,8 +39,8 @@ from convoy.interface.proc import ProcResult, run_with_timeout
 # to be useful in a re-brief without dragging a whole test log into telemetry.
 _DETAIL_TAIL_CHARS = 2000
 
-# What a result says when a repeat that was due did not fit before the caller's deadline.
-_NO_TIME_LEFT = 'not repeated: no time left'
+# Why a repeat that was due does not start when it does not fit before the caller's deadline.
+_NO_TIME_LEFT = 'no time left'
 
 # Host variables that make a Python launcher announce an environment mismatch on stderr
 # before the check has done anything. convoy runs checks in the scored workspace, which is
@@ -196,7 +197,9 @@ class SubprocessGateRunner:
         hashed, and ``pin_result(workspace, check)`` does the same for one that is not
         as pinned. Then each command the check ``requires`` is looked up in the environment
         it runs with, and a missing one is an ``environment`` red. A repeat goes through all of
-        it again. Otherwise the command runs via
+        it again, and one that stops at any of these, or at a shell that cannot be started,
+        leaves the result of the last run, with why in ``not_repeated`` and ``detail``.
+        Otherwise the command runs via
         ``run_with_timeout`` under :func:`gate_env` — the host environment minus
         the variables that would make a launcher print a mismatch warning ahead
         of the check's own output, with the check's ``env`` over it.
@@ -222,13 +225,16 @@ class SubprocessGateRunner:
         return self._timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
 
     def _judged(self, workspace: Path, check: Check, position: int) -> CheckResult:
-        """The result of *check*: that of its last run, with every run it had."""
+        """The result of *check*: that of its last run, with every run it had.
+
+        A repeat that runs no command is no run: the result stays that of the run before it,
+        and says why the repeat did not run.
+        """
         after_kill = self._repeat_after_kill
         after_red = check.reruns if self._rerun_red else 0
-        runs: tuple[CheckRun, ...] = ()
+        result = self._attempt(workspace, check, position, 1)
+        runs = result.runs
         while True:
-            result = self._attempt(workspace, check, position, len(runs) + 1)
-            runs += result.runs
             if result.outcome_class == CAP and after_kill:
                 after_kill -= 1
             elif result.outcome_class == PRODUCT and after_red:
@@ -237,12 +243,13 @@ class SubprocessGateRunner:
                 return replace(result, runs=runs)
             deadline = self._deadline
             if deadline is not None and time.monotonic() + self._limit_of(check) > deadline:
-                return replace(
-                    result,
-                    runs=runs,
-                    not_repeated=_NO_TIME_LEFT,
-                    detail=f'{result.detail}\n{_NO_TIME_LEFT}',
-                )
+                return _not_repeated(result, runs, _NO_TIME_LEFT)
+            repeat = self._attempt(workspace, check, position, len(runs) + 1)
+            if not repeat.runs:
+                why = repeat.detail.replace('The check did not run', 'The repeat did not run')
+                return _not_repeated(result, runs, why)
+            result = repeat
+            runs += repeat.runs
 
     def _attempt(self, workspace: Path, check: Check, position: int, run: int) -> CheckResult:
         """One run of *check*, its *run*-th: its command's, or why the command did not run."""
@@ -300,6 +307,12 @@ class SubprocessGateRunner:
             outcome_class=outcome_class,
             runs=(CheckRun(passed, outcome_class, exit_code, duration_s),),
         )
+
+
+def _not_repeated(result: CheckResult, runs: tuple[CheckRun, ...], reason: str) -> CheckResult:
+    """*result*, that of the last run, with why no further run of it came."""
+    said = f'not repeated: {reason}'
+    return replace(result, runs=runs, not_repeated=said, detail=f'{result.detail}\n{said}')
 
 
 def _environment(check: Check, detail: str) -> CheckResult:

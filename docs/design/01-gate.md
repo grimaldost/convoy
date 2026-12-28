@@ -207,8 +207,10 @@ killed on a busy machine says nothing about the work. A check that states `rerun
 0) is run again the same way after a `product` red, and one green run among them makes it green for
 that gate. The two counts are separate, a red of any other class is not repeated, and each run goes
 through the isolation guard, the pins and `requires` anew. The result of a check is that of its last
-run, so `cap` means a kill after the last repeat. The envelope and the line of `results.jsonl` list
-every run, and the run folder keeps the output of each.
+run, so `cap` means a kill after the last repeat. A repeat that stops at one of these, or at a shell
+that cannot be started, is no run: the result stays that of the run before it, whole, so a red is
+not lost to what kept the second run from happening, and it says `not repeated: <reason>`. The
+envelope and the line of `results.jsonl` list every run, and the run folder keeps the output of each.
 
 The limits of the file count each check once, and so do `convoy validate`, the gate budget and the
 time plan of the hook. A repeat starts only in what is left: with a caller's deadline, as the hook

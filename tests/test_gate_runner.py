@@ -28,7 +28,7 @@ from clocks import (
 )
 from survivors import PRINTED, surviving_process, wait_for_file
 
-from convoy.core.gate import CheckResult
+from convoy.core.gate import CheckResult, decide, repair_brief
 from convoy.core.spec import Check, SpecError, load_gate_spec, load_series
 from convoy.interface import gate_runner
 from convoy.interface.gate_runner import SubprocessGateRunner, gate_env
@@ -1010,7 +1010,76 @@ def test_the_pins_are_looked_at_again_before_a_repeat(tmp_path: Path) -> None:
         _check('writes', _script(tmp_path, body)), reruns=2, pins=(('data.txt', digest),)
     )
     (result,) = SubprocessGateRunner(rerun_red=True).run(tmp_path, [check])
-    assert (result.outcome_class, len(result.runs), _runs(tmp_path)) == ('seal', 1, 1)
+    assert (result.outcome_class, len(result.runs), _runs(tmp_path)) == ('product', 1, 1)
+    assert (result.exit_code, result.pin_failed) == (1, False)
+    assert result.duration_s is not None
+    assert result.not_repeated is not None
+    assert result.not_repeated.startswith('not repeated: pin failed: data.txt')
+    assert result.not_repeated in result.detail
+    assert 'The check did not run' not in result.detail
+
+
+def test_a_killed_check_that_spoils_its_pin_stays_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(tmp_path / 'spoiled'))
+    (tmp_path / 'data.txt').write_bytes(b'sealed')
+    digest = hashlib.sha256(b'sealed').hexdigest()
+    body = (
+        "pathlib.Path('data.txt').write_text('changed')\n"
+        "pathlib.Path('spoiled').write_text('')\n"
+        f'{_HANGS}'
+    )
+    check = replace(_check('writes', _script(tmp_path, body)), pins=(('data.txt', digest),))
+    runner = SubprocessGateRunner(timeout_seconds=1.0, repeat_after_kill=2)
+
+    (result,) = runner.run(tmp_path, [check])
+
+    assert (result.outcome_class, result.timed_out, len(result.runs)) == ('cap', True, 1)
+    assert result.duration_s is not None
+    assert result.detail.startswith('timed out after 1s\nnot repeated: pin failed: ')
+
+
+def test_a_product_red_whose_repeat_cannot_start_the_shell_stays_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = gate_runner.run_with_timeout
+    started: list[str] = []
+
+    def refuse_the_second(command: str, *args: Any, **kwargs: Any) -> Any:
+        started.append(command)
+        if len(started) > 1:
+            raise OSError(errno.ENOENT, 'no such shell')
+        return real(command, *args, **kwargs)
+
+    class Kept:
+        def save_output(
+            self, position: int, name: str, stdout: str, stderr: str, *, run: int = 1
+        ) -> str:
+            return f'log of run {run}'
+
+        def check_finished(self, result: CheckResult) -> None:
+            pass
+
+    monkeypatch.setattr(gate_runner, 'run_with_timeout', refuse_the_second)
+    command = f'"{_PY}" -c "print(\'said-once\'); raise SystemExit(1)"'
+    check = replace(_check('bad', command), reruns=2)
+
+    (result,) = SubprocessGateRunner(recorder=Kept(), rerun_red=True).run(tmp_path, [check])
+
+    assert (result.outcome_class, result.exit_code, len(result.runs)) == ('product', 1, 1)
+    assert result.duration_s is not None
+    assert 'said-once' in result.output_tail
+    assert result.output_path == 'log of run 1'
+    assert result.not_repeated is not None
+    assert result.not_repeated.startswith(
+        'not repeated: the shell could not be started: no such shell.'
+    )
+    assert result.not_repeated in result.detail
+    brief = repair_brief(decide((result,)))
+    assert '## Failing checks to repair' in brief and '- bad: exited 1:' in brief
+    assert '## Reds for others' not in brief
 
 
 def test_an_environment_red_is_not_repeated(tmp_path: Path) -> None:
