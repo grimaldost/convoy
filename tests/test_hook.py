@@ -1027,7 +1027,9 @@ def _probe_the_gate(monkeypatch: pytest.MonkeyPatch) -> _GateProbe:
     probe = _GateProbe()
     real_run_gate = hook_module.run_gate
 
-    def probing(spec: Any, workspace: Path, phases: tuple[str, ...], *, turn: Any) -> Any:
+    def probing(
+        spec: Any, workspace: Path, phases: tuple[str, ...], *, turn: Any, **more: Any
+    ) -> Any:
         @contextmanager
         def probed(series_id: str, judged: Path) -> Iterator[Turn]:
             with turn(series_id, judged) as granted:
@@ -1044,7 +1046,7 @@ def _probe_the_gate(monkeypatch: pytest.MonkeyPatch) -> _GateProbe:
                     with probe.guard:
                         probe.active -= 1
 
-        return real_run_gate(spec, workspace, phases, turn=probed)
+        return real_run_gate(spec, workspace, phases, turn=probed, **more)
 
     monkeypatch.setattr(hook_module, 'run_gate', probing)
     return probe
@@ -1227,7 +1229,9 @@ def test_a_scaffolded_tree_stays_clean_while_a_judge_holds_its_lock(
     seen: list[str] = []
     real_run_gate = hook_module.run_gate
 
-    def probing(spec: Any, workspace: Path, phases: tuple[str, ...], *, turn: Any) -> Any:
+    def probing(
+        spec: Any, workspace: Path, phases: tuple[str, ...], *, turn: Any, **more: Any
+    ) -> Any:
         @contextmanager
         def looking(series_id: str, judged: Path) -> Iterator[Turn]:
             with turn(series_id, judged) as granted:
@@ -1235,7 +1239,7 @@ def test_a_scaffolded_tree_stays_clean_while_a_judge_holds_its_lock(
                 seen.append(git('status', '--porcelain', '--untracked-files=all'))
                 yield granted
 
-        return real_run_gate(spec, workspace, phases, turn=looking)
+        return real_run_gate(spec, workspace, phases, turn=looking, **more)
 
     monkeypatch.setattr(hook_module, 'run_gate', probing)
     run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
@@ -2576,3 +2580,51 @@ def test_a_pinned_file_in_the_workspace_is_told_to_be_put_back(tmp_path: Path) -
     assert result.exit_code == HOOK_EXIT_FEEDBACK
     (said,) = [line for line in result.stderr.splitlines() if 'put back' in line]
     assert 'data.txt' in said
+
+
+# --- repeats --------------------------------------------------------------------------------------
+
+
+def _killed_and_counted(runs: Path, more: str = '') -> str:
+    code = f"import time; open('{runs.as_posix()}', 'a').write('x'); time.sleep(60)"
+    return _check('slow', f'"{sys.executable}" -c "{code}"') + f'timeout_seconds = 1\n{more}'
+
+
+@dataclass
+class _NearDeadline:
+    """The waits of a firing that take nothing, with a deadline *left* seconds away."""
+
+    left: float
+
+    def slot(self, spec: Any, workspace: Path) -> AbstractContextManager[Turn]:
+        return nullcontext(Turn())
+
+    def judge(self, spec: Any, lock: Path) -> None:
+        return None
+
+    def deadline(self) -> float:
+        return time.monotonic() + self.left
+
+
+def test_a_hook_gate_repeats_a_killed_check_only_before_its_deadline(tmp_path: Path) -> None:
+    root, runs = tmp_path / 'proj', tmp_path / 'runs'
+    _project(root, _killed_and_counted(runs))
+    env = _env_trusting(tmp_path, root)
+
+    near = decide(_stop_payload(root, None), env, _NearDeadline(1.5))
+
+    assert runs.read_text(encoding='utf-8') == 'x'
+    assert near.record is not None
+    assert 'not repeated: no time left' in near.record['checks'][0]['detail']
+    assert run_hook(json.dumps(_stop_payload(root, None)).encode(), env) == HOOK_EXIT_FEEDBACK
+    assert runs.read_text(encoding='utf-8') == 'xxx', 'a firing with time left repeats once'
+
+
+def test_the_deadline_of_a_firing_is_its_timeout_less_the_margin_from_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hook_module.time, 'monotonic', lambda: 1000.0)
+    with ExitStack() as held:
+        waits = hook_module._FiringWaits({}, held)
+        monkeypatch.setattr(hook_module.time, 'monotonic', lambda: 1500.0)
+        assert waits.deadline() == 1000.0 + HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS

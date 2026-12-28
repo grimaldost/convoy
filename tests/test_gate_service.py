@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
@@ -276,6 +277,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'pin_failed': False,
                 'class': None,
                 'runs': envelope['checks'][0]['runs'],
+                'not_repeated': None,
                 'detail': '',
                 'command': _OK,
                 'definition': definition(_check('any', _OK)),
@@ -296,6 +298,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'pin_failed': False,
                 'class': 'product',
                 'runs': envelope['checks'][1]['runs'],
+                'not_repeated': None,
                 'detail': envelope['checks'][1]['detail'],
                 'command': _RED,
                 'definition': definition(_check('any', _RED)),
@@ -1702,3 +1705,50 @@ def test_an_asset_that_goes_away_during_the_gate_is_a_seal_red(tmp_path: Path) -
 
     assert [result.outcome_class for result in outcome.verdict.results] == [None, 'seal']
     assert outcome.verdict.independent_red is False
+
+
+# --- repeats --------------------------------------------------------------------------------------
+
+
+def _fails_once(tmp_path: Path) -> str:
+    marker = (tmp_path / 'ran').as_posix()
+    code = f"import os, sys; seen = os.path.exists('{marker}'); open('{marker}', 'w'); "
+    return f'"{_PY}" -c "{code}sys.exit(0 if seen else 1)"'
+
+
+def test_a_check_with_reruns_that_fails_once_is_green_and_both_runs_are_listed(
+    tmp_path: Path,
+) -> None:
+    spec = _spec(Check(name='flaky', run=_fails_once(tmp_path), blocking=True, reruns=2))
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    (entry,) = envelope['checks']
+    assert (envelope['outcome'], entry['passed'], entry['class']) == ('completed', True, None)
+    assert [(run['passed'], run['class']) for run in entry['runs']] == [
+        (False, 'product'),
+        (True, None),
+    ]
+    assert entry['not_repeated'] is None
+
+
+_SLEEPS = f'"{_PY}" -c "import time; time.sleep(60)"'
+
+
+@pytest.mark.parametrize(('repeats', 'runs'), [(None, 2), (0, 1), (2, 3)])
+def test_the_gate_repeats_a_killed_check_as_often_as_the_file_says(
+    tmp_path: Path, repeats: int | None, runs: int
+) -> None:
+    spec = _spec(Check(name='hangs', run=_SLEEPS, blocking=True, timeout_seconds=1))
+    if repeats is not None:
+        spec = replace(spec, repeat_after_kill=repeats)
+    (result,) = run_gate(spec, tmp_path).verdict.results
+    assert (result.outcome_class, len(result.runs)) == ('cap', runs)
+
+
+def test_a_deadline_that_leaves_less_than_a_second_run_records_no_repeat(
+    tmp_path: Path,
+) -> None:
+    spec = _spec(Check(name='hangs', run=_SLEEPS, blocking=True, timeout_seconds=1))
+    outcome = run_gate(spec, tmp_path, deadline=time.monotonic() + 1.5)
+    (entry,) = gate_envelope(spec, tmp_path, outcome)['checks']
+    assert (entry['class'], len(entry['runs'])) == ('cap', 1)
+    assert entry['not_repeated'] == 'not repeated: no time left'

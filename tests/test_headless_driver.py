@@ -2347,3 +2347,23 @@ def test_a_check_killed_by_its_limit_is_never_merged(harness: Harness) -> None:
     assert (outcome.outcome, outcome.integrated, outcome.exit_code) == ('blocked', False, 1)
     (gate, *_) = _events_of(_read_events(harness.outputs), 'gate_complete')
     assert (gate['blocking_red'], gate['independent_red']) == (True, False)
+
+
+def test_a_run_repeats_no_check(harness: Harness) -> None:
+    """Neither a killed one nor one whose file asks for reruns."""
+    runs = harness.outputs.parent / 'runs'
+    code = f"import time; open('{runs.as_posix()}', 'a').write('x'); time.sleep(60)"
+    check = Check(
+        name='sleeps',
+        run=f'"{sys.executable}" -c "{code}"',
+        blocking=True,
+        timeout_seconds=1,
+        reruns=3,
+    )
+    series = _one_pr_series(_make_series(harness.repo, check))
+    spawn = MarkerSpawn([ok_result()], ['PR-1'])
+
+    outcome = _run(harness, replace(series, repeat_after_kill=3), spawn, 'once')
+
+    assert outcome.outcome == 'blocked'
+    assert runs.read_text(encoding='utf-8') == 'x'

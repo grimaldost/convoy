@@ -678,7 +678,9 @@ def gate(
     external orchestrator's diff, a hand-written branch) with the same deterministic
     checks, the same fail-closed independence guard, and the same verdict rules a
     governed run applies after every PR. ``series_file`` may be a full series.toml or a
-    minimal file carrying only ``[series] id`` and ``[[checks]]``.
+    minimal file carrying only ``[series] id`` and ``[[checks]]``. A check a limit killed is run
+    again, as ``[gate] repeat_after_kill`` says (once by default), and a red of a check with
+    ``reruns`` too.
 
     In a file without the schema stamp, a name convoy does not read in the tables the gate reads
     (the top level, ``[series]``, ``[governance]``, ``[[checks]]``, ``[[prs]]``) is told on

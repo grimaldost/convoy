@@ -22,7 +22,7 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins`, `requires`, `environment_exit_codes` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins`, `requires`, `environment_exit_codes`, `reruns` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** In a file with the schema stamp (below) such a name is
@@ -331,6 +331,8 @@ Keys that choose a rule.
 | `timeout_seconds` | a whole number from `1` to `2592000` | none: the `[governance]` value applies | the limit of one check |
 | `blocking` | `true`, `false` | required | whether a red of the check fails the gate |
 | `environment_exit_codes` | a list of whole numbers | `[]` | the exit codes that make a red of the check one of class `environment` |
+| `[gate] repeat_after_kill` | `0`, `1`, `2`, `3` | `1` | how often the gate repeats a check that a limit killed ("Repeats" below) |
+| `reruns` | `0`, `1`, `2`, `3` | `0` | how often the gate repeats a `product` red of the check, where one green run makes it green |
 | `[governance] model` | a model id | none: `tier` then names one | the model of a spawn |
 | `[governance] tier` | a tier name | none | the tier a model is resolved from |
 | `[governance] tier_models` | a table of tier = "model" | `{}` | the series' own table from tier to model |
@@ -759,6 +761,7 @@ folder. The hook and `convoy run` write none.
 | File | What it holds |
 |---|---|
 | `checks/<NN>-<name>.log` | The whole output of a check whose command ran: a line `stdout:` and that stream, then a line `stderr:` and that stream |
+| `checks/<NN>-<name>.run<K>.log` | The same for the K-th run, from 2, of a check the gate repeated |
 | `results.jsonl` | One line per finished check: `schema_version`, then the fields of the object the envelope's `checks` list holds for it. Each is written before the next check starts |
 | `envelope.json` | The full envelope, also when the caller asked for the brief one or for no JSON. It appears whole or not at all, once the gate has ended |
 
@@ -784,7 +787,7 @@ folder. The hook and `convoy run` write none.
   a loss of power: convoy does not wait for the disk.
 
 In the envelope, `log_dir` is the absolute path of the folder, or `null` for a gate that ran without
-one. In a check's entry, `output_path` is the absolute path of its log, or `null`, and
+one. In a check's entry, `output_path` is the absolute path of its log, that of its last run, or `null`, and
 `output_truncated` is true when `output_tail` leaves out any of the output convoy read, surrounding
 blank space aside. The envelope's `truncated` is another thing: the checks its list leaves out. The
 usage envelope always has `log_dir`: the path when an error ended a gate whose folder existed, and
@@ -798,7 +801,7 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 | `passed` | `false` | The check is not green. It says nothing about the work |
 | `pin_failed` | `true` | A pinned file is why the command did not run. `false` for any other reason, and for every command that ran |
 | `class` | `seal` or `environment` | Why the command did not run, as "The class of a red" says: `seal` for a failed pin or an asset that went away, `environment` for a required command that is missing or a shell that could not be started |
-| `runs` | `[]` | The command had no run |
+| `runs` | `[]` | The command had no run. A repeat that did not run, for a pin its first run broke, leaves the runs before it |
 | `exit_code` | `null` | There was no command to exit. A timeout has `null` too, with `timed_out` `true` |
 | `timed_out` | `false` | No time limit ran out |
 | `timeout_seconds` | a number | The limit the command would have had |
@@ -860,7 +863,8 @@ It says who acts ([01-gate.md](01-gate.md), "The class of a red", for the rules 
 | Where | Field | What it says |
 |---|---|---|
 | each check entry of the envelope, so each line of `results.jsonl` | `class` | `product`, `seal`, `environment` or `cap`; `null` for a green |
-| each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command: `passed`, `class`, `exit_code`, `duration_s` and `output_path`, which is `null` here: the entry's own `output_path` names the log. `[]` when the command did not run |
+| each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command, in order: `passed`, `class`, `exit_code`, `duration_s` and `output_path`, which is `null` here: the entry's own `output_path` names the log of the last run. `[]` when the command did not run |
+| each check entry of the envelope, so each line of `results.jsonl` | `not_repeated` | A text that says why a repeat that was due did not start (`not repeated: no time left`), which the `detail` says too; else `null` |
 | the brief envelope | `classes` | An object from the name of each blocking check that is not green to its class |
 | each check of a line of the hook log | `class` | As in the envelope |
 | a line of the hook log with a verdict or `not_judged` | `left_out` | Each check the hook did not run, as `{name, reason}`; `[]` when it ran them all |
@@ -871,6 +875,12 @@ takes a class it does not know for one that is not the implementer's.
 
 `requires` and `environment_exit_codes` of a check say when a red is `environment`. A file needs the
 schema stamp to use them. They are not part of a check's `definition`.
+
+**Repeats.** `[gate] repeat_after_kill` and a check's `reruns` say how often the gate runs a check
+again ([01-gate.md](01-gate.md), "Repeats"), and need the schema stamp too. A repeat starts only in
+what is left of a caller's deadline, so under the hook a killed check may not be run again; a gate
+without a deadline may take longer than the sum of its limits. The entry's `timeout_seconds` is
+the limit of one run and its `duration_s` the time of the last one. `convoy run` repeats nothing.
 
 ## The tree a gate judged
 
@@ -1121,7 +1131,8 @@ wait_seconds = 600
 - **When the wait ends without a slot,** the gate runs its checks beside the others: `waited_s` is
   `null` and an advisory of kind `slot` says how long it waited. Only that gate is told. One that
   holds a slot then, or takes one after it, may run beside it, and `waited_s` `0` without an
-  advisory does not prove that a gate ran alone. So a check that timed out is worth a second look
+  advisory does not prove that a gate ran alone. The gate repeats a killed check once by default, and
+  a check that timed out every time is worth a second look
   there too. The hook always has a limit: the shorter of the setting and its part of what its own
   timeout leaves ([03-serving.md](03-serving.md)). The clock of the wait goes on while a Windows
   machine sleeps, and stands still while a Linux one does, so on Windows a limit may be over when

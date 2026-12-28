@@ -93,6 +93,7 @@ _KNOWN_TOP_LEVEL_KEYS = frozenset(
         'governance',
         'review',
         'env',
+        'gate',
         'checks',
         'prs',
     }
@@ -112,6 +113,7 @@ _KNOWN_CHECK_KEYS = frozenset(
         'pins',
         'requires',
         'environment_exit_codes',
+        'reruns',
     }
 )
 _KNOWN_ROLE_KEYS = frozenset({'implementation', 'review', 'fix'})
@@ -134,6 +136,7 @@ _KNOWN_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
         '[governance.budgets]': _KNOWN_ROLE_KEYS,
         '[governance.tools]': _KNOWN_ROLE_KEYS,
         '[review]': frozenset({'blocking', 'max_fix_attempts'}),
+        '[gate]': frozenset({'repeat_after_kill'}),
         '[[checks]]': _KNOWN_CHECK_KEYS,
         '[[prs]]': frozenset(
             {'id', 'branch', 'prompt', 'phase', 'depends_on', 'model', 'tier', 'effort'}
@@ -141,12 +144,23 @@ _KNOWN_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
     }
 )
 # The tables ``load_gate_spec`` reads; ``load_series`` reads every one of ``_KNOWN_KEYS``.
-_GATE_TABLES = frozenset({'', '[series]', '[governance]', '[[checks]]', '[[prs]]'})
+_GATE_TABLES = frozenset({'', '[series]', '[governance]', '[gate]', '[[checks]]', '[[prs]]'})
 # The keys that ship with the stamp or after it, each as its table and name: a file without the
 # stamp that holds one is refused. Whoever adds a key to a loader adds it here too.
 _STAMPED_KEYS: frozenset[tuple[str, str]] = frozenset(
-    {('', 'extra'), ('[[checks]]', 'requires'), ('[[checks]]', 'environment_exit_codes')}
+    {
+        ('', 'extra'),
+        ('', 'gate'),
+        ('[gate]', 'repeat_after_kill'),
+        ('[[checks]]', 'requires'),
+        ('[[checks]]', 'environment_exit_codes'),
+        ('[[checks]]', 'reruns'),
+    }
 )
+# The most repeats a file may ask for, of either kind.
+MAX_REPEATS = 3
+# How often a check killed by a limit is repeated when the file does not say.
+DEFAULT_REPEAT_AFTER_KILL = 1
 
 
 class SpecError(ValueError):
@@ -309,6 +323,9 @@ class Check:
     # The exit codes that mean the command could not run here, which make its red
     # ``environment`` rather than ``product``.
     environment_exit_codes: tuple[int, ...] = ()
+    # How often a ``product`` red of this check is repeated by the gate, where one green run
+    # makes it green. ``convoy run`` repeats nothing.
+    reruns: int = 0
     # The text of the file this check was loaded from; ``None`` for one built without a file.
     # Two checks that run alike are equal, so it takes no part in that. It is what
     # ``core.coverage.definition`` reads, so a field added there is added here.
@@ -345,10 +362,15 @@ class GateSpec:
     # knows them beside the tags its checks list (``core.gate.known_phases``). Outside equality
     # because a dumped spec holds neither ``phases_from`` nor ``[[prs]]``.
     pr_phases: tuple[str, ...] = field(default=(), compare=False)
+    # ``[gate] repeat_after_kill``: how often the gate repeats a check a limit killed.
+    repeat_after_kill: int = DEFAULT_REPEAT_AFTER_KILL
 
     @property
     def worst_case_seconds(self) -> int:
-        """How long all the checks take when each one uses the whole of its limit."""
+        """How long all the checks take when each one uses the whole of its limit, once.
+
+        Repeats are not counted: one starts only in what is left of a caller's deadline.
+        """
         return sum(
             self.timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
             for check in self.checks
@@ -402,6 +424,8 @@ class Series:
     spec_sha256: str = ''
     # As ``GateSpec.pr_phases``, for what ``validate`` says of a tag the gate would refuse.
     pr_phases: tuple[str, ...] = field(default=(), compare=False)
+    # As ``GateSpec.repeat_after_kill``. The run repeats nothing; it is kept for the dump.
+    repeat_after_kill: int = DEFAULT_REPEAT_AFTER_KILL
 
 
 # --- validation helpers ------------------------------------------------------
@@ -474,6 +498,13 @@ def _optional_int_tuple(data: Mapping[str, Any], key: str, where: str) -> tuple[
     if not isinstance(values, list) or any(type(value) is not int for value in values):
         raise SpecError(f'{where}: {key!r} must be an array of integers')
     return tuple(values)
+
+
+def _optional_repeats(data: Mapping[str, Any], key: str, where: str, *, default: int) -> int:
+    value = data.get(key, default)
+    if type(value) is not int or not 0 <= value <= MAX_REPEATS:
+        raise SpecError(f'{where}: {key!r} must be a whole number from 0 to {MAX_REPEATS}')
+    return value
 
 
 def _require_float(data: Mapping[str, Any], key: str, where: str) -> float:
@@ -826,6 +857,12 @@ def _parse_review(data: Mapping[str, Any]) -> Review:
     )
 
 
+def _parse_repeat_after_kill(data: Mapping[str, Any]) -> int:
+    """``repeat_after_kill`` of the ``[gate]`` table of the file *data*, which may have none."""
+    gate = _require_table(data, 'gate', 'series.toml') if 'gate' in data else {}
+    return _optional_repeats(gate, 'repeat_after_kill', '[gate]', default=DEFAULT_REPEAT_AFTER_KILL)
+
+
 def _parse_branches(data: Mapping[str, Any]) -> Branches:
     where = '[branches]'
     return Branches(
@@ -1086,6 +1123,7 @@ def _parse_check(
         pins=tuple(_parse_pins(data, env, where).items()),
         requires=_optional_commands(data, 'requires', where),
         environment_exit_codes=_optional_int_tuple(data, 'environment_exit_codes', where),
+        reruns=_optional_repeats(data, 'reruns', where, default=0),
     )
     # The names as the file writes them, not the merged ones: whether a pair in two cases is
     # kept or one of it dropped depends on the expanded values, which differ by machine.
@@ -1404,6 +1442,7 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
         checks=checks,
         prs=prs,
         pr_phases=pr_phases,
+        repeat_after_kill=_parse_repeat_after_kill(data),
     )
 
 
@@ -1553,6 +1592,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
         timeout_seconds=timeout,
         advisories=(*_unread_keys(data, _GATE_TABLES), *alike),
         pr_phases=pr_phases,
+        repeat_after_kill=_parse_repeat_after_kill(data),
     )
 
 
@@ -1560,7 +1600,7 @@ def _check_table(check: Check) -> dict[str, Any]:
     """One ``[[checks]]`` table for ``dump_series``.
 
     ``asset``, ``repair_hint``, ``phases``, ``env``, ``pins``, ``requires`` and
-    ``environment_exit_codes`` are omitted when empty, and
+    ``environment_exit_codes`` are omitted when empty, ``reruns`` when 0, and
     ``timeout_seconds`` when unset (each re-parses as its own default), so a check that never
     used them round-trips to the same minimal table. ``phases`` is the resolved list, so no
     ``phases_from`` is written. ``env`` is the merged one, values included, so no ``[env]`` is
@@ -1588,12 +1628,14 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['requires'] = list(check.requires)
     if check.environment_exit_codes:
         table['environment_exit_codes'] = list(check.environment_exit_codes)
+    if check.reruns:
+        table['reruns'] = check.reruns
     return table
 
 
 def dump_gate_spec(spec: GateSpec) -> str:
     """Serialize a gate-only spec: the schema stamp, ``[series] id``, ``[[checks]]``, and the
-    timeout when set.
+    timeout and ``[gate]`` when set.
 
     ``[governance] timeout_seconds`` is written only when it differs from the default, so
     a spec that never set it round-trips to the same minimal file. A spec whose checks
@@ -1603,6 +1645,8 @@ def dump_gate_spec(spec: GateSpec) -> str:
     data: dict[str, Any] = {'convoy_schema': CONVOY_SCHEMA, 'series': {'id': spec.id}}
     if spec.timeout_seconds != DEFAULT_GATE_TIMEOUT_SECONDS:
         data['governance'] = {'timeout_seconds': spec.timeout_seconds}
+    if spec.repeat_after_kill != DEFAULT_REPEAT_AFTER_KILL:
+        data['gate'] = {'repeat_after_kill': spec.repeat_after_kill}
     data['checks'] = [_check_table(check) for check in spec.checks]
     return tomli_w.dumps(data)
 
@@ -1685,5 +1729,7 @@ def dump_series(series: Series) -> str:
         'checks': [_check_table(check) for check in series.checks],
         'prs': [_pr_table(pr) for pr in series.prs],
     }
+    if series.repeat_after_kill != DEFAULT_REPEAT_AFTER_KILL:
+        document['gate'] = {'repeat_after_kill': series.repeat_after_kill}
 
     return tomli_w.dumps(document)

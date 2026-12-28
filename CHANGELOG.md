@@ -19,7 +19,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   command ran and failed: the implementer), `seal` (a pinned file is not as pinned: the check
   author), `environment` (a shell that cannot be started, a missing command or a listed exit
   code: the operator) and `cap` (killed by its time limit: the operator). `blocked` still means
-  any blocking check that is not green. Each check entry of the envelope, each line of
+  any blocking check that is not green. A shell that cannot be started is such a red and the next
+  check runs, where the gate ended in an error. Each check entry of the envelope, each line of
   `results.jsonl` and each check of a hook log line has `class` and, in the first two, `runs`;
   the brief envelope has `classes`; a hook log line has `left_out`, and a stop the hook lets
   through without a verdict has the `outcome` `not_judged` and a `reason`.
@@ -28,7 +29,15 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   missing one is `environment` and the command does not run. `environment_exit_codes` lists
   exit codes that mean the same. Both are read only in a file with the schema stamp. `convoy
   validate` advises each check that names no `requires`, with the advisory kind `requires`.
-
+- **(consumer-affecting) The gate repeats a killed or unsteady check.** A check a limit killed is
+  run again `[gate] repeat_after_kill` times (0 to 3, **default 1**, so a hung check now takes
+  twice its limit), and a `product` red of a check as often as its `reruns` (0 to 3, default 0),
+  where one green run makes it green. The result is that of the last run; each check entry lists
+  them in `runs`, says in `not_repeated` why a repeat did not start, and the run folder keeps
+  each output (`<NN>-<name>.run<K>.log`). Under the hook a repeat starts only when the check's
+  limit fits before the hook's deadline. `convoy run` repeats nothing. The two keys, and the
+  `[gate]` table, are read only in a file with the schema stamp; a file that already has a
+  `[gate]` table of its own is refused.
 - **(consumer-affecting) A series file may carry a schema stamp, and under it an unknown key is
   refused (CONV-B102).** `convoy_schema = 1` at the top of the file, above its first table. In a
   file with it, a name no loader reads is refused with exit 3, and the refusal names it and,

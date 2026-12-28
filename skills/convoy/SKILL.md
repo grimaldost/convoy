@@ -321,10 +321,10 @@ written, and the `series_file` / `workspace` to hand straight to `convoy_run`.
 `usage`), `series_id`, `workspace` (resolved absolute), `phases`, `partial` (true exactly
 when check names chose what ran; `outcome` and `exit_code` speak for those alone), `checks` (one
 `{name, passed, blocking, independent, phases, exit_code, timed_out, timeout_seconds,
-pin_failed, class, runs, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
+pin_failed, class, runs, not_repeated, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
 `pin_failed` (a pinned file changed, so the command did not run and the red is not about the
 work), `class` (of a red, who acts on it; `null` on a green: "The class of a red" below), `runs`
-(one object for each run of the command), `detail` (the failure tail a repair can be briefed with), and the record of what
+(one object for each run of the command), `not_repeated` (why a repeat did not start), `detail` (the failure tail a repair can be briefed with), and the record of what
 ran: `command` (the check's `run`), `definition` (a digest of its `run`, `independent`, `asset`,
 `pins` and environment names), `env_names` (the names the file set, never a value), `duration_s`
 (wall seconds, `null` for a command that did not run), `output_tail` (the labelled, bounded tails of
@@ -477,7 +477,8 @@ spec's path and hash, the workspace — so an experiment counts firings from the
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
 brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not
 narrowed). Exit codes are the hook protocol's (0 silent, 2 feedback), not convoy's. Gate
-cost: the judge runs the checks once per writing subagent stop (twice when it blocks);
+cost: the judge runs the gate once per writing subagent stop (twice when it blocks), with the
+repeats of its checks inside it;
 the messenger reuses that verdict and runs the gate itself only when no judge record
 exists for that agent and session, or the record is older than an hour; for an agent
 dispatched with `isolation: "worktree"` and no judge record it runs no gate (that tree is
@@ -608,7 +609,7 @@ at least one entry.
 | `[governance.tools]` | `implementation`, `review`, `fix` (arrays of tool names) | all three required; the per-role tool allow-list |
 | `[review]` | `blocking` (bool, optional, default `false`), `max_fix_attempts` (int) | `max_fix_attempts` bounds the repair loop (`0` = a blocking red halts immediately); `blocking` is reserved and optional — see "What blocks a merge" below |
 | `[env]` | any variable name (string values) | optional: set for every check, a check's own `env` winning; it sets and never removes |
-| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256), `requires` (optional list of programs), `environment_exit_codes` (optional list of exit codes) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
+| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256), `requires` (optional list of programs), `environment_exit_codes` (optional list of exit codes), `reruns` (optional, 0 to 3) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`) | the PR DAG |
 
 - **The schema stamp.** `convoy_schema = 1` at the top of the file, above its first table,
@@ -718,6 +719,12 @@ at least one entry.
   `requires` is missing, or the exit code is in `environment_exit_codes`: the operator), `cap`
   (killed by its time limit: the operator). Without a contract between people, each role is
   whoever runs the gate. Under `convoy run` a fix spawn is still paid for a red of any class.
+- **Repeats.** The gate runs a check a limit killed again, `[gate] repeat_after_kill` times (0 to
+  3, default 1), and a `product` red of a check as often as its `reruns` (0 to 3, default 0),
+  where one green run makes it green. `runs` lists every run. A repeat starts only in what is
+  left of the hook's deadline, or else the result says `not repeated: no time left`; `convoy
+  gate` and `convoy_gate` have no deadline, so a call may take longer than the sum of the limits.
+  `convoy run` repeats nothing. Both keys need the schema stamp.
 - **`requires`** lists the programs a check needs: `requires = ["uv", "git"]`. Each is looked up
   on the `PATH` the check runs with, and a missing one is `environment` with no run. A shell
   builtin is no program. Without it a missing program exits like any failure, so `convoy

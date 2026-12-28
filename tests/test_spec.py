@@ -2453,3 +2453,44 @@ def test_a_class_key_is_refused_in_a_file_without_the_stamp(line: str) -> None:
     text = _stamped_gate(line + '\n').replace('convoy_schema = 1\n', '')
     with pytest.raises(SpecError, match='convoy_schema'):
         load_gate_spec(text, env={})
+
+
+_GATE_TABLE = '[gate]\nrepeat_after_kill = 3\n'
+
+
+def test_a_file_states_the_repeats_of_a_killed_and_of_an_unsteady_check() -> None:
+    spec = load_gate_spec(_stamped_gate('reruns = 2\n' + _GATE_TABLE), env={})
+    assert (spec.repeat_after_kill, spec.checks[0].reruns) == (3, 2)
+    assert load_gate_spec(dump_gate_spec(spec), env={}) == spec
+    bare = load_gate_spec(_stamped_gate(''), env={})
+    assert (bare.repeat_after_kill, bare.checks[0].reruns) == (1, 0)
+    assert '[gate]' not in dump_gate_spec(bare)
+
+
+def test_a_series_keeps_its_gate_table_through_a_dump() -> None:
+    text = 'convoy_schema = 1\n' + VALID_TOML + _GATE_TABLE
+    series = load_series(text)
+    assert series.repeat_after_kill == 3
+    assert load_series(dump_series(series)) == series
+
+
+@pytest.mark.parametrize('value', ['4', '-1', 'true', '"1"', '1.5'])
+@pytest.mark.parametrize(
+    'line', ['reruns = {}\n', '[gate]\nrepeat_after_kill = {}\n'], ids=['reruns', 'repeat']
+)
+def test_a_number_of_repeats_outside_0_to_3_is_refused(line: str, value: str) -> None:
+    with pytest.raises(SpecError, match='from 0 to 3'):
+        load_gate_spec(_stamped_gate(line.format(value)), env={})
+
+
+@pytest.mark.parametrize('more', ['reruns = 1\n', _GATE_TABLE])
+def test_a_repeat_key_is_refused_in_a_file_without_the_stamp(more: str) -> None:
+    text = _stamped_gate(more).replace('convoy_schema = 1\n', '')
+    with pytest.raises(SpecError, match='convoy_schema'):
+        load_gate_spec(text, env={})
+
+
+def test_a_gate_that_is_no_table_is_refused() -> None:
+    text = 'convoy_schema = 1\ngate = 1\n' + _stamped_gate('').replace('convoy_schema = 1\n', '')
+    with pytest.raises(SpecError, match='gate'):
+        load_gate_spec(text, env={})

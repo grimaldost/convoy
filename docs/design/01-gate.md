@@ -177,7 +177,8 @@ fragment were the failure — and `detail` is what the fix loop below re-briefs 
 with, so a misleading one is expensive.
 
 A check that runs past its limit, its own `timeout_seconds` or else the file's, is killed with its
-whole process tree, and its `detail` is `timed out after <limit>s`. A gate waits for other gates
+whole process tree, and its `detail` is `timed out after <limit>s` (it may then be run again, as
+"Repeats" below says). A gate waits for other gates
 of the machine before its checks start, so that wait is not part of the limit
 ([ADR-0016](../adr/0016-one-gate-at-a-time-on-a-machine.md)). The kill can miss a process: on
 Windows one whose parent has already exited, on POSIX one that left the check's process group. On
@@ -197,6 +198,27 @@ process that sent its output elsewhere can survive too, and the `detail` is then
 so a plain timeout does not show that nothing is left. A command that exits while a process it
 started holds its output open has not ended: it is waited for until the limit and then reported
 as timed out.
+
+## Repeats
+
+A check a limit killed (class `cap`) is run again by the gate itself, up to `[gate]
+repeat_after_kill` times (0 to 3, default 1), in the slot the gate already holds: a suite that was
+killed on a busy machine says nothing about the work. A check that states `reruns` (0 to 3, default
+0) is run again the same way after a `product` red, and one green run among them makes it green for
+that gate. The two counts are separate, a red of any other class is not repeated, and each run goes
+through the isolation guard, the pins and `requires` anew. The result of a check is that of its last
+run, so `cap` means a kill after the last repeat. The envelope and the line of `results.jsonl` list
+every run, and the run folder keeps the output of each.
+
+The limits of the file count each check once, and so do `convoy validate`, the gate budget and the
+time plan of the hook. A repeat starts only in what is left: with a caller's deadline, as the hook
+has, only when the check's limit fits before it, and otherwise the result says `not repeated: no
+time left`. The check's limit is all that is looked at, so a repeat can take time that the checks
+after it need. A gate the hook does not run has no deadline, so its repeats always start, and it may
+take that much longer than the sum of its limits.
+
+The gate service asks for both kinds. `convoy run` asks for neither, so it repeats nothing
+(ADR-0011).
 
 ## Repair — fix-on-red, provenance routes the repair only
 
@@ -235,7 +257,7 @@ else.
 | `product` | the command ran to its own exit and failed | implementer |
 | `seal` | a pinned file is missing, unreadable or differs from its pin, or the asset of a held-out check went away during the gate | check author |
 | `environment` | the shell could not be started; a command the check `requires` is not on the `PATH`; or the exit code is in its `environment_exit_codes` | operator |
-| `cap` | the check was killed by its time limit | operator |
+| `cap` | the check was killed by its time limit, on its last run | operator |
 
 A role names a part and not a person: where nobody has divided the parts, each is whoever runs the
 gate. A check that is itself wrong has no class a program can assign.

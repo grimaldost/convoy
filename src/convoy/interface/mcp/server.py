@@ -523,7 +523,8 @@ async def convoy_gate(
     failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
     pins changed, so its command did not run), ``class`` (of a red, who acts on it: ``product``
     the implementer, ``seal`` the check author, ``environment`` or ``cap`` the operator; ``null``
-    on a green), ``runs`` (one object for each run of the command) and a
+    on a green), ``runs`` (one object for each run of the command: the gate repeats a check a
+    limit killed, and an unsteady one the file gives ``reruns``), ``not_repeated`` and a
     record of what ran (``command``, ``definition``, a digest of its ``run``, ``independent``,
     ``asset``, ``pins`` and environment names,
     ``env_names``, the sorted names the file set in its environment and never a value,

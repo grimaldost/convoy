@@ -957,6 +957,7 @@ def run_gate(
     recorder: GateRecorder | None = None,
     tree_facts: bool = False,
     turn: Callable[[str, Path], AbstractContextManager[Turn]] | None = None,
+    deadline: float | None = None,
 ) -> GateOutcome:
     """Select ``spec``'s checks for ``phases`` or ``names``, run them in ``workspace``, judge once.
 
@@ -1006,6 +1007,11 @@ def run_gate(
     The checks run inside *turn*, entered with the series id and the workspace after every
     refusal and after the folder is made, and before any time of the gate is taken: a wait in it
     is no part of the gate. What it raises passes through. Without one the gate runs at once.
+
+    A check a limit killed is repeated as often as ``[gate] repeat_after_kill`` says, and a
+    ``product`` red as often as the check's ``reruns``, all inside *turn*. With a *deadline*, a
+    value of ``time.monotonic()``, a repeat starts only when the check's limit fits before it.
+    A *runner* the caller brings repeats what the caller made it repeat.
     """
     selected = select_checks(spec, phases, names)
     for check in selected:
@@ -1018,7 +1024,13 @@ def run_gate(
     record_advisories = () if recorder is None else recorder.open(workspace)
     with (turn or _no_turn)(spec.id, workspace) as granted:
         gate_runner = runner or SubprocessGateRunner(
-            spec.timeout_seconds, recorder, granted.check_env, isolation_class=SEAL
+            spec.timeout_seconds,
+            recorder,
+            granted.check_env,
+            isolation_class=SEAL,
+            repeat_after_kill=spec.repeat_after_kill,
+            rerun_red=True,
+            deadline=deadline,
         )
         head = head_commit(workspace)
         watch = TreeWatch(workspace, head) if tree_facts else None
@@ -1107,8 +1119,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
     verdict, the structured failure facts (``exit_code``, ``timed_out``, ``timeout_seconds``, the
     limit it had, and ``pin_failed``, true when a pinned file is why the command did not run; the
-    ``class`` of a red, ``null`` on a green; and ``runs``, one object for each run of the command,
-    ``[]`` when it did not run) and
+    ``class`` of a red, ``null`` on a green; ``runs``, one object for each run of the command,
+    ``[]`` when it did not run; and ``not_repeated``, why a repeat that was due did not start) and
     the prose ``detail`` a repair can be briefed with, and a record of what ran: ``command``
     (the check's ``run``), ``env_names`` (the sorted names the file set in its environment, never a
     value), ``duration_s`` (wall time in seconds; ``null`` for a command that did not run),

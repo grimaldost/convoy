@@ -1009,3 +1009,32 @@ def test_a_check_that_its_class_kept_from_running_has_its_line(tmp_path: Path) -
         ('environment', None),
         ('seal', None),
     ]
+
+
+def test_each_run_of_a_repeated_check_keeps_its_output(tmp_path: Path) -> None:
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    script = workspace / 'twice.py'
+    script.write_text(
+        'import pathlib, sys\n'
+        "seen = pathlib.Path('ran').exists()\n"
+        "pathlib.Path('ran').write_text('')\n"
+        "print('second' if seen else 'first')\n"
+        'sys.exit(0 if seen else 1)\n',
+        encoding='utf-8',
+    )
+    check = Check(name='flaky', run=f'"{sys.executable}" twice.py', blocking=True, reruns=1)
+    spec = GateSpec(id='rec', checks=(check,), timeout_seconds=60)
+    recorder = gate_record.GateRecorder(tmp_path / 'log')
+
+    outcome = gate_service.run_gate(spec, workspace, recorder=recorder)
+
+    assert recorder.close() == ()
+    logs = tmp_path / 'log' / 'checks'
+    assert sorted(path.name for path in logs.iterdir()) == ['01-flaky.log', '01-flaky.run2.log']
+    assert 'first' in (logs / '01-flaky.log').read_text(encoding='utf-8')
+    assert 'second' in (logs / '01-flaky.run2.log').read_text(encoding='utf-8')
+    (result,) = outcome.verdict.results
+    assert result.output_path == str(logs / '01-flaky.run2.log')
+    (line,) = (tmp_path / 'log' / 'results.jsonl').read_text(encoding='utf-8').splitlines()
+    assert [run['passed'] for run in json.loads(line)['runs']] == [False, True]

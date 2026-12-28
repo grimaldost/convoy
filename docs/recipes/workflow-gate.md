@@ -237,7 +237,7 @@ const verdicts = tasks.map(task => {
   }
   if (last.outcome === 'blocked' && last.blocked_stop === false) {
     // The failing checks' text: `convoy gate --phase <tag> --brief` prints it as JSON, for a fix
-    // agent or, when a pinned file changed, for the operator (see "A residual red").
+    // agent or, for a red that is not the work's, for whoever it names (see "A residual red").
     return { tag: task.tag, state: 'residual red', log_line: last.line, agent_id: last.agent_id }
   }
   return { tag: task.tag, state: last.outcome, reason: last.reason || last.error, log_line: last.line }
@@ -384,7 +384,7 @@ The cases in which the agent's work is not judged:
 | The worktree's spec differs from the trusted one, or the project's spec changed since it was trusted | Refused (`spec_changed`) once, with a message addressed to the operator; on the retry the agent stops unjudged. | `spec_changed` lines in the project's `hook.log`. The messenger leg reports the refusal to an orchestrator on an `Agent` dispatch, but it did not fire for Workflow agents (Known limits). |
 | The worktree carries a spec, the project is trusted without a pin (or only through `CONVOY_TRUSTED_ROOTS`), and the project has no spec of its own | Nothing runs: nothing trusted vouches for the worktree's spec, and there is no project spec to judge it by. | An exit-0 stderr line, `convoy gate: <worktree> was not judged — ...`, which Claude Code keeps out of the model's context, and an `untrusted` line in the project's `hook.log`. |
 | The agent works in a separate repository nested in the project, not a worktree of it | The project's checkout is judged. A red only in the nested repository passes. | An exit-0 stderr line, `convoy gate: judged <project> against <spec> — not <tree> ...`; `"tree_mismatch": true` and `agent_tree` in `hook.log`; `green in another tree` in the script above. |
-| The orchestrator dispatched the agent with `isolation: "worktree"` in the `Agent` call and the judge left no record for it (for example a busy judge lock at its stop) | The messenger runs no gate: the tree it finds is the orchestrator's checkout, not the agent's worktree, and a green there would say nothing about the agent's work. | An exit-0 stderr line, `convoy gate: subagent <id> was not judged — it was worktree-isolated ...`, and a `skipped` line whose reason names the worktree-isolated dispatch in the project's `hook.log`. |
+| The orchestrator dispatched the agent with `isolation: "worktree"` in the `Agent` call and the judge left no record for it (for example the judge could not run at its stop) | The messenger runs no gate: the tree it finds is the orchestrator's checkout, not the agent's worktree, and a green there would say nothing about the agent's work. | An exit-0 stderr line, `convoy gate: subagent <id> was not judged — it was worktree-isolated ...`, and a `skipped` line whose reason names the worktree-isolated dispatch in the project's `hook.log`. |
 | The agent's definition declares the isolation (frontmatter), not the call | Not covered: the call's input does not say so, so a dispatch with no judge record is gated in the orchestrator's checkout as before. | None; a green line in `hook.log` from the messenger without a judge line for that agent is not a judgement of its worktree. |
 
 Read-only agents are not gated wherever they run (`skipped`, above).
@@ -420,9 +420,9 @@ the result it returns names the log line and the `agent_id`, and the failing che
 from running `convoy gate --phase <tag> --brief` in the project, which prints the repair brief as
 JSON on stdout. That text is what a fix agent should be given, with the same `[convoy-phase]` marker so the
 fix is judged too. One that begins with `Nothing here is for the implementer to repair` goes to the
-operator instead, or to whoever the brief names for each red, and to a fix agent only for a pinned
-file in the workspace that the brief names, when an agent changed it, to put it back. The script does not read `repair_brief` from the log because a long one is
-omitted by the Grep tool (Step 4).
+operator instead, who passes each red to the role the brief names, and to a fix agent only for a pinned
+file in the workspace that the brief names, when an agent changed it, to put it back. The script
+does not read `repair_brief` from the log because a long one is omitted by the Grep tool (Step 4).
 
 ## Known limits
 

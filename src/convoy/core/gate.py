@@ -152,8 +152,11 @@ class CheckResult:
     # green, and for the one red that only ``convoy run`` can have: an isolation that nothing
     # backs. No run telemetry field carries it.
     outcome_class: str | None = None
-    # The runs of the command, in order; empty for a check whose command did not run.
+    # The runs of the command, in order; empty for a check whose command did not run. The
+    # result is that of the last one.
     runs: tuple[CheckRun, ...] = ()
+    # Why a repeat that was due did not start; ``None`` when none was kept from starting.
+    not_repeated: str | None = None
     # Of a seal red, the pinned files that lie in the workspace and are not as pinned, as the
     # check writes them: an implementer that changed one can put it back.
     restorable: tuple[str, ...] = ()

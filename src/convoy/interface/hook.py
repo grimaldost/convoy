@@ -20,8 +20,9 @@ Two hook events, one gate, two legs:
   orchestrator's checkout, not the agent's worktree, so the messenger runs no gate, says on
   stderr (exit 0) that the agent was not judged, and logs ``skipped``. On a residual red it
   exits 2 with the brief on stderr, which Claude Code shows to the ORCHESTRATOR as feedback on
-  the completed tool call — its cue to dispatch a fix subagent. When every blocking red is a
-  failed pin, neither leg asks for a fix: the brief is the operator's. An asynchronous dispatch
+  the completed tool call — its cue to dispatch a fix subagent. When no blocking red is of
+  class ``product``, neither leg asks for a fix: each names the reds, their classes and who
+  acts. An asynchronous dispatch
   (the Agent tool's default when ``run_in_background`` is unset) returns before the subagent
   has done anything (``async_launched``); it is recorded and not gated here, and its
   subagent is still judged at its stop.
@@ -73,7 +74,8 @@ once each fire the judge, and two suites running in one tree share its caches an
 output. It holds ``.convoy/judge.lock`` from just before the gate until its log line is
 written; another waits up to :data:`JUDGE_WAIT_SECONDS`, then gives up loudly (exit 2,
 recorded as ``busy``). On the retry a lock still held lets the subagent stop, recorded as
-``busy`` with its own reason: the one stop the judge lets through without a verdict.
+``not_judged``, as is a retry whose blocking reds are none of them ``product``: the stops the
+judge lets through without a verdict, which the messenger tells the orchestrator of.
 
 Both waits come out of one time plan. A firing may wait only for what the hook timeout leaves
 after the margin, the sum of the limits of every check of the file, also when a marker scopes
@@ -83,9 +85,11 @@ spent (:func:`time_to_spare`). Of that the judge lock is left
 gets the rest. So a gate at the full budget (``gate_service.GATE_BUDGET_SECONDS``, which the
 scaffold fits and ``convoy validate`` warns past for a gate-only file) with five checks waits
 about a minute and a half for a slot, and one whose worst case fills the timeout does not wait
-at all. The judge lock orders judges. It does not make concurrent writers safe: subagents that
-edit one tree at the same time need a tree each (a worktree per agent), because each gate
-judges whatever the others have half-written.
+at all. The checks and their repeats draw on the same deadline, the timeout less the margin
+counted from the start of the firing: a plan counts each check once, and a repeat starts only
+when the check's limit still fits. The judge lock orders judges. It does not make concurrent
+writers safe: subagents that edit one tree at the same time need a tree each (a worktree per
+agent), because each gate judges whatever the others have half-written.
 
 Attestation: one JSON line per firing is appended to ``.convoy/hook.log`` under the
 project root, or a worktree's anchor (the scaffold gitignores it): the leg, the event, the
@@ -470,14 +474,21 @@ class Waits(Protocol):
         """The judge lock at *lock*; ``JudgeBusyError`` when another firing keeps it."""
         ...
 
+    def deadline(self) -> float | None:
+        """The ``time.monotonic()`` by which the firing has to end; ``None`` for no limit."""
+        ...
+
 
 class _NoWaits:
-    """For :func:`decide` alone, which takes neither."""
+    """For :func:`decide` alone, which takes neither and has no deadline."""
 
     def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
         return nullcontext(Turn())
 
     def judge(self, spec: GateSpec, lock: Path) -> None:
+        return None
+
+    def deadline(self) -> float | None:
         return None
 
 
@@ -491,6 +502,9 @@ class _FiringWaits:
         self._env = env
         self._held = held
         self._began = time.monotonic()
+
+    def deadline(self) -> float:
+        return self._began + HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS
 
     def _spare(self, spec: GateSpec) -> float:
         spent = time.monotonic() - self._began
@@ -588,7 +602,7 @@ def _gate(
                 started = time.monotonic()
                 yield granted
 
-        outcome = run_gate(spec, workspace, phases, turn=turn)
+        outcome = run_gate(spec, workspace, phases, turn=turn, deadline=waits.deadline())
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError) as exc:
         return _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
     except JudgeBusyError as exc:
@@ -1143,7 +1157,7 @@ def run_hook(raw: bytes, env: Mapping[str, str]) -> int:
     and holds the tree's judge lock from just before the gate until its log line is written,
     so two firings never gate one tree at once. One that waits out :func:`slot_wait_seconds`
     runs its gate without a slot. One that waits out :func:`judge_wait_seconds` is answered as
-    a gate that could not run, recorded as ``busy``.
+    a gate that could not run, recorded as ``busy`` (on the judge's retry, as ``not_judged``).
     """
     payload = parse_event(raw)
     if isinstance(payload, str):
