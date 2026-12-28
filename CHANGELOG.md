@@ -25,7 +25,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   the brief envelope has `classes`; a hook log line has `left_out`, and a stop the hook lets
   through without a verdict has the `outcome` `not_judged` and a `reason`.
 - **(consumer-affecting) A check may list what it needs.** `requires` lists programs, looked up
-  on the `PATH` the check runs with before it runs, on every caller, `convoy run` included: a
+  before it runs on the `PATH` it runs with (on Windows by its `PATHEXT`), on every caller,
+  `convoy run` included: a
   missing one is `environment` and the command does not run. `environment_exit_codes` lists
   exit codes that mean the same, and refuses a 0, which is a green. Both are read only in a file with the schema stamp. `convoy
   validate` advises each check that names no `requires`, with the advisory kind `requires`.

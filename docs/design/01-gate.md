@@ -270,8 +270,8 @@ shell, so a program that is not installed does not fail to start: it exits 127 u
 under `cmd.exe`, the code of an ordinary failure, and a script of the product that was deleted exits
 the same way. A check therefore lists in `requires` the programs it needs. Before the run each is
 looked up on the `PATH` the check will run with, a relative folder of it read from the workspace (on
-Windows the workspace is looked in first, as `cmd.exe` does), and a missing one is `environment`
-with no run. A builtin of a shell is no program. A workspace that is gone is no class but a usage
+Windows the workspace is looked in first, as `cmd.exe` does, and the extensions tried are those of
+the check's `PATHEXT`), and a missing one is `environment` with no run. A builtin of a shell is no program. A workspace that is gone is no class but a usage
 refusal. `convoy validate` gives an advisory for a check that names no `requires`.
 
 `repair_brief` lists the `product` reds to repair and, apart from them, the reds of every other

@@ -896,6 +896,29 @@ def test_a_command_with_a_nul_is_a_shell_that_cannot_be_started(tmp_path: Path) 
     assert following.passed is True
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows finds a program by PATHEXT')
+def test_a_required_command_is_found_by_the_pathext_the_check_runs_with(tmp_path: Path) -> None:
+    tools = tmp_path / 'tools'
+    _tool(tools, 'zz-batch')
+    (tools / 'zz-made-up.zzext').write_text('', encoding='utf-8')
+
+    def needs(name: str, command: str, pathext: str) -> Check:
+        env = {'PATH': str(tools), 'PATHEXT': pathext}
+        return replace(_check(name, 'exit 0'), requires=(command,), env=env)
+
+    checks = [
+        needs('its-extension', 'zz-made-up', '.ZZEXT'),
+        needs('written-whole', 'zz-made-up.zzext', '.ZZEXT'),
+        needs('not-its-extension', 'zz-batch', '.ZZEXT'),
+        # With none in the environment of the check, the names are looked up as convoy does.
+        needs('none', 'zz-batch', ''),
+    ]
+
+    results = SubprocessGateRunner().run(tmp_path, checks)
+
+    assert [result.outcome_class for result in results] == [None, None, 'environment', None]
+
+
 def test_a_workspace_that_is_gone_is_no_class(tmp_path: Path) -> None:
     with pytest.raises(OSError):
         SubprocessGateRunner().run(tmp_path / 'gone', [_check('ok', 'exit 0')])

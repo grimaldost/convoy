@@ -730,7 +730,8 @@ at least one entry.
   cannot be started) leaves the result of the run before it, and `not_repeated` says why.
   `convoy run` repeats nothing. Both keys need the schema stamp.
 - **`requires`** lists the programs a check needs: `requires = ["uv", "git"]`. Each is looked up
-  on the `PATH` the check runs with, and a missing one is `environment` with no run. A shell
+  on the `PATH` the check runs with (on Windows by its `PATHEXT`), and a missing one is
+  `environment` with no run. A shell
   builtin is no program. Without it a missing program exits like any failure, so `convoy
   validate` advises each check that has none.
   **`environment_exit_codes`** is a list of exit codes that mean the command could not run

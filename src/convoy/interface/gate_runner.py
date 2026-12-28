@@ -109,14 +109,18 @@ def _missing_commands(
     """Those of *commands* that are no program on the ``PATH`` of *env*, as a shell there looks.
 
     A relative folder of the ``PATH`` is read from *workspace*, where the check runs, and on
-    Windows that folder is looked in first, as ``cmd.exe`` does. A command written with a folder
-    is looked for there alone. A builtin of a shell is no program, so it is missing.
+    Windows that folder is looked in first, as ``cmd.exe`` does, and the extensions are those of
+    the ``PATHEXT`` of *env*. A command written with a folder is looked for there alone. A builtin
+    of a shell is no program, so it is missing.
     """
     root = Path(os.path.abspath(workspace))
     path = next(
         (value for name, value in env.items() if (name.upper() if windows else name) == 'PATH'),
         os.defpath,
     )
+    pathext = ''
+    if windows:
+        pathext = next((value for name, value in env.items() if name.upper() == 'PATHEXT'), '')
     folders = [
         root / entry.strip('"') if windows else root / entry for entry in path.split(os.pathsep)
     ]
@@ -127,9 +131,25 @@ def _missing_commands(
         written_with_a_folder = bool(os.path.dirname(command))
         places = [root / command] if written_with_a_folder else [f / command for f in folders]
         # Each with its folder, so that nothing is looked for on convoy's own PATH or beside it.
-        if not any(shutil.which(str(place)) for place in places):
+        if not any(_is_program(str(place), pathext) for place in places):
             missing.append(command)
     return missing
+
+
+def _is_program(place: str, pathext: str) -> bool:
+    """Whether a shell finds a program at *place*, a path with its folder.
+
+    Under a *pathext*, a ``PATHEXT`` of Windows, the name is tried with each extension of it, and
+    as written when it ends in one. Under an empty one ``shutil.which`` decides, which reads the
+    ``PATHEXT`` of convoy itself.
+    """
+    extensions = [extension.rstrip('.') for extension in pathext.split(';') if extension]
+    if not extensions:
+        return shutil.which(place) is not None
+    names = [place + extension for extension in extensions]
+    if place.upper().endswith(tuple(extension.upper() for extension in extensions)):
+        names.append(place)
+    return any(os.path.isfile(name) for name in names)
 
 
 class GateRunner(Protocol):
