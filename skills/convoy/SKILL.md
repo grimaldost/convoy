@@ -606,9 +606,11 @@ at least one entry.
 
 - **The schema stamp.** `convoy_schema = 1` at the top of the file, above its first table,
   makes convoy refuse a key it does not read, and reserves `[extra]` for what another tool keeps
-  in the file. Without the stamp such a key is told in an advisory and changes nothing. A
-  top-level `check` table (`[[checks]]` misspelt) is refused either way by the gate and by
-  `validate`. `convoy_init` writes the stamp.
+  in the file. Without the stamp, `convoy gate` and `convoy validate` tell such a key and it
+  changes nothing; `convoy run` does not tell it, except that it refuses an unknown key of
+  `[governance]`, as `validate` of a full series does. An `extra` at the top level is refused
+  without the stamp by all of them. A top-level `check` table (`[[checks]]` misspelt) is refused
+  either way by the gate and by `validate`. `convoy_init` writes the stamp.
 - **`model` vs `tier`, and where the lineup comes from.** Resolution order, strongest
   first: an explicit `model` (an API model id); the `[governance.tier_models]`
   table **this series carries**; then convoy's built-in table. The first two live in the

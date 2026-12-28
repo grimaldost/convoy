@@ -9,7 +9,9 @@ rejected. Anything touching the filesystem (do ``[paths]`` exist, is an independ
 check's asset out-of-tree) lives elsewhere.
 
 A file may carry a schema stamp, the top-level ``convoy_schema``. In one that does, a name no
-loader reads is refused; in one that does not, it is told in an advisory.
+loader reads is refused. In one that does not, ``convoy gate`` and ``convoy validate`` tell it in
+an advisory and the run says nothing of it, except that it refuses an unknown key of
+``[governance]``.
 """
 
 import difflib
@@ -51,8 +53,8 @@ EFFORT_LEVELS = frozenset({'low', 'medium', 'high', 'xhigh', 'max'})
 # repair bound stays ``[review].max_fix_attempts`` (02-formats.md).
 _FORBIDDEN_PR_KEYS = ('budget', 'budgets')
 
-# Every key ``_parse_governance`` reads. A ``[governance]`` table carrying anything else
-# is REJECTED rather than ignored: a spec written against a newer convoy would otherwise
+# Every key ``_parse_governance`` reads. The run REJECTS a ``[governance]`` table carrying
+# anything else rather than ignoring it: a spec written against a newer convoy would otherwise
 # load, have the unread key dropped, and run on whatever the built-in floor resolves --
 # a wrong run with plausible telemetry and no signal anywhere. An allow-list rather than
 # a blocklist, because the failure is always the key nobody thought to forbid.
@@ -107,8 +109,9 @@ _KNOWN_ROLE_KEYS = frozenset({'implementation', 'review', 'fix'})
 
 # The keys of every table of the series file that has a fixed set of them, by what the
 # documentation calls the table; '' is the top level. In a file with the stamp a loader refuses
-# any other key of a table it reads, and in one without it tells it in an advisory
-# (``_unread_keys``). The names inside ``[env]``, a check's ``env`` and ``pins``,
+# any other key of a table it reads. In one without it such a key is told in an advisory
+# (``_unread_keys``), ``[governance]`` apart for the run, which refuses it. The names inside
+# ``[env]``, a check's ``env`` and ``pins``,
 # ``tier_models`` and ``[extra]`` are the author's, so they are not here. A key added to a
 # loader is added here and to the lists of docs/design/02-formats.md, which
 # tests/test_documented_keys.py compares.
@@ -317,9 +320,9 @@ class GateSpec:
     id: str
     checks: tuple[Check, ...]
     timeout_seconds: int
-    # Top-level names and check keys convoy does not read, and ``env`` under ``[series]``
-    # (``unread_key_advisories``); with ``phases_from``, look-alike phases too. Remarks about the
-    # text, not part of the gate, so two specs that gate alike are equal.
+    # In a file without the stamp, the names convoy does not read in the tables the gate reads
+    # (``unread_key_advisories``); with ``phases_from``, stamp or not, look-alike phases too.
+    # Remarks about the text, not part of the gate, so two specs that gate alike are equal.
     advisories: tuple[Advisory, ...] = field(default=(), compare=False)
     # The ``[[prs]].phase`` tags, when a check carries ``phases_from``; empty otherwise. The gate
     # knows them beside the tags its checks list (``core.gate.known_phases``). Outside equality
@@ -1442,12 +1445,13 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     """Parse TOML *text* into the subset a gate-only invocation needs.
 
     Accepts a full series.toml unchanged — ``[[checks]]``, ``[env]`` and ``[governance]
-    timeout_seconds`` are read, every *orchestration* field is ignored — and equally a
+    timeout_seconds`` are read, the value of every *orchestration* field is ignored — and equally a
     minimal file carrying only ``[series] id`` and ``[[checks]]``. One exception: when a
     check carries ``phases_from``, the ``id``, ``phase`` and ``depends_on`` of each
     ``[[prs]]`` table are read to resolve it, and the phases are kept as
     ``GateSpec.pr_phases``. A fault of that graph is then refused here, and so is a check
-    that lists a tag no ``[[prs]]`` declares. Without the key, ``[[prs]]`` is not looked at.
+    that lists a tag no ``[[prs]]`` declares. Without the key, the values of ``[[prs]]`` are not
+    read; the names of its keys are checked all the same.
 
     The check tables go through the same parser as :func:`load_series`, so a check means
     exactly the same thing to ``gate`` as to ``run``. Raises ``SpecError`` on any invalid input,

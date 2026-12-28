@@ -425,9 +425,9 @@ def validate(
     exit ``3``, never a gate's pass, in the series loader's words, or in the gate loader's when
     that one refuses a file with ``[[checks]]`` and neither ``[branches]`` nor ``[[prs]]``.
     Without that guard the gate loader, which ignores ``[branches]``, ``[paths]`` and
-    ``[review]`` and reads ``[[prs]]`` only for ``phases_from``, would validate any series that
-    had quietly lost one. So a checks-only file whose check carries ``phases_from`` needs
-    ``[[prs]]`` and is judged here as a series, although ``convoy gate`` runs it.
+    ``[review]`` and reads the values of ``[[prs]]`` only for ``phases_from``, would validate any
+    series that had quietly lost one. So a checks-only file whose check carries ``phases_from``
+    needs ``[[prs]]`` and is judged here as a series, although ``convoy gate`` runs it.
     """
     text = _read_or_exit(series_file)
     # Asked first: the run's loader says nothing of such a table in a file without the stamp,
@@ -660,8 +660,11 @@ def gate(
     governed run applies after every PR. ``series_file`` may be a full series.toml or a
     minimal file carrying only ``[series] id`` and ``[[checks]]``.
 
-    A top-level name or check key convoy does not read, or ``env`` under ``[series]``, is told on
-    stderr, before the checks, and in the envelope's ``advisories``; it changes no verdict.
+    In a file without the schema stamp, a name convoy does not read in the tables the gate reads
+    (the top level, ``[series]``, ``[governance]``, ``[[checks]]``, ``[[prs]]``) is told on
+    stderr, before the checks, and in the envelope's ``advisories``; it changes no verdict. In a
+    file with the stamp such a name is refused (usage). A top-level ``check`` table is refused
+    either way.
 
     ``--check`` runs the named checks alone, with the guards and refusals of the whole
     gate. The envelope then says ``partial: true``, and plain output says so on stderr:

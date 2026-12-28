@@ -28,10 +28,11 @@ PR-sized tasks plus the governance and gate that apply to them.
 **Names convoy does not read.** In a file with the schema stamp (below) such a name is
 refused. In a file without it, a top-level key or table that is not in the table above, or a
 key that convoy does not read in one of those tables, is not refused for that: a file that is
-accepted otherwise loads and runs as if it were absent. A required table under a mistyped name
-and under no right one (`[gouvernance]` for `[governance]` in a series) is refused as missing,
-with no suggestion. `convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in
-an advisory of kind `spec`, with the nearest known name when one is close. The gate tells those
+accepted otherwise loads and runs as if it were absent. A top-level `extra` is not such a name:
+it ships with the stamp, and is refused without it (below). A required table under a mistyped
+name and under no right one (`[gouvernance]` for `[governance]` in a series) is refused as
+missing, with no suggestion. `convoy gate`, `convoy_gate` and `convoy validate` tell each unread
+name in an advisory of kind `spec`, with the nearest known name when one is close. The gate tells those
 of the top level, `[series]`, `[governance]`, each `[[checks]]` table and each `[[prs]]` table;
 `convoy validate` of a series tells them in `[branches]`, `[paths]`, `[review]`,
 `[governance.budgets]` and `[governance.tools]` too, which the gate does not read. The gate
@@ -150,7 +151,8 @@ Per-PR governance follows four rules:
   `[[prs]].phase` or the file has no `[[prs]]` (the message gives the declared phases and, for a
   PR's `id`, that PR's phase), and when a later table's phase is blank. A gate-only load reads
   the `id`, `phase` and `depends_on` of `[[prs]]` for a file that carries `phases_from` (a table
-  without `depends_on` depends on nothing), and otherwise does not look at them. The key
+  without `depends_on` depends on nothing), and otherwise does not read their values; the names
+  of their keys are still checked. The key
   therefore needs `[[prs]]`, and `convoy validate` then judges the file as a full series,
   although `convoy gate` runs it.
 - **The gate knows the phases of `[[prs]]` in a file with `phases_from`.** Beside the tags the
@@ -161,7 +163,8 @@ Per-PR governance follows four rules:
   spaces around a tag. The refusal of a phase nobody declares gives each phase in quotes and,
   for one that is not plain ASCII, the escaped form too, `'mаx' ('m\u0430x')`, because letters
   of two alphabets can look alike.
-  Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
+  Without `phases_from` only the tags the checks list are known, and the values of `[[prs]]`
+  are not read, although the names of its keys are still checked. A
   dumped file holds no `phases_from`, so it no longer declares the others. Phases of
   `[[prs]]` that differ only in case or in spaces at their ends are different phases; in a file
   with the key, the gate's envelope and `convoy validate` name them, and their PRs, in a `spec`
