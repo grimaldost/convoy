@@ -9,6 +9,7 @@ the same way the gate runner's own tests do.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1596,20 +1597,34 @@ def test_without_phases_from_the_prs_declare_nothing_to_the_gate(tmp_path: Path)
 # --- a table convoy does not read, beside the one it does ---------------------------------
 
 
-def test_a_check_table_beside_checks_is_named_and_not_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize('top', ['', 'convoy_schema = 1'], ids=['unstamped', 'stamped'])
+def test_a_check_table_beside_checks_is_refused_before_any_check_runs(
+    tmp_path: Path, top: str
+) -> None:
     marker = tmp_path / 'ran'
-    tables = [('[[checks]]', 'suite', 'exit 0'), ('[[check]]', 'lint', _touch(marker))]
-    text = '[series]\nid = "mixed"\n' + ''.join(
+    tables = [('[[checks]]', 'suite', _touch(marker)), ('[[check]]', 'lint', _touch(marker))]
+    text = f'{top}\n[series]\nid = "mixed"\n' + ''.join(
         f"{table}\nname = \"{name}\"\nrun = '''{run}'''\nblocking = true\n"
         for table, name, run in tables
+    )
+
+    with pytest.raises(SpecError, match=re.escape('[[checks]]')):
+        load_gate_spec(text)
+
+    assert not marker.exists()
+
+
+def test_an_unstamped_file_with_unknown_names_keeps_its_verdict(tmp_path: Path) -> None:
+    text = (
+        '[series]\nid = "old"\n[[checks]]\nname = "suite"\nrun = "exit 1"\nblocking = true\n'
+        'blockng = true\n[governance]\ntimeout_second = 5\n[notes]\n'
     )
     spec = load_gate_spec(text)
 
     envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
 
-    assert [check['name'] for check in envelope['checks']] == ['suite']
-    assert envelope['outcome'] == 'completed'
-    assert not marker.exists()
-    [told] = [a for a in envelope['advisories'] if a['kind'] == 'spec']
-    assert "'check'" in told['message']
-    assert "did you mean 'checks'?" in told['message']
+    assert (envelope['outcome'], envelope['exit_code']) == ('blocked', EXIT_BLOCKED)
+    told = [a['message'] for a in envelope['advisories'] if a['kind'] == 'spec']
+    assert len(told) == 3
+    for name, message in zip(('notes', 'timeout_second', 'blockng'), told, strict=True):
+        assert repr(name) in message

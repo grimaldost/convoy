@@ -3202,3 +3202,67 @@ def test_the_help_of_brief_says_what_the_brief_envelope_leaves_out() -> None:
     [brief] = [option for option in gate_command.params if option.name == 'brief']
 
     assert 'neither the phases nor the counts' in brief.help
+
+
+# --- the schema stamp and a top-level check table ------------------------------------------
+
+_LINT = '\n[[check]]\nname = "lint"\nrun = "x"\nblocking = true\n'
+
+
+@pytest.mark.parametrize('header', ['[[check]]', '[check]'])
+@pytest.mark.parametrize('top', ['', 'convoy_schema = 1\n'], ids=['unstamped', 'stamped'])
+@pytest.mark.parametrize(
+    'shape',
+    ['series', 'series without checks', 'gate', 'gate without checks', 'checks and prs'],
+)
+def test_validate_refuses_a_top_level_check_table_and_names_checks(
+    tmp_path: Path, header: str, top: str, shape: str
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    series = _series_toml(prompts, outputs)
+    gate = _gate_toml(_gate_check('suite', _GATE_OK))
+    text = {
+        'series': series,
+        'series without checks': series.replace('[[checks]]', '[[others]]'),
+        'gate': gate,
+        'gate without checks': '[series]\nid = "none"\n',
+        'checks and prs': gate + '[[prs]]\nid = "p"\n',
+    }[shape]
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(top + text + _LINT.replace('[[check]]', header), encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert result.stdout == ''
+    assert '[[checks]]' in result.stderr and "'check'" in result.stderr
+
+
+@pytest.mark.parametrize('command', ['validate', 'gate'])
+def test_a_stamped_gate_file_with_a_misspelt_key_is_a_usage_refusal(
+    tmp_path: Path, command: str
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    check = _gate_check('suite', _GATE_OK) + '\nblockng = true'
+    series_file.write_text('convoy_schema = 1\n' + _gate_toml(check), encoding='utf-8')
+
+    result = runner.invoke(cli.app, [command, str(series_file), '-w', str(tmp_path)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert "'blockng'" in result.stderr and "did you mean 'blocking'?" in result.stderr
+
+
+def test_validate_refuses_a_stamped_series_with_a_key_the_run_does_not_read(
+    tmp_path: Path,
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    series_file = tmp_path / 'series.toml'
+    text = 'convoy_schema = 1\n' + _series_toml(prompts, outputs)
+    series_file.write_text(text.replace('[review]', '[review]\ncolour = 1'), encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert '[review]' in result.stderr and "'colour'" in result.stderr
