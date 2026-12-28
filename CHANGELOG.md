@@ -19,9 +19,11 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   refused (CONV-B102).** `convoy_schema = 1` at the top of the file, above its first table. In a
   file with it, a name no loader reads is refused with exit 3, and the refusal names it and,
   when one is close, the key it was likely meant to be. `[extra]` is reserved in such a file:
-  convoy never reads it, so another tool keeps what it needs there. A newer stamp than the
-  engine reads is refused, naming both. `machine.toml` may carry the stamp too, and nothing
-  written there refuses a gate. `convoy init` and `convoy gate --init` write it.
+  convoy never reads it, so another tool keeps what it needs there, and an `extra` that is not a
+  table is refused. A newer stamp than the engine reads is refused, naming both. A stamp written
+  under `[series]` is no stamp, and is told, or refused beside a real one, with the place where
+  it is read. `machine.toml` may carry the stamp too, and nothing written there refuses a gate.
+  `convoy init` and `convoy gate --init` write it.
 - **The keys of the series file are listed in `docs/design/02-formats.md`** as settings,
   declarations and structural keys, with their values and defaults, and a test holds the lists to
   the loader.
@@ -40,8 +42,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   role tables as well. No verdict or exit code changes for a file without the stamp.
 - **What this release can refuse in a file that loaded before.** Without the stamp, only a file
   with a top-level `check` table (a hook whose file holds one judges nothing until the file is
-  corrected and trusted again) and one with an `[extra]` table of its own, which is refused with
-  the instruction to add the stamp. A file that already uses, for something of its own, a name
+  corrected and trusted again) and one with a top-level `extra` of its own, an `[extra]` table
+  included, which is refused with the instruction to add the stamp. A file that already uses,
+  for something of its own, a name
   that later work on the gate takes (`[gate]`, `[policy]`, `[roles]`, `[harness]`, `[loop]`,
   `[requirements]`, or a check key such as `covers`) is refused from the release that adds the
   name; a file that adds the stamp moves tables of its own under `[extra]`. The keys that shipped

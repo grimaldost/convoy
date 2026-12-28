@@ -298,15 +298,19 @@ carries it:
   and `[branches]`, `[paths]`, `[review]`, `[governance.budgets]` and `[governance.tools]`. The
   refusal names the key, the one it was likely meant to be when one is close, and the known ones.
 - `[extra]` is reserved: convoy never reads it, and another tool keeps what it needs there. A
-  table of your own that is in the file already moves under it.
+  table of your own that is in the file already moves under it. An `extra` that is not a table
+  is refused.
 - The names inside `[env]`, a check's `env` and `pins`, and `[governance] tier_models` are the
   author's, and none of them is unknown.
 
 A file with a newer stamp than the engine reads is refused, and the message names both. A file
 without a stamp loads as before, with the advisories above. A key that ships with the stamp or
 after it (`[extra]` so far) is refused there, with the instruction to add the stamp: an old file
-keeps working, and a new key is never dropped in silence. `convoy init` and `convoy gate --init`
-write the stamp. `machine.toml` may carry it too; nothing written there refuses a gate.
+keeps working, and a new key is never dropped in silence. A `convoy_schema` written under
+`[series]` is no stamp: convoy reads it only at the top of the file, above the first table, and
+says so in the advisory, or in the refusal of a file that has a real one too. `convoy init` and
+`convoy gate --init` write the stamp. `machine.toml` may carry it too; nothing written there
+refuses a gate.
 
 The three lists below name every key of the series file, with the values it takes and the
 default convoy applies; `tests/test_documented_keys.py` holds them to the loader. A key of a

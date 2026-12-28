@@ -2152,8 +2152,8 @@ def test_a_stamped_series_refuses_an_unknown_key_in_every_table_the_run_reads(ta
 
 @pytest.mark.parametrize(
     'tail',
-    ['[extra]\nowner = "me"', '[extra.deep]\nx = 1', '[[extra.list]]\nx = 1'],
-    ids=['table', 'table in it', 'array in it'],
+    ['[extra]\nowner = "me"', '[extra.deep]\nx = 1', '[[extra.list]]\nx = 1', '[[extra]]\nx = 1'],
+    ids=['table', 'table in it', 'array in it', 'array of tables'],
 )
 @pytest.mark.parametrize(
     ('load', 'base'),
@@ -2164,6 +2164,38 @@ def test_a_stamped_file_keeps_another_tool_s_tables_under_extra(
     load: Callable[[str], object], base: str, tail: str
 ) -> None:
     assert load(f'{_STAMP}\n{base}\n{tail}\n') == load(base)
+
+
+@pytest.mark.parametrize('value', ['5', '"text"', 'true', '[]', '[1]'])
+@pytest.mark.parametrize(
+    ('load', 'base'),
+    [(load_gate_spec, _gate_file()), (load_series, VALID_TOML)],
+    ids=['gate', 'series'],
+)
+def test_a_stamped_file_refuses_an_extra_that_is_not_a_table(
+    load: Callable[[str], object], base: str, value: str
+) -> None:
+    with pytest.raises(SpecError, match=re.escape('[extra] is a table')):
+        load(f'{_STAMP}\nextra = {value}\n{base}')
+
+
+_STAMP_PLACE = 'convoy reads the stamp only at the top of the file, above the first table'
+
+
+def test_a_stamp_under_series_of_an_unstamped_file_is_told_where_it_is_read() -> None:
+    text = _gate_file().replace('id = "unread"', f'id = "unread"\n{_STAMP}')
+    [line] = _told(text, 'convoy_schema')
+    assert line.startswith('[series]: ')
+    assert _STAMP_PLACE in line
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+def test_a_stamp_under_series_of_a_stamped_file_is_refused_with_where_it_is_read(
+    load: Callable[[str], object],
+) -> None:
+    text = f'{_STAMP}\n{VALID_TOML}'.replace('version = "1"', f'version = "1"\n{_STAMP}')
+    with pytest.raises(SpecError, match=f"'convoy_schema'.*{_STAMP_PLACE}"):
+        load(text)
 
 
 def test_the_names_a_file_s_author_chooses_are_not_unknown_in_a_stamped_file() -> None:

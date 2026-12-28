@@ -71,6 +71,8 @@ _KNOWN_GOVERNANCE_KEYS = frozenset(
 
 # The newest schema stamp, the top-level ``convoy_schema``, that this engine reads.
 CONVOY_SCHEMA = 1
+# What a stamp written under [series] is told: there it reads as one and is none.
+_STAMP_PLACE = 'convoy reads the stamp only at the top of the file, above the first table'
 
 _KNOWN_TOP_LEVEL_KEYS = frozenset(
     {
@@ -713,10 +715,18 @@ def _refuse_by_the_stamp(data: Mapping[str, Any], read: frozenset[str]) -> None:
     # Before the unknown names, so that the reason names [[checks]].
     if fault := _check_table_fault(data):
         raise SpecError(fault)
+    if 'extra' in data and not _is_table(data['extra']):
+        # The value stays out of the message: it is another tool's, and may be a secret.
+        raise SpecError(
+            'top level: [extra] is a table, where another tool keeps what it needs; got '
+            f'{type(data["extra"]).__name__}'
+        )
     for label, where, table in _tables(data, read):
         hint = ''
         if not label:
             hint = ' A table of another tool goes under [extra].'
+        elif label == '[series]' and 'convoy_schema' in table:
+            hint = f' Here {_STAMP_PLACE}.'
         elif label == '[series]' and 'env' in table:
             hint = ' Variables go in the top-level [env] table or in the env of a [[checks]] table.'
         elif label == '[[prs]]':
@@ -1365,6 +1375,9 @@ def _unread_keys(data: Mapping[str, Any], read: frozenset[str]) -> tuple[Advisor
                     "convoy does not read the key 'env' there: it reads the top-level [env] "
                     'table and the env of a [[checks]] table'
                 )
+                found.append(Advisory(kind='spec', where=where, message=message))
+            elif label == '[series]' and name == 'convoy_schema':
+                message = f"convoy does not read the key 'convoy_schema' there: {_STAMP_PLACE}"
                 found.append(Advisory(kind='spec', where=where, message=message))
             elif name not in _KNOWN_KEYS[label]:
                 what = 'key'
