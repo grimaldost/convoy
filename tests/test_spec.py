@@ -2396,3 +2396,20 @@ def test_a_file_nested_too_deep_has_no_fault_to_tell_before_the_loaders() -> Non
     nested = 'zz = ' + '[' * 3000 + ']' * 3000
 
     assert spec_module.gate_file_fault(_gate_file(top=nested)) == ''
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+@pytest.mark.parametrize(
+    ('line', 'hint'),
+    [(_STAMP, _STAMP_PLACE), ('env = { A = "1" }', 'Variables go in the top-level [env] table')],
+    ids=['stamp', 'env'],
+)
+def test_a_hint_of_a_series_key_is_given_only_when_that_key_is_the_one_refused(
+    load: Callable[[str], object], line: str, hint: str
+) -> None:
+    """Of two unknown keys the first by name is the one refused, here ``colour``."""
+    text = f'{_STAMP}\n{VALID_TOML}'.replace('version = "1"', f'version = "1"\ncolour = 1\n{line}')
+    with pytest.raises(SpecError) as refused:
+        load(text)
+    assert "'colour'" in str(refused.value)
+    assert hint not in str(refused.value)

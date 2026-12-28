@@ -75,6 +75,13 @@ _KNOWN_GOVERNANCE_KEYS = frozenset(
 CONVOY_SCHEMA = 1
 # What a stamp written under [series] is told: there it reads as one and is none.
 _STAMP_PLACE = 'convoy reads the stamp only at the top of the file, above the first table'
+# What the refusal of a key of [series] adds, when that key is the one refused.
+_SERIES_HINTS: Mapping[str, str] = MappingProxyType(
+    {
+        'convoy_schema': f' Here {_STAMP_PLACE}.',
+        'env': ' Variables go in the top-level [env] table or in the env of a [[checks]] table.',
+    }
+)
 
 _KNOWN_TOP_LEVEL_KEYS = frozenset(
     {
@@ -606,9 +613,16 @@ def _nearest(name: str, known: frozenset[str]) -> str | None:
 
 
 def _reject_unknown_keys(
-    data: Mapping[str, Any], known: frozenset[str], where: str, hint: str = ''
+    data: Mapping[str, Any],
+    known: frozenset[str],
+    where: str,
+    hint: str = '',
+    hints: Mapping[str, str] | None = None,
 ) -> None:
-    """Raise on any key outside ``known``. See :data:`_KNOWN_GOVERNANCE_KEYS`."""
+    """Raise on any key outside ``known``. See :data:`_KNOWN_GOVERNANCE_KEYS`.
+
+    *hint* ends the message; *hints* holds what is added for a key when it is the one named.
+    """
     for name in sorted(k for k in data if k not in known):
         near = _nearest(str(name), known)
         meant = f'; did you mean {near!r}?' if near else ''
@@ -617,6 +631,7 @@ def _reject_unknown_keys(
             f'(known: {", ".join(sorted(known))}). '
             'Convoy rejects rather than ignores it: a key this engine does not read '
             f'would otherwise change nothing while the author believes it did.{hint}'
+            f'{(hints or {}).get(name, "")}'
         )
 
 
@@ -734,13 +749,10 @@ def _refuse_by_the_stamp(data: Mapping[str, Any], read: frozenset[str]) -> None:
         hint = ''
         if not label:
             hint = ' A table of another tool goes under [extra].'
-        elif label == '[series]' and 'convoy_schema' in table:
-            hint = f' Here {_STAMP_PLACE}.'
-        elif label == '[series]' and 'env' in table:
-            hint = ' Variables go in the top-level [env] table or in the env of a [[checks]] table.'
         elif label == '[[prs]]':
             _refuse_a_budget(table, where)
-        _reject_unknown_keys(table, _KNOWN_KEYS[label], where, hint)
+        hints = _SERIES_HINTS if label == '[series]' else None
+        _reject_unknown_keys(table, _KNOWN_KEYS[label], where, hint, hints)
 
 
 def _parse_tier_models(data: Mapping[str, Any], where: str) -> dict[str, str]:
