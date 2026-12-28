@@ -2228,7 +2228,7 @@ def test_a_key_that_ships_with_the_stamp_is_refused_in_a_file_without_it(
 def test_a_later_key_registered_with_the_stamp_is_refused_in_a_file_without_it(
     load: Callable[[str], object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What a section that adds a key does: a known name and an entry of the register."""
+    """What adding a later key takes: a known name and an entry of the register."""
     known = dict(spec_module._KNOWN_KEYS)
     known['[[checks]]'] = known['[[checks]]'] | {'later'}
     monkeypatch.setattr(spec_module, '_KNOWN_KEYS', known)
