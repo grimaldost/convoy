@@ -3303,3 +3303,38 @@ def test_trust_refuses_a_gate_file_with_a_check_table_and_pins_nothing(
     assert result.exit_code == EXIT_USAGE
     assert '[[checks]]' in result.stderr
     assert not (home / 'hook-trust.toml').exists()
+
+
+@pytest.mark.parametrize('table', ['', _LINT], ids=['stamp alone', 'with a check table'])
+def test_trust_refuses_a_gate_file_with_a_newer_stamp_and_pins_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    project = tmp_path / 'proj'
+    spec = _project_spec(project, _gate_check('suite', _GATE_OK), table)
+    newer = CONVOY_SCHEMA + 1
+    spec.write_text(f'convoy_schema = {newer}\n{spec.read_text(encoding="utf-8")}', 'utf-8')
+
+    result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert f'convoy_schema = {newer}' in result.stderr
+    assert f'up to {CONVOY_SCHEMA}' in result.stderr
+    assert not (home / 'hook-trust.toml').exists()
+
+
+def test_trust_pins_a_gate_file_nested_too_deep_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    project = tmp_path / 'proj'
+    spec = _project_spec(project, _gate_check('suite', _GATE_OK))
+    nested = 'zz = ' + '[' * 3000 + ']' * 3000
+    spec.write_text(f'{nested}\n{spec.read_text(encoding="utf-8")}', 'utf-8')
+
+    result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
+
+    assert result.exit_code == EXIT_OK, repr(result.exception)
+    assert (home / 'hook-trust.toml').exists()

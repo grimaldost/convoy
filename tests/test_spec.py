@@ -2390,3 +2390,9 @@ def test_a_top_level_key_named_check_is_not_a_table() -> None:
 )
 def test_a_dump_carries_the_stamp(dumped: str) -> None:
     assert tomllib.loads(dumped)['convoy_schema'] == spec_module.CONVOY_SCHEMA
+
+
+def test_a_file_nested_too_deep_has_no_fault_to_tell_before_the_loaders() -> None:
+    nested = 'zz = ' + '[' * 3000 + ']' * 3000
+
+    assert spec_module.gate_file_fault(_gate_file(top=nested)) == ''

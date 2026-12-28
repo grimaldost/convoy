@@ -631,13 +631,18 @@ def stamp_fault(value: object) -> str:
     return f'{stamp} is newer than this convoy reads (up to {CONVOY_SCHEMA}); upgrade convoy'
 
 
+def _stamp_refusal(data: Mapping[str, Any]) -> str:
+    """What a loader says of a stamp in *data* that this engine cannot read; else ``''``."""
+    if 'convoy_schema' in data and (fault := stamp_fault(data['convoy_schema'])):
+        return f'series.toml: {fault}'
+    return ''
+
+
 def _has_stamp(data: Mapping[str, Any]) -> bool:
     """Whether *data* carries the schema stamp; a stamp this engine cannot read is refused."""
-    if 'convoy_schema' not in data:
-        return False
-    if fault := stamp_fault(data['convoy_schema']):
-        raise SpecError(f'series.toml: {fault}')
-    return True
+    if fault := _stamp_refusal(data):
+        raise SpecError(fault)
+    return 'convoy_schema' in data
 
 
 def _is_table(value: object) -> bool:
@@ -658,20 +663,18 @@ def _check_table_fault(data: Mapping[str, Any]) -> str:
     )
 
 
-def check_table_fault(text: str) -> str:
-    """What the gate says of a top-level ``check`` table in *text*; ``''`` when it has none.
+def gate_file_fault(text: str) -> str:
+    """Why a gate refuses *text* for its stamp, else for a top-level ``check`` table; else ``''``.
 
-    For a command that reads a gate file with the run's loader, which says nothing of one in a
-    file without the stamp, and for one that arms the hook. ``''`` too for a text that is no TOML
-    or whose stamp this convoy cannot read, so that the loader that follows gives its reason.
+    For ``validate``, whose run's loader says nothing of such a table in a file without the
+    stamp, and for ``--trust``, which loads nothing. The stamp comes first, in the words of a
+    loader. ``''`` too for a text that is no TOML, or one nested too deep to be read.
     """
     try:
         data = tomllib.loads(text)
-    except ValueError:
+    except ValueError, RecursionError:
         return ''
-    if 'convoy_schema' in data and stamp_fault(data['convoy_schema']):
-        return ''
-    return _check_table_fault(data)
+    return _stamp_refusal(data) or _check_table_fault(data)
 
 
 def _tables(

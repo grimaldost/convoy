@@ -306,7 +306,8 @@ carries it:
 - The names inside `[env]`, a check's `env` and `pins`, and `[governance] tier_models` are the
   author's, and none of them is unknown.
 
-A file with a newer stamp than the engine reads is refused, and the message names both. A file
+A file with a newer stamp than the engine reads is refused, and the message names both; `convoy
+gate --trust` refuses it too, as any stamp convoy cannot read, and pins nothing. A file
 without a stamp loads as before, with the advisories above. A key that ships with the stamp or
 after it (`[extra]` so far) is refused there, with the instruction to add the stamp: an old file
 keeps working, and a new key is never dropped in silence. A `convoy_schema` written under

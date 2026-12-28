@@ -20,7 +20,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   file with it, a name no loader reads is refused with exit 3, and the refusal names it and,
   when one is close, the key it was likely meant to be. `[extra]` is reserved in such a file:
   convoy never reads it, so another tool keeps what it needs there, and an `extra` that is not a
-  table is refused. A newer stamp than the engine reads is refused, naming both. A stamp written
+  table is refused. A newer stamp than the engine reads is refused, naming both, and `convoy
+  gate --trust` pins nothing for a stamp it cannot read. A stamp written
   under `[series]` is no stamp, and is told, or refused beside a real one, with the place where
   it is read. `machine.toml` may carry the stamp too, and nothing written there refuses a gate.
   `convoy init` and `convoy gate --init` write it.

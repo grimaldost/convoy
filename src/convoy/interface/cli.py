@@ -20,7 +20,7 @@ from convoy.core.spec import (
     GateSpec,
     Series,
     SpecError,
-    check_table_fault,
+    gate_file_fault,
     load_gate_spec,
     load_series,
     lookalike_phase_advisories,
@@ -430,9 +430,9 @@ def validate(
     needs ``[[prs]]`` and is judged here as a series, although ``convoy gate`` runs it.
     """
     text = _read_or_exit(series_file)
-    # Asked first: the run's loader says nothing of such a table in a file without the stamp,
+    # Asked first: the run's loader says nothing of a check table in a file without the stamp,
     # and for a file with no [[checks]] it would give its own reason.
-    if fault := check_table_fault(text):
+    if fault := gate_file_fault(text):
         say(fault)
         raise typer.Exit(EXIT_USAGE)
     try:
@@ -725,7 +725,7 @@ def gate(
             )
             raise typer.Exit(EXIT_USAGE)
         # The hook would refuse such a file at every firing, so it is not armed with it.
-        if fault := check_table_fault(_read_or_exit(found)):
+        if fault := gate_file_fault(_read_or_exit(found)):
             say(fault)
             raise typer.Exit(EXIT_USAGE)
         root = gate_root(found, target)
