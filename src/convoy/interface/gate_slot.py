@@ -49,6 +49,7 @@ from typing import Any
 
 from convoy.core.advisory import Advisory
 from convoy.core.gate import GateUsageError
+from convoy.core.spec import stamp_fault
 from convoy.interface.file_lock import is_gone, open_file, release, remove, try_lock
 
 # The settings of one process. They win over the machine's file.
@@ -59,6 +60,7 @@ RUN_ENV = 'CONVOY_GATE_RUN'
 
 MACHINE_FILE = 'machine.toml'
 _TABLE = 'gate'
+_STAMP_KEY = 'convoy_schema'
 _SLOTS_KEY = 'slots'
 _WAIT_KEY = 'wait_seconds'
 _KEYS = (_SLOTS_KEY, _WAIT_KEY)
@@ -166,7 +168,12 @@ def _machine_file(path: Path) -> tuple[dict[str, int], tuple[Advisory, ...]]:
         return {}, ()
     except (OSError, ValueError, RecursionError) as exc:
         return {}, (_about_the_file(path, f'cannot be read, so it counts as absent: {exc}'),)
-    advisories = [_unread(path, 'top level', name, (_TABLE,)) for name in data if name != _TABLE]
+    top = (_TABLE, _STAMP_KEY)
+    advisories = [_unread(path, 'top level', name, top) for name in data if name not in top]
+    # The values of a file with a stamp this convoy cannot read are still taken: nothing
+    # written in this file refuses a gate.
+    if _STAMP_KEY in data and (wrong := stamp_fault(data[_STAMP_KEY])):
+        advisories.append(_about_the_file(path, wrong))
     table = data.get(_TABLE, {})
     if not isinstance(table, dict):
         advisories.append(

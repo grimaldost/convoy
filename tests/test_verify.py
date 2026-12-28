@@ -1085,3 +1085,14 @@ def test_an_acceptance_file_that_cannot_be_read_is_refused(
         *('--results', str(project.results), '--accepted', str(path)),
     ]
     _refused(base, said, 'spec' if content is not None else 'filesystem')
+
+
+def test_verify_refuses_a_series_file_with_a_top_level_check_table(project: Project) -> None:
+    project.gate('one')
+    project.write_series(project.check('a'), "[[check]]\nname = 'lint'\nrun = 'x'\n")
+
+    done = project.verify()
+
+    assert done.exit_code == 3, done.output
+    assert done.stdout.strip() == 'usage'
+    assert '[[checks]]' in done.stderr

@@ -2408,3 +2408,17 @@ def test_a_marker_with_two_covered_phases_runs_the_checks_of_both(tmp_path: Path
     assert [check['name'] for check in result.record['checks']] == ['one', 'two']
     assert result.record['phases'] == ['a', 'b']
     assert result.exit_code == HOOK_EXIT_SILENT
+
+
+def test_the_hook_judges_nothing_by_a_file_with_a_top_level_check_table(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    marker = tmp_path / 'ran'
+    run = f'{_PY_QUOTED} -c "open({marker.as_posix()!r}, \'w\')"'
+    _project(root, _check('suite', run), '[[check]]\nname = "lint"\nrun = "x"\n')
+
+    result = decide(_payload(root), _env_trusting(tmp_path, root))
+
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'could not run' in result.stderr and '[[checks]]' in result.stderr
+    assert result.record is not None and result.record['outcome'] == 'usage'
+    assert not marker.exists()

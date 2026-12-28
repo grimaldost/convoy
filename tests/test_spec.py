@@ -961,11 +961,34 @@ def test_a_key_with_a_line_break_in_it_is_told_on_one_line() -> None:
     assert '\n' not in line
 
 
-def test_keys_inside_governance_series_and_prs_are_not_told() -> None:
+def test_keys_inside_governance_series_and_prs_are_told() -> None:
     text = _gate_file(
         tail='[governance]\ncolour = 1\n\n[[prs]]\ncolour = 1',
     ).replace('id = "unread"', 'id = "unread"\ncolour = 1')
-    assert _told(text, 'colour') == []
+    assert [line.split(':')[0] for line in _told(text, 'colour')] == [
+        '[series]',
+        '[governance]',
+        '[[prs]][0]',
+    ]
+
+
+def test_the_series_loader_s_other_tables_are_told_for_a_series() -> None:
+    """The gate does not read them, so it does not speak of them."""
+    text = VALID_TOML
+    tables = ('branches', 'paths', 'review', 'governance.budgets', 'governance.tools')
+    for table in tables:
+        text = text.replace(f'[{table}]\n', f'[{table}]\ncolour = 1\n')
+
+    told = spec_module.unread_key_advisories(text)
+
+    assert [advisory.where for advisory in told] == [
+        '[branches]',
+        '[paths]',
+        '[governance.budgets]',
+        '[governance.tools]',
+        '[review]',
+    ]
+    assert load_gate_spec(text).advisories == ()
 
 
 def test_the_names_either_loader_reads_are_not_told() -> None:
@@ -2079,3 +2102,314 @@ def test_a_check_that_does_not_block_refuses_no_follower(load: Callable[[str], o
     )
 
     assert load(text).checks[0].phases == ('b',)
+
+
+# --- the schema stamp ---------------------------------------------------------------------
+
+_STAMP = 'convoy_schema = 1'
+
+# (what goes into the check, what goes after it, the unknown name, the key it was meant to be)
+_DEFECTS = [
+    pytest.param(
+        '', '[governance]\ntimeout_second = 5', 'timeout_second', 'timeout_seconds', id='governance'
+    ),
+    pytest.param('blockng = true', '', 'blockng', 'blocking', id='check'),
+    pytest.param(
+        '', '[gouvernance]\ntimeout_seconds = 5', 'gouvernance', 'governance', id='top-level table'
+    ),
+    pytest.param('', '[[prs]]\nphse = "a"', 'phse', 'phase', id='prs'),
+]
+
+
+@pytest.mark.parametrize(('check', 'tail', 'name', 'near'), _DEFECTS)
+def test_a_stamped_gate_file_refuses_an_unknown_name_and_says_the_nearest(
+    check: str, tail: str, name: str, near: str
+) -> None:
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(_gate_file(top=_STAMP, check=check, tail=tail))
+    assert repr(name) in str(refused.value)
+    assert f'did you mean {near!r}?' in str(refused.value)
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+def test_a_stamped_file_refuses_an_unknown_key_under_series(load: Callable[[str], object]) -> None:
+    text = f'{_STAMP}\n{VALID_TOML}'.replace('version = "1"', 'version = "1"\nversio = "2"')
+    with pytest.raises(SpecError, match="'versio'.*did you mean 'version'"):
+        load(text)
+
+
+@pytest.mark.parametrize(
+    'table',
+    ['branches', 'paths', 'review', 'governance', 'governance.budgets', 'governance.tools'],
+)
+def test_a_stamped_series_refuses_an_unknown_key_in_every_table_the_run_reads(table: str) -> None:
+    text = f'{_STAMP}\n{VALID_TOML}'.replace(f'[{table}]\n', f'[{table}]\ncolour = 1\n')
+    with pytest.raises(SpecError) as refused:
+        load_series(text)
+    assert f'[{table}]' in str(refused.value)
+    assert "'colour'" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    'tail',
+    ['[extra]\nowner = "me"', '[extra.deep]\nx = 1', '[[extra.list]]\nx = 1', '[[extra]]\nx = 1'],
+    ids=['table', 'table in it', 'array in it', 'array of tables'],
+)
+@pytest.mark.parametrize(
+    ('load', 'base'),
+    [(load_gate_spec, _gate_file()), (load_series, VALID_TOML)],
+    ids=['gate', 'series'],
+)
+def test_a_stamped_file_keeps_another_tool_s_tables_under_extra(
+    load: Callable[[str], object], base: str, tail: str
+) -> None:
+    assert load(f'{_STAMP}\n{base}\n{tail}\n') == load(base)
+
+
+@pytest.mark.parametrize('value', ['5', '"text"', 'true', '[]', '[1]'])
+@pytest.mark.parametrize(
+    ('load', 'base'),
+    [(load_gate_spec, _gate_file()), (load_series, VALID_TOML)],
+    ids=['gate', 'series'],
+)
+def test_a_stamped_file_refuses_an_extra_that_is_not_a_table(
+    load: Callable[[str], object], base: str, value: str
+) -> None:
+    with pytest.raises(SpecError, match=re.escape('[extra] is a table')):
+        load(f'{_STAMP}\nextra = {value}\n{base}')
+
+
+_STAMP_PLACE = 'convoy reads the stamp only at the top of the file, above the first table'
+
+
+def test_a_stamp_under_series_of_an_unstamped_file_is_told_where_it_is_read() -> None:
+    text = _gate_file().replace('id = "unread"', f'id = "unread"\n{_STAMP}')
+    [line] = _told(text, 'convoy_schema')
+    assert line.startswith('[series]: ')
+    assert _STAMP_PLACE in line
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+def test_a_stamp_under_series_of_a_stamped_file_is_refused_with_where_it_is_read(
+    load: Callable[[str], object],
+) -> None:
+    text = f'{_STAMP}\n{VALID_TOML}'.replace('version = "1"', f'version = "1"\n{_STAMP}')
+    with pytest.raises(SpecError, match=f"'convoy_schema'.*{_STAMP_PLACE}"):
+        load(text)
+
+
+def test_the_names_a_file_s_author_chooses_are_not_unknown_in_a_stamped_file() -> None:
+    digest = '0' * 64
+    check = f'env = {{ ANY_NAME = "1" }}\npins = {{ "held.py" = "{digest}" }}'
+    text = _gate_file(top=f'{_STAMP}\n[env]\nANOTHER = "2"', check=check)
+    assert load_gate_spec(text).advisories == ()
+    series = VALID_TOML.replace(
+        'timeout_seconds = 1800', 'timeout_seconds = 1800\ntier_models = { mine = "m" }'
+    )
+    load_series(f'{_STAMP}\n{series}')
+
+
+def test_an_unstamped_gate_file_with_the_three_defects_loads_with_three_advisories() -> None:
+    text = _gate_file(
+        check='blockng = true',
+        tail='[governance]\ntimeout_second = 5\n\n[notes]\nowner = "me"',
+    )
+    spec = load_gate_spec(text)
+
+    assert spec == load_gate_spec(_gate_file())
+    assert [advisory.kind for advisory in spec.advisories] == ['spec', 'spec', 'spec']
+    for advisory, name in zip(spec.advisories, ('notes', 'timeout_second', 'blockng'), strict=True):
+        assert repr(name) in advisory.message
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+def test_a_file_with_a_newer_stamp_is_refused_with_both_versions(
+    load: Callable[[str], object],
+) -> None:
+    newer = spec_module.CONVOY_SCHEMA + 1
+    with pytest.raises(SpecError) as refused:
+        load(f'convoy_schema = {newer}\nanything = 1\n{VALID_TOML}')
+    assert f'convoy_schema = {newer}' in str(refused.value)
+    assert f'up to {spec_module.CONVOY_SCHEMA}' in str(refused.value)
+
+
+@pytest.mark.parametrize('value', ['0', '-1', 'true', '"1"', '1.0'])
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+def test_a_stamp_that_is_no_version_is_refused(load: Callable[[str], object], value: str) -> None:
+    with pytest.raises(SpecError, match='convoy_schema'):
+        load(f'convoy_schema = {value}\n{VALID_TOML}')
+
+
+@pytest.mark.parametrize(
+    ('load', 'base'),
+    [(load_gate_spec, _gate_file()), (load_series, VALID_TOML)],
+    ids=['gate', 'series'],
+)
+def test_a_key_that_ships_with_the_stamp_is_refused_in_a_file_without_it(
+    load: Callable[[str], object], base: str
+) -> None:
+    with pytest.raises(SpecError) as refused:
+        load(f'{base}\n[extra]\nx = 1\n')
+    assert "'extra'" in str(refused.value)
+    assert f'add the top-level key convoy_schema = {spec_module.CONVOY_SCHEMA}' in str(
+        refused.value
+    )
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+def test_a_later_key_registered_with_the_stamp_is_refused_in_a_file_without_it(
+    load: Callable[[str], object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What adding a later key takes: a known name and an entry of the register."""
+    known = dict(spec_module._KNOWN_KEYS)
+    known['[[checks]]'] = known['[[checks]]'] | {'later'}
+    monkeypatch.setattr(spec_module, '_KNOWN_KEYS', known)
+    monkeypatch.setattr(
+        spec_module, '_STAMPED_KEYS', spec_module._STAMPED_KEYS | {('[[checks]]', 'later')}
+    )
+    text = VALID_TOML.replace('name = "suite"', 'name = "suite"\nlater = 1')
+
+    with pytest.raises(SpecError, match="'later'.*convoy_schema = 1"):
+        load(text)
+    load(f'{_STAMP}\n{text}')
+
+
+# Every key a file without the stamp may hold. The list is closed: see the test below.
+# convoy_schema is the stamp itself.
+_KEYS_WITHOUT_THE_STAMP = {
+    ('', 'convoy_schema'),
+    ('', 'series'),
+    ('', 'branches'),
+    ('', 'paths'),
+    ('', 'governance'),
+    ('', 'review'),
+    ('', 'env'),
+    ('', 'checks'),
+    ('', 'prs'),
+    ('[series]', 'id'),
+    ('[series]', 'version'),
+    ('[series]', 'spec_path'),
+    ('[series]', 'spec_sha256'),
+    ('[branches]', 'base'),
+    ('[branches]', 'integration'),
+    ('[paths]', 'prompts'),
+    ('[paths]', 'outputs'),
+    ('[governance]', 'effort'),
+    ('[governance]', 'permission_mode'),
+    ('[governance]', 'timeout_seconds'),
+    ('[governance]', 'budgets'),
+    ('[governance]', 'tools'),
+    ('[governance]', 'model'),
+    ('[governance]', 'tier'),
+    ('[governance]', 'tier_models'),
+    ('[governance.budgets]', 'implementation'),
+    ('[governance.budgets]', 'review'),
+    ('[governance.budgets]', 'fix'),
+    ('[governance.tools]', 'implementation'),
+    ('[governance.tools]', 'review'),
+    ('[governance.tools]', 'fix'),
+    ('[review]', 'blocking'),
+    ('[review]', 'max_fix_attempts'),
+    ('[[checks]]', 'name'),
+    ('[[checks]]', 'run'),
+    ('[[checks]]', 'blocking'),
+    ('[[checks]]', 'independent'),
+    ('[[checks]]', 'asset'),
+    ('[[checks]]', 'repair_hint'),
+    ('[[checks]]', 'phases'),
+    ('[[checks]]', 'phases_from'),
+    ('[[checks]]', 'env'),
+    ('[[checks]]', 'timeout_seconds'),
+    ('[[checks]]', 'pins'),
+    ('[[prs]]', 'id'),
+    ('[[prs]]', 'branch'),
+    ('[[prs]]', 'prompt'),
+    ('[[prs]]', 'phase'),
+    ('[[prs]]', 'depends_on'),
+    ('[[prs]]', 'model'),
+    ('[[prs]]', 'tier'),
+    ('[[prs]]', 'effort'),
+}
+
+
+def test_no_key_is_added_to_what_a_file_without_the_stamp_may_hold() -> None:
+    known = {(table, name) for table, names in spec_module._KNOWN_KEYS.items() for name in names}
+    held = known - spec_module._STAMPED_KEYS
+
+    assert held == _KEYS_WITHOUT_THE_STAMP, (
+        f'{sorted(held ^ _KEYS_WITHOUT_THE_STAMP)}: a new key goes in _STAMPED_KEYS of '
+        'core/spec.py, so that a file without the stamp refuses it, and never in this list'
+    )
+
+
+_CHECK_TABLE = 'name = "lint"\nrun = "x"\nblocking = true'
+
+
+@pytest.mark.parametrize('header', ['[[check]]', '[check]'])
+@pytest.mark.parametrize('top', ['', _STAMP], ids=['unstamped', 'stamped'])
+@pytest.mark.parametrize(
+    'base',
+    [
+        _gate_file(),
+        '[series]\nid = "none"\n',
+        _gate_file(tail='[[prs]]\nid = "p"'),
+        '[series]\nid = "none"\n[[prs]]\nid = "p"\n',
+        '',
+    ],
+    ids=['beside checks', 'alone', 'with prs', 'alone with prs', 'nothing else'],
+)
+def test_the_gate_refuses_a_top_level_check_table_and_names_checks(
+    header: str, top: str, base: str
+) -> None:
+    with pytest.raises(SpecError, match=re.escape('[[checks]]')) as refused:
+        load_gate_spec(f'{top}\n{base}\n{header}\n{_CHECK_TABLE}\n')
+    assert "'check'" in str(refused.value)
+
+
+@pytest.mark.parametrize('header', ['[[check]]', '[check]'])
+def test_the_run_neither_refuses_nor_tells_a_check_table_without_the_stamp(header: str) -> None:
+    text = f'{VALID_TOML}\n{header}\n{_CHECK_TABLE}\n'
+    assert load_series(text) == load_series(VALID_TOML)
+
+
+@pytest.mark.parametrize('header', ['[[check]]', '[check]'])
+def test_the_run_refuses_a_check_table_in_a_stamped_file(header: str) -> None:
+    with pytest.raises(SpecError, match=re.escape('[[checks]]')):
+        load_series(f'{_STAMP}\n{VALID_TOML}\n{header}\n{_CHECK_TABLE}\n')
+
+
+def test_a_top_level_key_named_check_is_not_a_table() -> None:
+    [line] = _told(_gate_file(top='check = 1'), 'check')
+    assert 'top-level key' in line
+
+
+@pytest.mark.parametrize(
+    'dumped',
+    [dump_gate_spec(load_gate_spec(_gate_file())), dump_series(load_series(VALID_TOML))],
+    ids=['gate', 'series'],
+)
+def test_a_dump_carries_the_stamp(dumped: str) -> None:
+    assert tomllib.loads(dumped)['convoy_schema'] == spec_module.CONVOY_SCHEMA
+
+
+def test_a_file_nested_too_deep_has_no_fault_to_tell_before_the_loaders() -> None:
+    nested = 'zz = ' + '[' * 3000 + ']' * 3000
+
+    assert spec_module.gate_file_fault(_gate_file(top=nested)) == ''
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+@pytest.mark.parametrize(
+    ('line', 'hint'),
+    [(_STAMP, _STAMP_PLACE), ('env = { A = "1" }', 'Variables go in the top-level [env] table')],
+    ids=['stamp', 'env'],
+)
+def test_a_hint_of_a_series_key_is_given_only_when_that_key_is_the_one_refused(
+    load: Callable[[str], object], line: str, hint: str
+) -> None:
+    """Of two unknown keys the first by name is the one refused, here ``colour``."""
+    text = f'{_STAMP}\n{VALID_TOML}'.replace('version = "1"', f'version = "1"\ncolour = 1\n{line}')
+    with pytest.raises(SpecError) as refused:
+        load(text)
+    assert "'colour'" in str(refused.value)
+    assert hint not in str(refused.value)

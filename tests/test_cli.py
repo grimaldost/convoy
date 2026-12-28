@@ -31,7 +31,7 @@ from typer.testing import CliRunner, Result
 import convoy.interface.cli as cli
 from convoy import __version__
 from convoy.core.governance import GovernanceError
-from convoy.core.spec import SpecError, load_gate_spec, load_series
+from convoy.core.spec import CONVOY_SCHEMA, SpecError, load_gate_spec, load_series
 from convoy.interface.drivers.headless import (
     EXIT_BLOCKED,
     EXIT_BUDGET,
@@ -3202,3 +3202,139 @@ def test_the_help_of_brief_says_what_the_brief_envelope_leaves_out() -> None:
     [brief] = [option for option in gate_command.params if option.name == 'brief']
 
     assert 'neither the phases nor the counts' in brief.help
+
+
+# --- the schema stamp and a top-level check table ------------------------------------------
+
+_LINT = '\n[[check]]\nname = "lint"\nrun = "x"\nblocking = true\n'
+
+
+@pytest.mark.parametrize('header', ['[[check]]', '[check]'])
+@pytest.mark.parametrize('top', ['', 'convoy_schema = 1\n'], ids=['unstamped', 'stamped'])
+@pytest.mark.parametrize(
+    'shape',
+    ['series', 'series without checks', 'gate', 'gate without checks', 'checks and prs'],
+)
+def test_validate_refuses_a_top_level_check_table_and_names_checks(
+    tmp_path: Path, header: str, top: str, shape: str
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    series = _series_toml(prompts, outputs)
+    gate = _gate_toml(_gate_check('suite', _GATE_OK))
+    text = {
+        'series': series,
+        'series without checks': series.replace('[[checks]]', '[[others]]'),
+        'gate': gate,
+        'gate without checks': '[series]\nid = "none"\n',
+        'checks and prs': gate + '[[prs]]\nid = "p"\n',
+    }[shape]
+    series_file = tmp_path / 'series.toml'
+    series_file.write_text(top + text + _LINT.replace('[[check]]', header), encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert result.stdout == ''
+    assert '[[checks]]' in result.stderr and "'check'" in result.stderr
+
+
+@pytest.mark.parametrize('command', ['validate', 'gate'])
+def test_a_stamped_gate_file_with_a_misspelt_key_is_a_usage_refusal(
+    tmp_path: Path, command: str
+) -> None:
+    series_file = tmp_path / 'gate.toml'
+    check = _gate_check('suite', _GATE_OK) + '\nblockng = true'
+    series_file.write_text('convoy_schema = 1\n' + _gate_toml(check), encoding='utf-8')
+
+    result = runner.invoke(cli.app, [command, str(series_file), '-w', str(tmp_path)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert "'blockng'" in result.stderr and "did you mean 'blocking'?" in result.stderr
+
+
+def test_validate_refuses_a_stamped_series_with_a_key_the_run_does_not_read(
+    tmp_path: Path,
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    series_file = tmp_path / 'series.toml'
+    text = 'convoy_schema = 1\n' + _series_toml(prompts, outputs)
+    series_file.write_text(text.replace('[review]', '[review]\ncolour = 1'), encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert '[review]' in result.stderr and "'colour'" in result.stderr
+
+
+@pytest.mark.parametrize('shape', ['series', 'gate'])
+def test_validate_names_both_versions_of_a_newer_stamp_beside_a_check_table(
+    tmp_path: Path, shape: str
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it')
+    text = {
+        'series': _series_toml(prompts, outputs),
+        'gate': _gate_toml(_gate_check('suite', _GATE_OK)),
+    }[shape]
+    series_file = tmp_path / 'series.toml'
+    newer = CONVOY_SCHEMA + 1
+    series_file.write_text(f'convoy_schema = {newer}\n{text}{_LINT}', encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert f'convoy_schema = {newer}' in result.stderr
+    assert f'up to {CONVOY_SCHEMA}' in result.stderr
+
+
+@pytest.mark.parametrize('header', ['[[check]]', '[check]'])
+def test_trust_refuses_a_gate_file_with_a_check_table_and_pins_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, header: str
+) -> None:
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    project = tmp_path / 'proj'
+    _project_spec(project, _gate_check('suite', _GATE_OK), _LINT.replace('[[check]]', header))
+
+    result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert '[[checks]]' in result.stderr
+    assert not (home / 'hook-trust.toml').exists()
+
+
+@pytest.mark.parametrize('table', ['', _LINT], ids=['stamp alone', 'with a check table'])
+def test_trust_refuses_a_gate_file_with_a_newer_stamp_and_pins_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    project = tmp_path / 'proj'
+    spec = _project_spec(project, _gate_check('suite', _GATE_OK), table)
+    newer = CONVOY_SCHEMA + 1
+    spec.write_text(f'convoy_schema = {newer}\n{spec.read_text(encoding="utf-8")}', 'utf-8')
+
+    result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
+
+    assert result.exit_code == EXIT_USAGE
+    assert f'convoy_schema = {newer}' in result.stderr
+    assert f'up to {CONVOY_SCHEMA}' in result.stderr
+    assert not (home / 'hook-trust.toml').exists()
+
+
+def test_trust_pins_a_gate_file_nested_too_deep_without_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    project = tmp_path / 'proj'
+    spec = _project_spec(project, _gate_check('suite', _GATE_OK))
+    nested = 'zz = ' + '[' * 3000 + ']' * 3000
+    spec.write_text(f'{nested}\n{spec.read_text(encoding="utf-8")}', 'utf-8')
+
+    result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
+
+    assert result.exit_code == EXIT_OK, repr(result.exception)
+    assert (home / 'hook-trust.toml').exists()

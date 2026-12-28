@@ -13,6 +13,45 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ## [Unreleased]
 
+### Added
+
+- **(consumer-affecting) A series file may carry a schema stamp, and under it an unknown key is
+  refused (CONV-B102).** `convoy_schema = 1` at the top of the file, above its first table. In a
+  file with it, a name no loader reads is refused with exit 3, and the refusal names it and,
+  when one is close, the key it was likely meant to be. `[extra]` is reserved in such a file:
+  convoy never reads it, so another tool keeps what it needs there, and an `extra` that is not a
+  table is refused. A newer stamp than the engine reads is refused, naming both, and `convoy
+  gate --trust` pins nothing for a stamp it cannot read. A stamp written
+  under `[series]` is no stamp, and is told, or refused beside a real one, with the place where
+  it is read. `machine.toml` may carry the stamp too, and nothing written there refuses a gate.
+  `convoy init` and `convoy gate --init` write it.
+- **The keys of the series file are listed in `docs/design/02-formats.md`** as settings,
+  declarations and structural keys, with their values and defaults, and a test holds the lists to
+  the loader.
+
+### Changed
+
+- **(consumer-affecting) A top-level `check` table is refused (CONV-B102).** Written `[[check]]`
+  or `[check]`, it is `[[checks]]` misspelt: the checks in it did not run while the gate was
+  green, and 0.21.0 only told it. `convoy gate`, `convoy gate --trust`, `convoy_gate`, `convoy
+  verify` and `convoy validate` now refuse the file, stamp or no stamp, and name `[[checks]]`;
+  `--trust` pins nothing, and the hook judges nothing by it. `convoy run` neither refuses nor
+  tells it in a file without the stamp.
+- **(consumer-affecting) More unread keys are told (CONV-B102).** Since 0.21.0 an unread key
+  inside `[governance]`, `[series]` or `[[prs]]` got no advisory; the gate now tells them, and
+  `convoy validate` of a series tells those of `[branches]`, `[paths]`, `[review]` and the two
+  role tables as well. No verdict or exit code changes for a file without the stamp.
+- **What this release can refuse in a file that loaded before.** Without the stamp, only a file
+  with a top-level `check` table (a hook whose file holds one judges nothing until the file is
+  corrected and trusted again) and one with a top-level `extra` of its own, an `[extra]` table
+  included, which is refused with the instruction to add the stamp. A file that already uses,
+  for something of its own, a name
+  that later work on the gate takes (`[gate]`, `[policy]`, `[roles]`, `[harness]`, `[loop]`,
+  `[requirements]`, or a check key such as `covers`) is refused from the release that adds the
+  name; a file that adds the stamp moves tables of its own under `[extra]`. The keys that shipped
+  before the stamp stay known to a file without it: `[env]`, and on a check `phases_from`, `env`,
+  `timeout_seconds` and `pins`.
+
 ## [0.21.0] - 2026-12-27
 
 **Minor**, by the test in `docs/design/02-formats.md`: twelve entries below carry

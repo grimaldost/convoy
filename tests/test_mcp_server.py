@@ -1683,3 +1683,14 @@ def test_convoy_gate_says_what_leaving_a_pr_out_on_purpose_costs(tmp_path: Path)
 
     assert result['outcome'] == 'usage'
     assert "the gate then forgets that PR's phase" in result['error']
+
+
+def test_convoy_gate_refuses_a_top_level_check_table(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    text = _gate_only_toml() + '\n[[check]]\nname = "lint"\nrun = "x"\nblocking = true\n'
+    series_file.write_text(text, encoding='utf-8')
+
+    result = asyncio.run(srv.convoy_gate(str(tmp_path), str(series_file)))
+
+    assert (result['outcome'], result['exit_code']) == ('usage', 3)
+    assert '[[checks]]' in result['error']

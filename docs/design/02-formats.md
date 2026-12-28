@@ -25,14 +25,18 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
-**Names convoy does not read.** A top-level key or table that is not in the table above, or
-a key of a `[[checks]]` table that is not, is not refused for that: a file that is accepted
-otherwise loads and runs as if it were absent. A required table under a mistyped name and under
-no right one (`[[check]]` with no `[[checks]]`, or `[gouvernance]` for `[governance]` in a
-series) is refused as missing, with no suggestion; a `[[check]]` beside `[[checks]]` is not run.
-`convoy gate`, `convoy_gate` and `convoy validate` tell each unread name in an advisory
-of kind `spec`, with the nearest known name when one is close. The gate envelope lists them
-before its `shell` advisories, `convoy gate`
+**Names convoy does not read.** In a file with the schema stamp (below) such a name is
+refused. In a file without it, a top-level key or table that is not in the table above, or a
+key that convoy does not read in one of those tables, is not refused for that: a file that is
+accepted otherwise loads and runs as if it were absent. A top-level `extra` is not such a name:
+it ships with the stamp, and is refused without it (below). A required table under a mistyped
+name and under no right one (`[gouvernance]` for `[governance]` in a series) is refused as
+missing, with no suggestion. `convoy gate`, `convoy_gate` and `convoy validate` tell each unread
+name in an advisory of kind `spec`, with the nearest known name when one is close. The gate tells those
+of the top level, `[series]`, `[governance]`, each `[[checks]]` table and each `[[prs]]` table;
+`convoy validate` of a series tells them in `[branches]`, `[paths]`, `[review]`,
+`[governance.budgets]` and `[governance.tools]` too, which the gate does not read. The gate
+envelope lists them before its `shell` advisories, `convoy gate`
 and `convoy validate` print them on stderr, and they change no verdict and no exit code.
 The brief envelope, the hook's output and a run's report do not carry them, and neither does a
 refusal, whose usage envelope has no advisories. So a check that says `phase = "core"` where
@@ -41,15 +45,21 @@ alone when nothing else makes the phase known: `convoy gate` has named the key o
 `convoy_gate` names it nowhere. The phase is known when another check lists it, or when
 `[[prs]]` declares it in a file with `phases_from`; the gate then runs, the misspelt check with
 it since it is unscoped, and names the key in its advisories. An `env` written inside
-`[series]` gets one, which says where it is read. Other keys inside `[series]`, `[branches]`,
-`[paths]`, `[governance]`, `[review]` and `[[prs]]` get no such advisory. Under
-`[governance]`, a full series with an unknown key is refused by `validate` and
-`run`; a gate-only file with one is accepted by `validate` and `gate`, and nothing says so.
-`gate` ignores it in a full series too.
+`[series]` gets one, which says where it is read. Under `[governance]`, a full series with an
+unknown key is refused by `validate` and `run`, stamp or no stamp; `gate` tells it, and so does
+`validate` of a gate-only file.
 Two other things are told in advisories of the same kind: `[[prs]]` phases that differ only in
 case or in end spaces, in a file with `phases_from` (below, under that key), and a key of the
 machine's settings file that convoy does not know, which the gate tells and `validate` does
 not (under "One gate at a time", below).
+
+**A top-level `check` table is refused, stamp or no stamp.** Written `[[check]]` or `[check]`, it
+is `[[checks]]` misspelt, and the checks in it would not run while the gate is green.
+`convoy gate`, `convoy gate --trust`, `convoy_gate`, `convoy verify` and `convoy validate` (of a
+series too) refuse the file with exit code 3 and name `[[checks]]`; `--trust` then pins nothing,
+and the hook judges nothing by the file. `convoy run`,
+which reads the file with a loader of its own, neither refuses nor tells it in a file without
+the stamp.
 
 `spec_path` / `spec_sha256` are the **spec pin**: the repo-relative path of the spec this
 series was decomposed from, and the SHA-256 of its contents at that moment. Optional, and
@@ -141,7 +151,8 @@ Per-PR governance follows four rules:
   `[[prs]].phase` or the file has no `[[prs]]` (the message gives the declared phases and, for a
   PR's `id`, that PR's phase), and when a later table's phase is blank. A gate-only load reads
   the `id`, `phase` and `depends_on` of `[[prs]]` for a file that carries `phases_from` (a table
-  without `depends_on` depends on nothing), and otherwise does not look at them. The key
+  without `depends_on` depends on nothing), and otherwise does not read their values; the names
+  of their keys are still checked. The key
   therefore needs `[[prs]]`, and `convoy validate` then judges the file as a full series,
   although `convoy gate` runs it.
 - **The gate knows the phases of `[[prs]]` in a file with `phases_from`.** Beside the tags the
@@ -152,7 +163,8 @@ Per-PR governance follows four rules:
   spaces around a tag. The refusal of a phase nobody declares gives each phase in quotes and,
   for one that is not plain ASCII, the escaped form too, `'mаx' ('m\u0430x')`, because letters
   of two alphabets can look alike.
-  Without `phases_from` only the tags the checks list are known, and `[[prs]]` is not read. A
+  Without `phases_from` only the tags the checks list are known, and the values of `[[prs]]`
+  are not read, although the names of its keys are still checked. A
   dumped file holds no `phases_from`, so it no longer declares the others. Phases of
   `[[prs]]` that differ only in case or in spaces at their ends are different phases; in a file
   with the key, the gate's envelope and `convoy validate` name them, and their PRs, in a `spec`
@@ -277,6 +289,102 @@ asset live **outside the scored workspace and exist**, does a pinned file hold t
 was pinned with — is a **shell** concern (`fs_probe.py`, `pin_probe.py`), fed back into the pure verdict as data. convoy verifies workspace
 containment (the asset is outside the scored tree) and existence; it does **not**
 verify write permissions. `spec.py` never reads the disk.
+
+### The schema stamp
+
+`convoy_schema = 1` at the top of the file, above its first table, says which schema the file
+is written for. It is not `[series].version`, which is the series' own version. In a file that
+carries it:
+
+- A name no loader reads is **refused**, in every table a loader reads. The gate's loader reads
+  the top level, `[series]`, `[governance]`, `[[checks]]` and `[[prs]]`; the run's reads those
+  and `[branches]`, `[paths]`, `[review]`, `[governance.budgets]` and `[governance.tools]`. The
+  refusal names the key, the one it was likely meant to be when one is close, and the known ones.
+- `[extra]` is reserved: convoy never reads it, and another tool keeps what it needs there. A
+  table of your own that is in the file already moves under it. An `extra` that is not a table
+  is refused.
+- The names inside `[env]`, a check's `env` and `pins`, and `[governance] tier_models` are the
+  author's, and none of them is unknown.
+
+A file with a newer stamp than the engine reads is refused, and the message names both; `convoy
+gate --trust` refuses it too, as any stamp convoy cannot read, and pins nothing. A file
+without a stamp loads as before, with the advisories above. A key that ships with the stamp or
+after it (`[extra]` so far) is refused there, with the instruction to add the stamp: an old file
+keeps working, and a new key is never dropped in silence. A `convoy_schema` written under
+`[series]` is no stamp: convoy reads it only at the top of the file, above the first table, and
+says so in the advisory, or in the refusal of a file that has a real one too. `convoy init` and
+`convoy gate --init` write the stamp. `machine.toml` may carry it too; nothing written there
+refuses a gate.
+
+The three lists below name every key of the series file, with the values it takes and the
+default convoy applies; `tests/test_documented_keys.py` holds them to the loader. A key of a
+check is written alone, any other with its table. `required` means that a file without the key
+is refused by `convoy run`, and `none` that the key then has no value of its own.
+
+### Settings
+
+Keys that choose a rule.
+
+| Key | Values | Default | What it sets |
+|---|---|---|---|
+| `[governance] timeout_seconds` | a whole number from `1` to `2592000` (30 days) | `300`, the gate's; `convoy run` requires the key | the limit of a check, and of a spawn |
+| `timeout_seconds` | a whole number from `1` to `2592000` | none: the `[governance]` value applies | the limit of one check |
+| `blocking` | `true`, `false` | required | whether a red of the check fails the gate |
+| `[governance] model` | a model id | none: `tier` then names one | the model of a spawn |
+| `[governance] tier` | a tier name | none | the tier a model is resolved from |
+| `[governance] tier_models` | a table of tier = "model" | `{}` | the series' own table from tier to model |
+| `[governance] effort` | `low`, `medium`, `high`, `xhigh`, `max` | required | the effort of a spawn |
+| `[governance] permission_mode` | `default`, `acceptEdits`, `auto`, `bypassPermissions`, `manual`, `dontAsk`, `plan` | required | the permission mode of a spawn |
+| `[governance.budgets] implementation` | a number above 0, in USD | required | the ceiling of an implementation spawn |
+| `[governance.budgets] review` | a number above 0, in USD | required | reserved |
+| `[governance.budgets] fix` | a number above 0, in USD | required | the ceiling of a fix spawn |
+| `[governance.tools] implementation` | a list of tool names | required | what an implementation spawn may use |
+| `[governance.tools] review` | a list of tool names | required | reserved |
+| `[governance.tools] fix` | a list of tool names | required | what a fix spawn may use |
+| `[review] blocking` | `true`, `false` | `false` | reserved |
+| `[review] max_fix_attempts` | a whole number | required | how many repairs a red may get |
+| `[[prs]] model` | a model id | none: the `[governance]` value applies | the model of one PR |
+| `[[prs]] tier` | a tier name | none | the tier of one PR |
+| `[[prs]] effort` | `low`, `medium`, `high`, `xhigh`, `max` | none: the `[governance]` value applies | the effort of one PR |
+
+### Declarations
+
+Keys of a check that state a fact about it.
+
+| Key | Values | Default | What it states |
+|---|---|---|---|
+| `independent` | `true`, `false` | `false` | that the implementer cannot reach the check |
+| `asset` | a path | `""` | the held-out file of a blocking independent check |
+| `repair_hint` | a text | `""` | how to repair a red of the check |
+| `phases` | a list of phase tags | `[]` | the PRs the check gates; an empty list is every PR |
+| `phases_from` | a phase tag | none | the phase the check holds from |
+| `env` | a table of name = "value" | `{}` | the variables the check runs with |
+| `pins` | a table of path = SHA-256 | `{}` | the bytes of the files the check runs |
+
+### Structural keys
+
+Keys that say where something is, or what it is called.
+
+| Key | Values | Default | What it is |
+|---|---|---|---|
+| `convoy_schema` top level | `1` | none | the schema stamp |
+| `[env]` top level | a table of name = "value" | `{}` | variables of every check |
+| `[extra]` top level | any table, in a file with the stamp | none | what another tool keeps in the file |
+| `[series] id` | a text | required | the name of the series |
+| `[series] version` | a text | required | the series' own version |
+| `[series] spec_path` | a relative path | `""` | the spec the series was decomposed from |
+| `[series] spec_sha256` | a SHA-256 | `""` | the bytes of that spec |
+| `[branches] base` | a branch name | required | where the work starts |
+| `[branches] integration` | a branch name | required | where it is integrated |
+| `[paths] prompts` | a folder | required | the prompts of the PRs |
+| `[paths] outputs` | a folder | required | where a run writes |
+| `name` | a text | required | the name of a check |
+| `run` | a command | required | what a check runs |
+| `[[prs]] id` | a text | required | the name of a PR |
+| `[[prs]] branch` | a branch name | required | its branch |
+| `[[prs]] prompt` | a file under the prompts folder | required | its prompt |
+| `[[prs]] phase` | a phase tag | required | its phase |
+| `[[prs]] depends_on` | a list of PR ids | `[]` | what has to be integrated before it |
 
 ## The telemetry — `spawns.jsonl`
 
