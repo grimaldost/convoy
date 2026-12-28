@@ -604,6 +604,11 @@ at least one entry.
 | `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`) | the PR DAG |
 
+- **The schema stamp.** `convoy_schema = 1` at the top of the file, above its first table,
+  makes convoy refuse a key it does not read, and reserves `[extra]` for what another tool keeps
+  in the file. Without the stamp such a key is told in an advisory and changes nothing. A
+  top-level `check` table (`[[checks]]` misspelt) is refused either way by the gate and by
+  `validate`. `convoy_init` writes the stamp.
 - **`model` vs `tier`, and where the lineup comes from.** Resolution order, strongest
   first: an explicit `model` (an API model id); the `[governance.tier_models]`
   table **this series carries**; then convoy's built-in table. The first two live in the

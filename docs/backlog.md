@@ -1834,6 +1834,16 @@ the workspace still passes in either form.
 
 **Effort** S · **Source** [review]
 
+### CONV-B102 — Schema stamp and refusal of unknown keys. (consumer-affecting)
+
+**Change.** A series file with `convoy_schema = 1` has a key no loader reads refused, with
+`[extra]` reserved for other tools; a file without it has such a key told. A top-level `check`
+table is refused either way, and the keys are listed in the formats document and tested.
+
+**Status.** Built; unreleased.
+
+**Effort** M · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
