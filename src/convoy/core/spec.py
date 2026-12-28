@@ -7,6 +7,9 @@ and the per-PR governance rule: ``model``/``tier``/``effort`` are optional on a
 ``[[prs]]`` table and layer over ``[governance]``, while ``budget``/``budgets`` are
 rejected. Anything touching the filesystem (do ``[paths]`` exist, is an independent
 check's asset out-of-tree) lives elsewhere.
+
+A file may carry a schema stamp, the top-level ``convoy_schema``. In one that does, a name no
+loader reads is refused; in one that does not, it is told in an advisory.
 """
 
 import difflib
@@ -66,11 +69,22 @@ _KNOWN_GOVERNANCE_KEYS = frozenset(
     }
 )
 
-# The names convoy reads at the top of a file and in a ``[[checks]]`` table. Any other name
-# there still loads, and is told in an advisory (``unread_key_advisories``): a key added to
-# either place is added here too.
+# The newest schema stamp, the top-level ``convoy_schema``, that this engine reads.
+CONVOY_SCHEMA = 1
+
 _KNOWN_TOP_LEVEL_KEYS = frozenset(
-    {'series', 'branches', 'paths', 'governance', 'review', 'env', 'checks', 'prs'}
+    {
+        'convoy_schema',
+        'extra',
+        'series',
+        'branches',
+        'paths',
+        'governance',
+        'review',
+        'env',
+        'checks',
+        'prs',
+    }
 )
 _KNOWN_CHECK_KEYS = frozenset(
     {
@@ -87,6 +101,36 @@ _KNOWN_CHECK_KEYS = frozenset(
         'pins',
     }
 )
+_KNOWN_ROLE_KEYS = frozenset({'implementation', 'review', 'fix'})
+
+# The keys of every table of the series file that has a fixed set of them, by what the
+# documentation calls the table; '' is the top level. In a file with the stamp a loader refuses
+# any other key of a table it reads, and in one without it tells it in an advisory
+# (``_unread_keys``). The names inside ``[env]``, a check's ``env`` and ``pins``,
+# ``tier_models`` and ``[extra]`` are the author's, so they are not here. A key added to a
+# loader is added here and to the lists of docs/design/02-formats.md, which
+# tests/test_documented_keys.py compares.
+_KNOWN_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        '': _KNOWN_TOP_LEVEL_KEYS,
+        '[series]': frozenset({'id', 'version', 'spec_path', 'spec_sha256'}),
+        '[branches]': frozenset({'base', 'integration'}),
+        '[paths]': frozenset({'prompts', 'outputs'}),
+        '[governance]': _KNOWN_GOVERNANCE_KEYS,
+        '[governance.budgets]': _KNOWN_ROLE_KEYS,
+        '[governance.tools]': _KNOWN_ROLE_KEYS,
+        '[review]': frozenset({'blocking', 'max_fix_attempts'}),
+        '[[checks]]': _KNOWN_CHECK_KEYS,
+        '[[prs]]': frozenset(
+            {'id', 'branch', 'prompt', 'phase', 'depends_on', 'model', 'tier', 'effort'}
+        ),
+    }
+)
+# The tables ``load_gate_spec`` reads; ``load_series`` reads every one of ``_KNOWN_KEYS``.
+_GATE_TABLES = frozenset({'', '[series]', '[governance]', '[[checks]]', '[[prs]]'})
+# The keys that ship with the stamp or after it, each as its table and name: a file without the
+# stamp that holds one is refused. Whoever adds a key to a loader adds it here too.
+_STAMPED_KEYS: frozenset[tuple[str, str]] = frozenset({('', 'extra')})
 
 
 class SpecError(ValueError):
@@ -556,17 +600,125 @@ def _nearest(name: str, known: frozenset[str]) -> str | None:
     return matches[0] if matches else None
 
 
-def _reject_unknown_keys(data: Mapping[str, Any], known: frozenset[str], where: str) -> None:
+def _reject_unknown_keys(
+    data: Mapping[str, Any], known: frozenset[str], where: str, hint: str = ''
+) -> None:
     """Raise on any key outside ``known``. See :data:`_KNOWN_GOVERNANCE_KEYS`."""
     for name in sorted(k for k in data if k not in known):
         near = _nearest(str(name), known)
-        hint = f'; did you mean {near!r}?' if near else ''
+        meant = f'; did you mean {near!r}?' if near else ''
         raise SpecError(
-            f'{where}: unknown field {name!r}{hint} '
+            f'{where}: unknown field {name!r}{meant} '
             f'(known: {", ".join(sorted(known))}). '
             'Convoy rejects rather than ignores it: a key this engine does not read '
-            'would otherwise change nothing while the author believes it did.'
+            f'would otherwise change nothing while the author believes it did.{hint}'
         )
+
+
+def stamp_fault(value: object) -> str:
+    """What is wrong with a ``convoy_schema`` of *value*; ``''`` for one this engine reads."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return 'convoy_schema must be a whole number, 1 or more'
+    if value <= CONVOY_SCHEMA:
+        return ''
+    # A number of thousands of digits cannot be written out.
+    stamp = f'convoy_schema = {value}' if value.bit_length() <= 64 else 'this convoy_schema'
+    return f'{stamp} is newer than this convoy reads (up to {CONVOY_SCHEMA}); upgrade convoy'
+
+
+def _has_stamp(data: Mapping[str, Any]) -> bool:
+    """Whether *data* carries the schema stamp; a stamp this engine cannot read is refused."""
+    if 'convoy_schema' not in data:
+        return False
+    if fault := stamp_fault(data['convoy_schema']):
+        raise SpecError(f'series.toml: {fault}')
+    return True
+
+
+def _is_table(value: object) -> bool:
+    """Whether *value* is what a table, or an array of tables, loads as."""
+    return isinstance(value, Mapping) or (
+        isinstance(value, list) and bool(value) and all(isinstance(item, Mapping) for item in value)
+    )
+
+
+def _check_table_fault(data: Mapping[str, Any]) -> str:
+    """Why a gate cannot take *data* when it has a top-level ``check`` table; else ``''``."""
+    if not _is_table(data.get('check')):
+        return ''
+    return (
+        "top level: a 'check' table, written [[check]] or [check], is not read: it is "
+        '[[checks]] misspelt, and the checks in it would not run while the gate is green. '
+        'Write [[checks]]'
+    )
+
+
+def check_table_fault(text: str) -> str:
+    """What the gate says of a top-level ``check`` table in *text*; ``''`` when it has none.
+
+    For a command that reads a gate file with the run's loader, which says nothing of one in a
+    file without the stamp. ``''`` too for a text that is no TOML, which a loader refuses.
+    """
+    try:
+        data = tomllib.loads(text)
+    except ValueError:
+        return ''
+    return _check_table_fault(data)
+
+
+def _tables(
+    data: Mapping[str, Any], read: frozenset[str]
+) -> Iterator[tuple[str, str, Mapping[str, Any]]]:
+    """``(table, where, keys)`` for each table of *data* that is among *read*.
+
+    *table* is its name in ``_KNOWN_KEYS`` and *where* what a message calls this one of it. A
+    value of another shape than the table's is passed over: its loader judges it, or ignores it.
+    """
+    for label in _KNOWN_KEYS:
+        if label not in read:
+            continue
+        if not label:
+            yield label, 'top level', data
+            continue
+        value: Any = data
+        for part in label.strip('[]').split('.'):
+            value = value.get(part) if isinstance(value, Mapping) else None
+        if not label.startswith('[['):
+            if isinstance(value, Mapping):
+                yield label, label, value
+            continue
+        for index, table in enumerate(value if isinstance(value, list) else ()):
+            if not isinstance(table, Mapping):
+                continue
+            name = table.get('name')
+            named = label == '[[checks]]' and isinstance(name, str)
+            yield label, f'{label} {name!r}' if named else f'{label}[{index}]', table
+
+
+def _refuse_by_the_stamp(data: Mapping[str, Any], read: frozenset[str]) -> None:
+    """Refuse what the stamp of a file, or its absence, does not allow in the tables *read*."""
+    if not _has_stamp(data):
+        for label, where, table in _tables(data, read):
+            for name in table:
+                if (label, name) in _STAMPED_KEYS:
+                    raise SpecError(
+                        f'{where}: {name!r} is read only in a file with the schema stamp; add '
+                        f'the top-level key convoy_schema = {CONVOY_SCHEMA} to the file, above '
+                        'its first table'
+                    )
+        return
+    # Before the unknown names, so that the reason names [[checks]].
+    if fault := _check_table_fault(data):
+        raise SpecError(fault)
+    for label, where, table in _tables(data, read):
+        hint = ''
+        if not label:
+            hint = ' A table of another tool goes under [extra].'
+        elif label == '[series]' and 'env' in table:
+            hint = ' Variables go in the top-level [env] table or in the env of a [[checks]] table.'
+        elif label == '[[prs]]':
+            _refuse_a_budget(table, where)
+        _reject_unknown_keys(table, _KNOWN_KEYS[label], where, hint)
 
 
 def _parse_tier_models(data: Mapping[str, Any], where: str) -> dict[str, str]:
@@ -881,14 +1033,18 @@ def _parse_check(
     return replace(check, written=written)
 
 
-def _parse_pr(data: Mapping[str, Any], index: int) -> PR:
-    where = f'[[prs]][{index}]'
+def _refuse_a_budget(data: Mapping[str, Any], where: str) -> None:
     for forbidden in _FORBIDDEN_PR_KEYS:
         if forbidden in data:
             raise SpecError(
                 f'{where}: per-PR {forbidden!r} is not allowed; '
                 'budgets are per-role, set [governance.budgets]'
             )
+
+
+def _parse_pr(data: Mapping[str, Any], index: int) -> PR:
+    where = f'[[prs]][{index}]'
+    _refuse_a_budget(data, where)
     return PR(
         id=_require_str(data, 'id', where),
         branch=_require_str(data, 'branch', where),
@@ -1142,6 +1298,7 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
     Raises ``SpecError`` on any invalid input, including malformed TOML.
     """
     data = _read_toml(text)
+    _refuse_by_the_stamp(data, frozenset(_KNOWN_KEYS))
 
     series_table = _require_table(data, 'series', 'series.toml')
     branches = _parse_branches(_require_table(data, 'branches', 'series.toml'))
@@ -1190,38 +1347,27 @@ def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
     )
 
 
-def _unread_keys(data: Mapping[str, Any]) -> tuple[Advisory, ...]:
-    """One ``spec`` advisory for each name in *data* that no loader reads."""
+def _unread_keys(data: Mapping[str, Any], read: frozenset[str]) -> tuple[Advisory, ...]:
+    """One ``spec`` advisory for each name no loader reads in the tables of *data* among *read*.
+
+    None for a file with the stamp, whose loader has refused each of them.
+    """
     found: list[Advisory] = []
-    for name, value in data.items():
-        if name in _KNOWN_TOP_LEVEL_KEYS:
-            continue
-        is_table = isinstance(value, Mapping) or (
-            isinstance(value, list) and value and all(isinstance(item, Mapping) for item in value)
-        )
-        what = f'top-level {"table" if is_table else "key"}'
-        found.append(_unread('top level', what, name, _KNOWN_TOP_LEVEL_KEYS))
-    series = data.get('series')
-    if isinstance(series, Mapping) and 'env' in series:
-        # Said although no other key of [series] is looked at: written under ``id``, a table
-        # of variables reads as set, and nothing is.
-        found.append(
-            Advisory(
-                kind='spec',
-                where='[series]',
-                message=(
+    for label, where, table in _tables(data, read):
+        for name, value in table.items():
+            if label == '[series]' and name == 'env':
+                # Said in words of its own: written under ``id``, a table of variables reads
+                # as set, and nothing is.
+                message = (
                     "convoy does not read the key 'env' there: it reads the top-level [env] "
                     'table and the env of a [[checks]] table'
-                ),
-            )
-        )
-    for table in data.get('checks', ()):
-        where = f'[[checks]] {table["name"]!r}'
-        found.extend(
-            _unread(where, 'key', name, _KNOWN_CHECK_KEYS)
-            for name in table
-            if name not in _KNOWN_CHECK_KEYS
-        )
+                )
+                found.append(Advisory(kind='spec', where=where, message=message))
+            elif name not in _KNOWN_KEYS[label]:
+                what = 'key'
+                if not label:
+                    what = f'top-level {"table" if _is_table(value) else "key"}'
+                found.append(_unread(where, what, name, _KNOWN_KEYS[label]))
     return tuple(found)
 
 
@@ -1235,15 +1381,13 @@ def _unread(where: str, what: str, name: str, known: frozenset[str]) -> Advisory
 
 
 def unread_key_advisories(text: str) -> tuple[Advisory, ...]:
-    """The top-level names and check keys of *text* that convoy does not read.
+    """The names of *text* that convoy does not read, in every table of a series file.
 
-    *text* is a file a loader has accepted. Keys inside any other table (``[series]``,
-    ``[branches]``, ``[paths]``, ``[governance]``, ``[review]``, ``[[prs]]``) are not looked
-    at here, except ``env`` under ``[series]``. A gate spec carries the same list
-    (``GateSpec.advisories``); this is for a caller of :func:`load_series`, which keeps it off
-    the series and so off a run's report.
+    *text* is a file a loader has accepted. A gate spec carries the same list
+    (``GateSpec.advisories``) for the tables the gate reads; this is for a caller of
+    :func:`load_series`, which keeps it off the series and so off a run's report.
     """
-    return _unread_keys(tomllib.loads(text))
+    return _unread_keys(tomllib.loads(text), frozenset(_KNOWN_KEYS))
 
 
 def lookalike_phase_advisories(prs: Sequence[tuple[str, str]]) -> tuple[Advisory, ...]:
@@ -1295,10 +1439,16 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     gate envelope keys per-check results by name and a hand-authored gate-only file
     meets no pre-flight that would catch the collision.
 
-    A top-level name or a check key that no loader reads, or ``env`` under ``[series]``, is not
-    refused: it is told on the result's ``advisories`` (:func:`unread_key_advisories`).
+    In a file without the schema stamp, a name that no loader reads at the top level, in
+    ``[series]``, ``[governance]``, a ``[[checks]]`` table or a ``[[prs]]`` table is not
+    refused: it is told on the result's ``advisories`` (:func:`unread_key_advisories`). In a
+    file with the stamp it is refused. A top-level ``check`` table is refused either way.
     """
     data = _read_toml(text)
+    _refuse_by_the_stamp(data, _GATE_TABLES)
+    # Without the stamp too: the checks of such a table would not run while the gate is green.
+    if fault := _check_table_fault(data):
+        raise SpecError(fault)
 
     series_table = _require_table(data, 'series', 'series.toml')
     check_tables = _require_table_array(data, 'checks', 'series.toml')
@@ -1337,7 +1487,7 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
         id=_require_str(series_table, 'id', '[series]'),
         checks=checks,
         timeout_seconds=timeout,
-        advisories=(*_unread_keys(data), *alike),
+        advisories=(*_unread_keys(data, _GATE_TABLES), *alike),
         pr_phases=pr_phases,
     )
 
@@ -1373,14 +1523,15 @@ def _check_table(check: Check) -> dict[str, Any]:
 
 
 def dump_gate_spec(spec: GateSpec) -> str:
-    """Serialize a gate-only spec: ``[series] id``, ``[[checks]]``, and the timeout when set.
+    """Serialize a gate-only spec: the schema stamp, ``[series] id``, ``[[checks]]``, and the
+    timeout when set.
 
     ``[governance] timeout_seconds`` is written only when it differs from the default, so
     a spec that never set it round-trips to the same minimal file. A spec whose checks
     were expanded at load dumps the expanded values, so the dump is a record of what ran,
     not a copy of what was written.
     """
-    data: dict[str, Any] = {'series': {'id': spec.id}}
+    data: dict[str, Any] = {'convoy_schema': CONVOY_SCHEMA, 'series': {'id': spec.id}}
     if spec.timeout_seconds != DEFAULT_GATE_TIMEOUT_SECONDS:
         data['governance'] = {'timeout_seconds': spec.timeout_seconds}
     data['checks'] = [_check_table(check) for check in spec.checks]
@@ -1453,6 +1604,7 @@ def dump_series(series: Series) -> str:
         series_table['spec_sha256'] = series.spec_sha256
 
     document: dict[str, Any] = {
+        'convoy_schema': CONVOY_SCHEMA,
         'series': series_table,
         'branches': {'base': series.branches.base, 'integration': series.branches.integration},
         'paths': {'prompts': series.paths.prompts, 'outputs': series.paths.outputs},
