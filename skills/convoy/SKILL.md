@@ -133,7 +133,8 @@ with the `run_id` it returns.
   outside the workspace, or the gate is refused.
 
 Each check is bounded by its own `timeout_seconds`, else by the file's
-`[governance] timeout_seconds`; one that reads `timed out after <n>s` ran past it. With `waited_s`
+`[governance] timeout_seconds`; one that reads `timed out after <n>s` ran past it, and its class is
+`cap`. With `waited_s`
 `null` or a `slot` advisory the gate may have shared the machine: run it again before an operator
 raises that key. When it adds that a process survived and the command had already ended, a longer
 limit does not help: the command must end what it starts, or send that process's output elsewhere. A
@@ -143,7 +144,8 @@ run one at a time by default, and `waited_s` says how long it was
 settings).
 The hook's 1800 s timeout does not bound a file given only to
 `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
-minutes, run `convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
+minutes, counting twice each one that a limit kills, since it is repeated once by default, run
+`convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
 its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped
 or is `brief`, because otherwise only the full answer names the folder.
 
@@ -175,7 +177,8 @@ neither a `model` nor a known `tier`.
 The dry run also returns **`advisories`** — located `{kind, where, message}` remarks
 that do **not** make the series invalid, so they never change `ok` or `outcome` (and on
 the CLI, `convoy validate` prints them to stderr and still exits `0`, adding one for each
-name in the file it tells as unread (`env` under `[series]` among them), one for each check that
+name in the file it tells as unread (`env` under `[series]` among them), one of kind `requires`
+for each check that names no `requires`, one for each check that
 does not block and pins a file outside the workspace that changed, when a check is scoped one for
 each PR whose tag `--phase` would refuse, and with `phases_from` one for `[[prs]]` phases that differ
 only in case or end spaces, all of which the dry run leaves out). Today
@@ -320,9 +323,10 @@ written, and the `series_file` / `workspace` to hand straight to `convoy_run`.
 `usage`), `series_id`, `workspace` (resolved absolute), `phases`, `partial` (true exactly
 when check names chose what ran; `outcome` and `exit_code` speak for those alone), `checks` (one
 `{name, passed, blocking, independent, phases, exit_code, timed_out, timeout_seconds,
-pin_failed, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
+pin_failed, class, runs, not_repeated, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
 `pin_failed` (a pinned file changed, so the command did not run and the red is not about the
-work), `detail` (the failure tail a repair can be briefed with), and the record of what
+work), `class` (of a red, who acts on it; `null` on a green: "The class of a red" below), `runs`
+(one object for each run of the command), `not_repeated` (why a repeat did not run), `detail` (the failure tail a repair can be briefed with), and the record of what
 ran: `command` (the check's `run`), `definition` (a digest of its `run`, `independent`, `asset`,
 `pins` and environment names), `env_names` (the names the file set, never a value), `duration_s`
 (wall seconds, `null` for a command that did not run), `output_tail` (the labelled, bounded tails of
@@ -332,7 +336,8 @@ a `truncated` report), `log_dir` (the run's folder, outside the workspace and ne
 convoy, or `null`: those files under `checks/`, `results.jsonl` with every finished check and
 `envelope.json`; see
 [docs/design/02-formats.md](../../docs/design/02-formats.md)), `blocking_red`,
-`independent_red`, `repair_brief` (the failing-checks section ready to append to an
+`independent_red` (a blocking independent check has a `product` red), `repair_brief` (the
+failing-checks section ready to append to an
 implementer's brief — the same text convoy briefs its own fix spawn with, `''` when the
 gate is green), `counts` (`{total, selected, passed, failed}`), `environment`
 (`{shell, bash, lang, lc_all, lc_ctype, platform}`: the shell the checks run under — `COMSPEC` on
@@ -359,8 +364,8 @@ blocking red), and `convoy_version` (the engine that produced the envelope). A r
 invocation returns the usage envelope instead: `{ok: false, outcome: "usage", error_kind,
 error, exit_code: 3, log_dir, series_id?}`. The CLI twin `convoy gate --json` prints these same
 objects, usage paths included. `brief=true` (CLI `--brief`) returns only `{ok, outcome,
-repair_brief, partial, convoy_version}` — for reading the verdict inside a model turn with nothing
-else in it. `series_file` is optional: omitted, the project spec is used and must be
+repair_brief, partial, classes, convoy_version}` — for reading the verdict inside a model turn
+with nothing else in it; `classes` gives the class of each blocking check that is not green. `series_file` is optional: omitted, the project spec is used and must be
 trusted on this machine (`convoy gate --trust`), the same standard the hook holds —
 `$CONVOY_GATE_SPEC` when the launching process set it (a missing file is refused, never
 walked past), then `.convoy/gate.toml` in the workspace and its parents, nearest first,
@@ -424,8 +429,10 @@ when the dispatch returns completed, the hook reuses the judge's verdict for tha
 subagent from `.convoy/hook.log` (same session, same agent, within the hour; a read-only
 verdict is reused as silence) and on a residual red exits 2 with the brief, which Claude
 Code shows to the *orchestrator* as feedback on the completed tool call — its cue to
-dispatch a fix subagent, unless failed pins are the only blocking reds: then the header of
-either leg names the operator. The Agent tool dispatches asynchronously when
+dispatch a fix subagent. When no blocking red is of class `product`, neither leg asks for a
+fix: each names the reds, their classes and who acts. The judge still blocks the first stop; at
+the next one it runs the gate again and, with still no `product` red, lets the agent stop with
+`outcome` `not_judged`, which the messenger reports to the orchestrator. The Agent tool dispatches asynchronously when
 `run_in_background` is unset (observed, not documented): the tool returns
 `async_launched` before the subagent has done anything, the messenger records it and
 gates nothing, and the orchestrator hears of a residual red only through the
@@ -465,13 +472,15 @@ run` is driving (its lock exists) is refused loudly too.
 Every firing appends one JSON line to `.convoy/hook.log` — the leg (`judge` /
 `messenger`), the event, the verdict and the hook's own exit code, the subagent's id,
 type and dated model (read from its transcript on the judge leg), the phases, the retry
-flag, per-check facts (`exit_code`, `timed_out`, `detail`, `pin_failed` when a selected check has
-pins, and `env_names` when one has variables), the gate's wall-clock, its `waited_s` and `slot` `advisories`, the
+flag, per-check facts (`exit_code`, `timed_out`, `class`, `detail`, `pin_failed` when a selected
+check has pins, and `env_names` when one has variables), `left_out` (the checks the hook did not
+run, with why), the gate's wall-clock, its `waited_s` and `slot` `advisories`, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
 brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not
 narrowed). Exit codes are the hook protocol's (0 silent, 2 feedback), not convoy's. Gate
-cost: the judge runs the checks once per writing subagent stop (twice when it blocks);
+cost: the judge runs the gate once per writing subagent stop (twice when it blocks), with the
+repeats of its checks inside it;
 the messenger reuses that verdict and runs the gate itself only when no judge record
 exists for that agent and session, or the record is older than an hour; for an agent
 dispatched with `isolation: "worktree"` and no judge record it runs no gate (that tree is
@@ -497,8 +506,8 @@ beside the others. For the tree, a firing holds `.convoy/judge.lock` from just b
 its log line is written, and one that waits out its bound, at most 600 s, exits 2 like a gate that
 could not run, recorded as `busy`. On the judge's retry a lock still held lets the subagent stop
 without a verdict,
-recorded as `busy` with its own reason; count those lines to see how often a busy tree let a
-subagent through ungated. A lock left by a killed firing is taken over once the
+recorded as `not_judged` with a `reason`, which the messenger reports to the orchestrator; count
+those lines to see how often a subagent was let through unjudged. A lock left by a killed firing is taken over once the
 process it names is gone, or, when it names none, once it is ten seconds old. The lock orders judges. It does not make
 concurrent writers safe: subagents that edit at the same time need a tree each (a worktree
 per agent), because each gate judges whatever the others have half-written.
@@ -537,10 +546,11 @@ Commit the spec and trust it with a pin before relying on worktree isolation, an
 
 On a red gate `repair_brief`
 carries the failing-checks section — each blocking red's name, `detail` and declared
-`repair_hint` — in the exact form convoy appends to its own fix spawn's brief. A check with
-`pin_failed` is listed apart, for the operator to restore the file or pin it again. When there is
-nothing else, the brief's first line says so: dispatch a fix only when the implementer changed that
-file, to put it back as it was. `convoy_version` names the
+`repair_hint` — in the exact form convoy appends to its own fix spawn's brief. A red of any class
+but `product` is listed apart, with the role that acts on it, and is not to be repaired. When there
+is nothing else, the brief's first line says so: dispatch a fix only for a pinned file in the
+workspace that the brief names, to the implementer that changed it, which puts it back.
+`convoy_version` names the
 engine that judged, which is what makes a stored verdict still interpretable once the shape grows.
 
 **Which checks a tree has passed.** `convoy verify [SERIES] --results DIR` (CLI) says from the
@@ -601,7 +611,7 @@ at least one entry.
 | `[governance.tools]` | `implementation`, `review`, `fix` (arrays of tool names) | all three required; the per-role tool allow-list |
 | `[review]` | `blocking` (bool, optional, default `false`), `max_fix_attempts` (int) | `max_fix_attempts` bounds the repair loop (`0` = a blocking red halts immediately); `blocking` is reserved and optional — see "What blocks a merge" below |
 | `[env]` | any variable name (string values) | optional: set for every check, a check's own `env` winning; it sets and never removes |
-| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
+| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256), `requires` (optional list of programs), `environment_exit_codes` (optional list of exit codes), `reruns` (optional, 0 to 3) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`) | the PR DAG |
 
 - **The schema stamp.** `convoy_schema = 1` at the top of the file, above its first table,
@@ -705,6 +715,28 @@ at least one entry.
   lane becomes a backstop against a spawn that skips them rather than a quality lever.
   Measured strongest at weak model tiers and null at the default tier — see
   `docs/design/01-gate.md`.
+- **The class of a red.** `blocked` means a blocking check is not green; the class says who acts:
+  `product` (the command ran and failed: the implementer), `seal` (a pinned file is not as
+  pinned: the check author), `environment` (the shell could not be started, a command in
+  `requires` is missing, or the exit code is in `environment_exit_codes`: the operator), `cap`
+  (killed by its time limit: the operator). Without a contract between people, each role is
+  whoever runs the gate. Under `convoy run` a fix spawn is still paid for a red of any class.
+- **Repeats.** The gate runs a check a limit killed again, `[gate] repeat_after_kill` times (0 to
+  3, default 1), and a `product` red of a check as often as its `reruns` (0 to 3, default 0),
+  where one green run makes it green. `runs` lists every run. A repeat starts only when it and
+  the checks still to run fit before the hook's deadline, or else the result says `not repeated:
+  no time left`; `convoy gate` and `convoy_gate` have no deadline, so a call may take longer than
+  the sum of the limits.
+  A repeat that runs no command (a pin the first run broke, a missing command, a shell that
+  cannot be started) leaves the result of the run before it, and `not_repeated` says why.
+  `convoy run` repeats nothing. Both keys need the schema stamp.
+- **`requires`** lists the programs a check needs: `requires = ["uv", "git"]`. Each is looked up
+  on the `PATH` the check runs with (on Windows by its `PATHEXT`), and a missing one is
+  `environment` with no run. A shell
+  builtin is no program. Without it a missing program exits like any failure, so `convoy
+  validate` advises each check that has none.
+  **`environment_exit_codes`** is a list of exit codes that mean the command could not run
+  (empty by default). Both need the schema stamp.
 - **`pins`** holds a check to the files it runs, helpers included:
   `pins = { "${CONVOY_ORACLES}/probe.py" = "<sha256>" }`. They are hashed just before the
   check; when one changed, that check is a red without running and the others run. Pin files

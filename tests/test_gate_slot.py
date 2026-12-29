@@ -29,10 +29,10 @@ from survivors import wait_for_file
 from typer.testing import CliRunner
 
 import convoy.interface.mcp.server as srv
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.core.spec import Check, CheckEnv, GateSpec
 from convoy.interface import file_lock, gate_slot
 from convoy.interface.cli import app
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.file_lock import open_file, release, try_lock
 from convoy.interface.gate_service import machine_slots, run_gate
 from convoy.interface.gate_slot import (

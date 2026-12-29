@@ -2,7 +2,8 @@
 
 ## Status
 
-**Accepted** (2026-12-25). It extends the gate of
+**Accepted** (2026-12-25), and amended below: the red is the check author's, no longer the
+operator's. It extends the gate of
 [ADR-0002](0002-deterministic-gate-is-the-sole-merge-arbiter.md) and supersedes no record.
 
 ## Context
@@ -32,7 +33,7 @@ blocking check that did not run is not green, so it blocks.
 
 **The red is marked as no evidence about the work.** `pin_failed` tells it from any other red. It does
 not count towards `independent_red`, which tells a repair loop that a red can be trusted, and the
-repair brief lists it for the operator, apart from what the implementer repairs.
+repair brief lists it for the check author, apart from what the implementer repairs.
 
 **The implementer has one thing to do about it: to put back a file it changed itself.** A pinned file
 may lie in the workspace, for instance a fixture that is to stay as it is, and when the implementer
@@ -68,8 +69,8 @@ at its start is a new behaviour and not a fix.
   folder included. Pinned files kept in one are marked `-text` and, when they were there before the
   mark, deleted and checked out again before the digest is taken, or a pin made on Windows is red on
   Linux.
-- The brief shows the implementer a held-out file's path and both digests, because the operator needs
-  them. A digest does not show the content, but it confirms a guess at a short or predictable one.
+- The brief shows the implementer a held-out file's path and both digests, because the check author
+  needs them. A digest does not show the content, but it confirms a guess at a short or predictable one.
 - A file shared by several checks is listed in each of them, and changing it on purpose means new
   digests in each. That is the cost of naming what each check rests on.
 
@@ -83,3 +84,17 @@ at its start is a new behaviour and not a fix.
   any language; what is missed would be missed in silence.
 - **An advisory beside a normal run.** The verdict would still be that of a changed check, and a
   caller that reads the exit code alone would not see it.
+
+## Amendment: every red has a class, and a failed pin's is the check author's
+
+This record told a failed pin apart from every other red and handed it to the operator. Every red now
+carries a class that says who acts ([01-gate.md](../design/01-gate.md), "The class of a red"), and a
+failed pin is the first path of that rule generalised: its class is `seal`, and it is for the check
+author. The operator keeps what belongs to the machine (a program that is missing, a shell that does
+not start, a check killed by its limit), and a file that is not the one its author sealed is not
+among it: only whoever wrote the check can say whether the change was meant.
+
+What this record says of a pinned file in the workspace stands. The implementer that changed it puts
+it back, and never edits the pin. The brief now says so only of a file that does lie in the
+workspace, and names it. `pin_failed` stays in every record, beside `class`. The hook asks for no fix
+when no red is `product`, not only when every red is a failed pin.

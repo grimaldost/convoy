@@ -114,6 +114,7 @@ class CheckResult:
     passed: bool
     detail: str
     pin_failed: bool = False  # the command did not run, because a pinned file changed
+    outcome_class: str | None = None  # of a red: product, seal, environment or cap
 
 
 @dataclass(frozen=True)
@@ -129,7 +130,8 @@ class GateVerdict:
     def independent_red(self) -> bool:
         "A blocking *independent* check failed — a trustworthy signal to auto-fix."
         return any(
-            not r.passed and r.check.blocking and r.check.independent and not r.pin_failed
+            not r.passed and r.check.blocking and r.check.independent
+            and r.outcome_class == 'product'
             for r in self.results
         )
 
@@ -175,7 +177,8 @@ fragment were the failure — and `detail` is what the fix loop below re-briefs 
 with, so a misleading one is expensive.
 
 A check that runs past its limit, its own `timeout_seconds` or else the file's, is killed with its
-whole process tree, and its `detail` is `timed out after <limit>s`. A gate waits for other gates
+whole process tree, and its `detail` is `timed out after <limit>s` (it may then be run again, as
+"Repeats" below says). A gate waits for other gates
 of the machine before its checks start, so that wait is not part of the limit
 ([ADR-0016](../adr/0016-one-gate-at-a-time-on-a-machine.md)). The kill can miss a process: on
 Windows one whose parent has already exited, on POSIX one that left the check's process group. On
@@ -196,13 +199,36 @@ so a plain timeout does not show that nothing is left. A command that exits whil
 started holds its output open has not ended: it is waited for until the limit and then reported
 as timed out.
 
+## Repeats
+
+A check a limit killed (class `cap`) is run again by the gate itself, up to `[gate]
+repeat_after_kill` times (0 to 3, default 1), in the slot the gate already holds: a suite that was
+killed on a busy machine says nothing about the work. A check that states `reruns` (0 to 3, default
+0) is run again the same way after a `product` red, and one green run among them makes it green for
+that gate. The two counts are separate, a red of any other class is not repeated, and each run goes
+through the isolation guard, the pins and `requires` anew. The result of a check is that of its last
+run, so `cap` means a kill after the last repeat. A repeat that stops at one of these, or at a shell
+that cannot be started, is no run: the result stays that of the run before it, whole, so a red is
+not lost to what kept the second run from happening, and it says `not repeated: <reason>`. The
+envelope and the line of `results.jsonl` list every run, and the run folder keeps the output of each.
+
+The limits of the file count each check once, and so do `convoy validate`, the gate budget and the
+time plan of the hook. A repeat starts only in what is left: with a caller's deadline, as the hook
+has, only when what is left before it holds the limit of this check and of every selected check
+after it, blocking or not, each with its own limit, and for each of them the time a kill takes;
+otherwise the result says `not repeated: no time left`. A repeat therefore takes no time that a
+first run of a later check may need. A gate the hook does not run has no deadline, so its repeats
+always start, and it may take that much longer than the sum of its limits.
+
+The gate service asks for both kinds. `convoy run` asks for neither, so it repeats nothing
+(ADR-0011).
+
 ## Repair — fix-on-red, provenance routes the repair only
 
 - **Green** → integrate.
-- **`blocking_red`** → the merge is blocked, always. It may be a red of a check that did not run
-  because a pinned file changed ("Pinned files" below), which only the file as it was, or a new
-  pin, turns green.
-  For any other red:
+- **`blocking_red`** → the merge is blocked, always, whatever the class of the red ("The class of a
+  red" below). A red of another class than `product` is not repaired: its class says who acts.
+  For a `product` red:
   - **`independent_red`** (a blocking independent check failed) → the signal is
     trustworthy (the implementer can't have gamed a check it can't reach) → run
     the bounded fix loop: re-brief with the failing check's `detail` (plus its
@@ -222,6 +248,40 @@ The correction from the earlier draft: provenance decides *how to repair*, not
 *whether to block*. A red always blocks. (The earlier "advisory / low-independence
 gate that surfaces reds without blocking" was a foot-gun that could ship
 known-failing code.)
+
+## The class of a red
+
+`blocking_red` means any blocking check that is not green, so a red of every class gives the verdict
+`blocked`. Each red also carries one class, assigned by rule, which decides who acts and nothing
+else.
+
+| Class | Assigned when | Who acts |
+|---|---|---|
+| `product` | the command ran to its own exit and failed | implementer |
+| `seal` | a pinned file is missing, unreadable or differs from its pin, or the asset of a held-out check went away during the gate | check author |
+| `environment` | the shell could not be started; a command the check `requires` is not on the `PATH`; or the exit code is in its `environment_exit_codes` | operator |
+| `cap` | the check was killed by its time limit, on its last run | operator |
+
+A role names a part and not a person: where nobody has divided the parts, each is whoever runs the
+gate. A check that is itself wrong has no class a program can assign.
+
+No exit code means `environment` unless the file lists it. A command runs through the platform's
+shell, so a program that is not installed does not fail to start: it exits 127 under `sh` and 1
+under `cmd.exe`, the code of an ordinary failure, and a script of the product that was deleted exits
+the same way. A check therefore lists in `requires` the programs it needs. Before the run each is
+looked up on the `PATH` the check will run with, a relative folder of it read from the workspace (on
+Windows the workspace is looked in first, as `cmd.exe` does, and the extensions tried are those of
+the check's `PATHEXT`), and a missing one is `environment` with no run. A builtin of a shell is no program. A workspace that is gone is no class but a usage
+refusal. `convoy validate` gives an advisory for a check that names no `requires`.
+
+`repair_brief` lists the `product` reds to repair and, apart from them, the reds of every other
+class, naming the role of each and saying that they are not to be repaired. `independent_red` counts
+only `product` reds. Both legs of the hook ask for a fix only when some red is `product`. Under
+`convoy run`, an isolation that nothing backs is a red with no class, listed for the operator; the
+gate-only surfaces refuse it before any check runs.
+
+The frozen run reads `blocking_red` alone (ADR-0011): it may spend its fix attempts on a red the
+brief tells the agent not to repair, and it never merges on one.
 
 ## What convoy does *not* guarantee
 
@@ -269,12 +329,13 @@ guard ([02-formats.md](02-formats.md), ADR-0014). When one is not as pinned the 
 and the result is a red of that check, with `pin_failed` true; the other checks run.
 
 So a blocking red may now mean that a held-out file drifted, and not that the work is wrong. Such a
-red does not count towards `independent_red`, and `repair_brief` hands it to the operator: the
-implementer edits neither the file nor the pin. The exception is a file the implementer changed
-itself, which it is told to put back as it was. A gate-only caller tells such a red by `pin_failed`,
-and the hook asks for no fix when there is no other. The run's fix loop reads `blocking_red` alone.
-When its own spawn changed the file, an attempt can put it back; when something else did, before the
-run or during it, the attempts are spent on a file that is not theirs to settle. The run does not look
+red is of class `seal`: it does not count towards `independent_red`, and `repair_brief` hands it to
+the check author, so the implementer edits neither the file nor the pin. The exception is a pinned
+file that lies in the workspace, which the brief names and tells the implementer that changed it to
+put back. A gate-only caller tells such a red by `class` and `pin_failed`, and the hook asks for no
+fix when no red is `product`. The run's fix loop reads `blocking_red` alone. When its own spawn
+changed the file, an attempt can put it back; when something else did, before the run or during it,
+the attempts are spent on a file that is not theirs to settle. The run does not look
 at pins before it starts, because it is frozen (ADR-0011): `convoy validate` finds a file outside the
 workspace that has drifted already.
 
@@ -303,8 +364,7 @@ downstream escape signal it does not model today.
   replication, not convoy's own fixture.
 - **Property tests** for `decide`: a blocking failure always implies
   `blocking_red`; an independent blocking failure implies both `blocking_red` and
-  `independent_red`, unless a failed pin kept the check from running; independence never
-  suppresses `blocking_red`.
+  `independent_red` when its class is `product`; independence never suppresses `blocking_red`.
 - **Isolation fail-closed** gets its own tests, including the negative: a blocking
   independent check placed in-tree must fail closed.
 

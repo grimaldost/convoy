@@ -7,13 +7,17 @@ timeout). ``sys.executable`` is reused so every command runs under the same
 interpreter as the test.
 """
 
+import errno
+import hashlib
 import json
 import os
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from clocks import (
@@ -24,8 +28,9 @@ from clocks import (
 )
 from survivors import PRINTED, surviving_process, wait_for_file
 
-from convoy.core.gate import CheckResult
+from convoy.core.gate import CheckResult, decide, repair_brief
 from convoy.core.spec import Check, SpecError, load_gate_spec, load_series
+from convoy.interface import gate_runner
 from convoy.interface.gate_runner import SubprocessGateRunner, gate_env
 
 _PY = sys.executable
@@ -785,3 +790,362 @@ def test_under_a_locale_that_is_not_utf8_a_value_it_cannot_write_is_refused_at_l
         "[env]: 'TOKEN' cannot be written in the encoding of this system",
     ]
     assert 'planted' not in child.stdout + child.stderr
+
+
+# --- the class of a red -------------------------------------------------------------------------
+
+
+def test_a_green_has_no_class_and_a_command_that_exits_1_is_product(tmp_path: Path) -> None:
+    checks = [_check('ok', 'exit 0'), _check('bad', 'exit 1')]
+    green, red = SubprocessGateRunner().run(tmp_path, checks)
+    assert (green.outcome_class, red.outcome_class) == (None, 'product')
+
+
+def test_a_check_that_calls_a_script_the_tree_no_longer_holds_is_product(tmp_path: Path) -> None:
+    (result,) = SubprocessGateRunner().run(tmp_path, [_check('gone', f'"{_PY}" scripts/gone.py')])
+    assert (result.passed, result.outcome_class) == (False, 'product')
+
+
+def test_a_killed_check_is_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    hang = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
+    (result,) = SubprocessGateRunner(timeout_seconds=1.0).run(tmp_path, [_check('hang', hang)])
+    assert (result.timed_out, result.outcome_class) == (True, 'cap')
+
+
+def _tool(folder: Path, name: str = 'zz-tool') -> None:
+    """A program *name* in *folder*, as this system finds one."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if os.name == 'nt':
+        (folder / f'{name}.cmd').write_text('@exit 0\n', encoding='utf-8')
+    else:
+        (folder / name).write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+        (folder / name).chmod(0o755)
+
+
+def test_a_required_command_absent_from_the_path_is_environment_and_runs_nothing(
+    tmp_path: Path,
+) -> None:
+    check = replace(_check('tool', 'echo ran> ran.txt'), requires=('no-such-command-zz',))
+    (result,) = SubprocessGateRunner().run(tmp_path, [check])
+    assert (result.passed, result.outcome_class) == (False, 'environment')
+    assert (result.exit_code, result.duration_s) == (None, None)
+    assert 'no-such-command-zz' in result.detail
+    assert not (tmp_path / 'ran.txt').exists()
+
+
+def test_a_required_command_is_looked_for_in_the_path_the_check_runs_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tool(tmp_path / 'tools')
+    plain = replace(_check('plain', 'zz-tool'), requires=('zz-tool',))
+    path = str(tmp_path / 'tools') + os.pathsep + os.environ['PATH']
+    own = replace(plain, name='own', env={'PATH': path})
+    relative = replace(plain, name='relative', env={'PATH': 'tools' + os.pathsep + os.defpath})
+    given = replace(plain, name='given', run='exit 0', requires=('tools/zz-tool',))
+
+    results = SubprocessGateRunner().run(tmp_path, [plain, own, relative, given])
+
+    assert [result.outcome_class for result in results] == ['environment', None, None, None]
+
+
+def test_a_required_command_beside_convoy_and_not_in_the_workspace_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tool(tmp_path / 'elsewhere')
+    (tmp_path / 'ws').mkdir()
+    monkeypatch.chdir(tmp_path / 'elsewhere')
+    check = replace(_check('tool', 'exit 0'), requires=('zz-tool',))
+    (result,) = SubprocessGateRunner().run(tmp_path / 'ws', [check])
+    assert result.outcome_class == 'environment'
+
+
+def test_an_exit_code_the_check_lists_is_environment(tmp_path: Path) -> None:
+    checks = [
+        replace(_check('listed', 'exit 9'), environment_exit_codes=(9,)),
+        replace(_check('other', 'exit 1'), environment_exit_codes=(9,)),
+    ]
+    listed, other = SubprocessGateRunner().run(tmp_path, checks)
+    assert (listed.outcome_class, listed.exit_code) == ('environment', 9)
+    assert other.outcome_class == 'product'
+
+
+def test_a_shell_that_cannot_be_started_is_environment_and_the_next_check_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = gate_runner.run_with_timeout
+
+    def refuse_the_first(command: str, *args: Any, **kwargs: Any) -> Any:
+        if command == 'first':
+            raise OSError(errno.ENOENT, 'no such shell')
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(gate_runner, 'run_with_timeout', refuse_the_first)
+    checks = [_check('first', 'first'), _check('next', 'exit 0')]
+    first, following = SubprocessGateRunner().run(tmp_path, checks)
+    assert (first.passed, first.outcome_class, first.duration_s) == (False, 'environment', None)
+    assert 'no such shell' in first.detail
+    assert following.passed is True
+
+
+def test_a_command_with_a_nul_is_a_shell_that_cannot_be_started(tmp_path: Path) -> None:
+    checks = [_check('nul', 'exit 0\0'), _check('next', 'exit 0')]
+    first, following = SubprocessGateRunner().run(tmp_path, checks)
+    assert (first.passed, first.outcome_class, first.duration_s) == (False, 'environment', None)
+    assert 'the shell could not be started' in first.detail
+    assert following.passed is True
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows finds a program by PATHEXT')
+def test_a_required_command_is_found_by_the_pathext_the_check_runs_with(tmp_path: Path) -> None:
+    tools = tmp_path / 'tools'
+    _tool(tools, 'zz-batch')
+    (tools / 'zz-made-up.zzext').write_text('', encoding='utf-8')
+
+    def needs(name: str, command: str, pathext: str) -> Check:
+        env = {'PATH': str(tools), 'PATHEXT': pathext}
+        return replace(_check(name, 'exit 0'), requires=(command,), env=env)
+
+    checks = [
+        needs('its-extension', 'zz-made-up', '.ZZEXT'),
+        needs('written-whole', 'zz-made-up.zzext', '.ZZEXT'),
+        needs('not-its-extension', 'zz-batch', '.ZZEXT'),
+        # With none in the environment of the check, the names are looked up as convoy does.
+        needs('none', 'zz-batch', ''),
+    ]
+
+    results = SubprocessGateRunner().run(tmp_path, checks)
+
+    assert [result.outcome_class for result in results] == [None, None, 'environment', None]
+
+
+def test_a_workspace_that_is_gone_is_no_class(tmp_path: Path) -> None:
+    with pytest.raises(OSError):
+        SubprocessGateRunner().run(tmp_path / 'gone', [_check('ok', 'exit 0')])
+
+
+@pytest.mark.parametrize(('isolation_class', 'expected'), [(None, None), ('seal', 'seal')])
+def test_the_class_of_an_unbacked_isolation_is_the_caller_s(
+    tmp_path: Path, isolation_class: str | None, expected: str | None
+) -> None:
+    check = replace(_check('oracle', 'exit 0'), independent=True, asset=str(tmp_path / 'gone'))
+    runner = SubprocessGateRunner(isolation_class=isolation_class)
+    (result,) = runner.run(tmp_path, [check])
+    assert (result.passed, result.outcome_class) == (False, expected)
+
+
+# --- repeats --------------------------------------------------------------------------------------
+
+
+def _script(tmp_path: Path, body: str) -> str:
+    """A command that counts its runs in ``runs`` and then does *body*, which sees ``number``."""
+    script = tmp_path / 'counted.py'
+    script.write_text(
+        'import pathlib, sys, time\n'
+        "runs = pathlib.Path('runs')\n"
+        'number = len(runs.read_text()) + 1 if runs.exists() else 1\n'
+        "runs.write_text('x' * number)\n"
+        f'{body}\n',
+        encoding='utf-8',
+    )
+    return f'"{_PY}" counted.py'
+
+
+def _runs(tmp_path: Path) -> int:
+    return len((tmp_path / 'runs').read_text(encoding='utf-8'))
+
+
+_FAILS_ONCE = 'sys.exit(1 if number == 1 else 0)'
+_HANGS = f'time.sleep({HANG_GUARD_SECONDS})'
+
+
+def test_a_runner_that_is_told_no_repeats_repeats_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``convoy run`` tells it none."""
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    hangs = replace(_check('hangs', _script(tmp_path, _HANGS)), reruns=3)
+    (result,) = SubprocessGateRunner(timeout_seconds=1.0).run(tmp_path, [hangs])
+    assert (result.outcome_class, len(result.runs), _runs(tmp_path)) == ('cap', 1, 1)
+    flaky = replace(_check('flaky', _script(tmp_path, 'sys.exit(1)')), reruns=3)
+    (red,) = SubprocessGateRunner().run(tmp_path, [flaky])
+    assert (red.passed, len(red.runs), _runs(tmp_path)) == (False, 1, 2)
+
+
+def test_a_check_with_reruns_that_passes_once_is_green_with_each_run_listed(
+    tmp_path: Path,
+) -> None:
+    check = replace(_check('flaky', _script(tmp_path, _FAILS_ONCE)), reruns=2)
+    (result,) = SubprocessGateRunner(rerun_red=True).run(tmp_path, [check])
+    assert (result.passed, result.outcome_class, result.detail) == (True, None, '')
+    assert [(run.passed, run.outcome_class, run.exit_code) for run in result.runs] == [
+        (False, 'product', 1),
+        (True, None, 0),
+    ]
+    assert result.not_repeated is None
+
+
+def test_a_red_that_stays_red_is_repeated_as_often_as_the_check_says(tmp_path: Path) -> None:
+    check = replace(_check('bad', _script(tmp_path, 'sys.exit(1)')), reruns=2)
+    runner = SubprocessGateRunner(rerun_red=True, repeat_after_kill=3)
+    (result,) = runner.run(tmp_path, [check])
+    assert (result.outcome_class, len(result.runs), _runs(tmp_path)) == ('product', 3, 3)
+
+
+def test_a_killed_check_is_repeated_and_the_last_run_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    check = _check('once', _script(tmp_path, f'if number == 1:\n    {_HANGS}'))
+    runner = SubprocessGateRunner(timeout_seconds=1.0, repeat_after_kill=2)
+    (result,) = runner.run(tmp_path, [check])
+    assert result.passed is True
+    assert [run.outcome_class for run in result.runs] == ['cap', None]
+
+
+def test_a_check_killed_after_its_last_repeat_is_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    check = _check('hangs', _script(tmp_path, _HANGS))
+    runner = SubprocessGateRunner(timeout_seconds=1.0, repeat_after_kill=1)
+    (result,) = runner.run(tmp_path, [check])
+    assert (result.outcome_class, len(result.runs), _runs(tmp_path)) == ('cap', 2, 2)
+
+
+@pytest.mark.parametrize(
+    ('left', 'runs', 'said'), [(0.5, 1, 'not repeated: no time left'), (3600, 2, None)]
+)
+def test_a_repeat_starts_only_when_the_limit_fits_before_the_deadline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    left: float,
+    runs: int,
+    said: str | None,
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    check = _check('hangs', _script(tmp_path, _HANGS))
+    runner = SubprocessGateRunner(
+        timeout_seconds=1.0, repeat_after_kill=1, deadline=time.monotonic() + left
+    )
+    (result,) = runner.run(tmp_path, [check])
+    assert (result.outcome_class, len(result.runs), result.not_repeated) == ('cap', runs, said)
+    assert (said is not None) == ('not repeated' in result.detail)
+
+
+@pytest.mark.parametrize(
+    ('checks_after', 'left', 'started'),
+    [
+        (1, 200, False),  # the limit of the check itself fits, not with that of the next
+        (1, 320, False),  # both limits fit, and the time of one kill but not of two
+        (0, 110, False),  # its own limit fits, not the time a kill takes past it
+        (1, 3600, True),
+    ],
+    ids=['the checks after it', 'a kill for each', 'the kill of the last check', 'everything'],
+)
+def test_a_repeat_leaves_room_for_the_checks_still_to_run_and_for_their_kills(
+    tmp_path: Path, checks_after: int, left: float, started: bool
+) -> None:
+    flaky = replace(_check('flaky', _script(tmp_path, _FAILS_ONCE)), reruns=1, timeout_seconds=100)
+    # Its limit is the runner's, and that it does not block changes nothing.
+    after = [Check(name='after', run='exit 0', blocking=False)] * checks_after
+    runner = SubprocessGateRunner(
+        timeout_seconds=200.0, rerun_red=True, deadline=time.monotonic() + left
+    )
+
+    first, *rest = runner.run(tmp_path, [flaky, *after])
+
+    said = None if started else 'not repeated: no time left'
+    assert (first.passed, len(first.runs), first.not_repeated) == (started, 1 + started, said)
+    assert [result.passed for result in rest] == [True] * checks_after
+
+
+def test_the_pins_are_looked_at_again_before_a_repeat(tmp_path: Path) -> None:
+    (tmp_path / 'data.txt').write_bytes(b'sealed')
+    digest = hashlib.sha256(b'sealed').hexdigest()
+    body = "pathlib.Path('data.txt').write_text('changed')\nsys.exit(1)"
+    check = replace(
+        _check('writes', _script(tmp_path, body)), reruns=2, pins=(('data.txt', digest),)
+    )
+    (result,) = SubprocessGateRunner(rerun_red=True).run(tmp_path, [check])
+    assert (result.outcome_class, len(result.runs), _runs(tmp_path)) == ('product', 1, 1)
+    assert (result.exit_code, result.pin_failed) == (1, False)
+    assert result.duration_s is not None
+    assert result.not_repeated is not None
+    assert result.not_repeated.startswith('not repeated: pin failed: data.txt')
+    assert result.not_repeated in result.detail
+    assert 'The check did not run' not in result.detail
+
+
+def test_a_killed_check_that_spoils_its_pin_stays_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(tmp_path / 'spoiled'))
+    (tmp_path / 'data.txt').write_bytes(b'sealed')
+    digest = hashlib.sha256(b'sealed').hexdigest()
+    body = (
+        "pathlib.Path('data.txt').write_text('changed')\n"
+        "pathlib.Path('spoiled').write_text('')\n"
+        f'{_HANGS}'
+    )
+    check = replace(_check('writes', _script(tmp_path, body)), pins=(('data.txt', digest),))
+    runner = SubprocessGateRunner(timeout_seconds=1.0, repeat_after_kill=2)
+
+    (result,) = runner.run(tmp_path, [check])
+
+    assert (result.outcome_class, result.timed_out, len(result.runs)) == ('cap', True, 1)
+    assert result.duration_s is not None
+    assert result.detail.startswith('timed out after 1s\nnot repeated: pin failed: ')
+
+
+def test_a_product_red_whose_repeat_cannot_start_the_shell_stays_product(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = gate_runner.run_with_timeout
+    started: list[str] = []
+
+    def refuse_the_second(command: str, *args: Any, **kwargs: Any) -> Any:
+        started.append(command)
+        if len(started) > 1:
+            raise OSError(errno.ENOENT, 'no such shell')
+        return real(command, *args, **kwargs)
+
+    class Kept:
+        def save_output(
+            self, position: int, name: str, stdout: str, stderr: str, *, run: int = 1
+        ) -> str:
+            return f'log of run {run}'
+
+        def check_finished(self, result: CheckResult) -> None:
+            pass
+
+    monkeypatch.setattr(gate_runner, 'run_with_timeout', refuse_the_second)
+    command = f'"{_PY}" -c "print(\'said-once\'); raise SystemExit(1)"'
+    check = replace(_check('bad', command), reruns=2)
+
+    (result,) = SubprocessGateRunner(recorder=Kept(), rerun_red=True).run(tmp_path, [check])
+
+    assert (result.outcome_class, result.exit_code, len(result.runs)) == ('product', 1, 1)
+    assert result.duration_s is not None
+    assert 'said-once' in result.output_tail
+    assert result.output_path == 'log of run 1'
+    assert result.not_repeated is not None
+    assert result.not_repeated.startswith(
+        'not repeated: the shell could not be started: no such shell.'
+    )
+    assert result.not_repeated in result.detail
+    brief = repair_brief(decide((result,)))
+    assert '## Failing checks to repair' in brief and '- bad: exited 1:' in brief
+    assert '## Reds for others' not in brief
+
+
+def test_an_environment_red_is_not_repeated(tmp_path: Path) -> None:
+    check = replace(
+        _check('listed', _script(tmp_path, 'sys.exit(9)')),
+        reruns=3,
+        environment_exit_codes=(9,),
+    )
+    runner = SubprocessGateRunner(rerun_red=True, repeat_after_kill=3)
+    (result,) = runner.run(tmp_path, [check])
+    assert (result.outcome_class, _runs(tmp_path)) == ('environment', 1)

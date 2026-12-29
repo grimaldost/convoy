@@ -13,16 +13,19 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import traceback
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from convoy import __version__
 from convoy.core.advisory import Advisory
 from convoy.core.coverage import definition
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
@@ -34,7 +37,6 @@ from convoy.core.gate import (
 )
 from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec
 from convoy.interface import gate_service, tree_probe
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK
 from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_runner import SubprocessGateRunner
 from convoy.interface.gate_service import (
@@ -235,6 +237,21 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     brief = envelope.pop('repair_brief')
     durations = [check.pop('duration_s') for check in envelope['checks']]
     assert all(isinstance(duration, float) and duration >= 0.0 for duration in durations)
+    assert [check['runs'] for check in envelope['checks']] == [
+        [
+            {
+                'passed': passed,
+                'class': outcome_class,
+                'exit_code': exit_code,
+                'duration_s': duration,
+                'output_path': None,
+            }
+        ]
+        for passed, outcome_class, exit_code, duration in (
+            (True, None, 0, durations[0]),
+            (False, 'product', 1, durations[1]),
+        )
+    ]
     started = datetime.fromisoformat(envelope.pop('started_at'))
     finished = datetime.fromisoformat(envelope.pop('finished_at'))
     assert started.utcoffset() == UTC.utcoffset(None)
@@ -258,6 +275,9 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timed_out': False,
                 'timeout_seconds': 60,
                 'pin_failed': False,
+                'class': None,
+                'runs': envelope['checks'][0]['runs'],
+                'not_repeated': None,
                 'detail': '',
                 'command': _OK,
                 'definition': definition(_check('any', _OK)),
@@ -276,6 +296,9 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timed_out': False,
                 'timeout_seconds': 60,
                 'pin_failed': False,
+                'class': 'product',
+                'runs': envelope['checks'][1]['runs'],
+                'not_repeated': None,
                 'detail': envelope['checks'][1]['detail'],
                 'command': _RED,
                 'definition': definition(_check('any', _RED)),
@@ -459,7 +482,7 @@ def test_host_facts_read_the_real_host() -> None:
 def test_brief_envelope_does_not_carry_the_environment(tmp_path: Path) -> None:
     spec = _spec(_check('a', _OK))
     brief = gate_brief_envelope(run_gate(spec, tmp_path))
-    assert set(brief) == {'ok', 'outcome', 'repair_brief', 'partial', 'convoy_version'}
+    assert set(brief) == {'ok', 'outcome', 'repair_brief', 'partial', 'classes', 'convoy_version'}
 
 
 def test_envelope_repair_brief_is_empty_on_a_green_gate(tmp_path: Path) -> None:
@@ -635,13 +658,14 @@ def test_gate_spec_env_injects_no_default_for_an_explicit_series_file(tmp_path: 
     assert 'CONVOY_ORACLES' not in env
 
 
-def test_gate_brief_envelope_carries_exactly_five_fields(tmp_path: Path) -> None:
+def test_gate_brief_envelope_carries_exactly_six_fields(tmp_path: Path) -> None:
     outcome = run_gate(_spec(_check('ok', _OK)), tmp_path)
     assert gate_brief_envelope(outcome) == {
         'ok': True,
         'outcome': 'completed',
         'repair_brief': '',
         'partial': False,
+        'classes': {},
         'convoy_version': __version__,
     }
 
@@ -1622,3 +1646,109 @@ def test_an_unstamped_file_with_unknown_names_keeps_its_verdict(tmp_path: Path) 
     assert len(told) == 3
     for name, message in zip(('notes', 'timeout_second', 'blockng'), told, strict=True):
         assert repr(name) in message
+
+
+# --- the class of a red -------------------------------------------------------------------------
+
+
+def _held_out(tmp_path: Path, name: str = 'oracle', run: str = _RED, **more: Any) -> Check:
+    asset = tmp_path / f'{name}.py'
+    asset.write_text('', encoding='utf-8')
+    return Check(name=name, run=run, blocking=True, independent=True, asset=str(asset), **more)
+
+
+def _workspace(tmp_path: Path) -> Path:
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    return workspace
+
+
+def test_the_envelope_lists_the_product_red_to_repair_and_the_environment_red_apart(
+    tmp_path: Path,
+) -> None:
+    workspace = _workspace(tmp_path)
+    spec = _spec(
+        Check(name='suite', run=_RED, blocking=True),
+        _held_out(tmp_path, requires=('no-such-command-zz',)),
+        Check(name='ok', run=_OK, blocking=True),
+    )
+
+    envelope = gate_envelope(spec, workspace, run_gate(spec, workspace))
+
+    assert [entry['class'] for entry in envelope['checks']] == ['product', 'environment', None]
+    to_repair, _, apart = envelope['repair_brief'].partition('\n\n## ')
+    assert '- suite: ' in to_repair and 'oracle' not in to_repair
+    assert '- oracle (environment, for the operator): ' in apart
+    assert envelope['blocking_red'] is True
+    # The only red of a held-out check is not one of the work.
+    assert envelope['independent_red'] is False
+
+
+def test_the_brief_envelope_says_the_class_of_each_blocking_red(tmp_path: Path) -> None:
+    spec = _spec(
+        Check(name='suite', run=_RED, blocking=True),
+        Check(name='tool', run=_OK, blocking=True, requires=('no-such-command-zz',)),
+        Check(name='advice', run=_RED, blocking=False),
+        Check(name='ok', run=_OK, blocking=True),
+    )
+    envelope = gate_brief_envelope(run_gate(spec, tmp_path))
+    assert envelope['classes'] == {'suite': 'product', 'tool': 'environment'}
+
+
+def test_an_asset_that_goes_away_during_the_gate_is_a_seal_red(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    oracle = _held_out(tmp_path, run=_OK)
+    code = f"import os; os.remove(r'{oracle.asset}')"
+    remover = Check(name='remover', run=f'"{_PY}" -c "{code}"', blocking=True)
+
+    outcome = run_gate(_spec(remover, oracle), workspace)
+
+    assert [result.outcome_class for result in outcome.verdict.results] == [None, 'seal']
+    assert outcome.verdict.independent_red is False
+
+
+# --- repeats --------------------------------------------------------------------------------------
+
+
+def _fails_once(tmp_path: Path) -> str:
+    marker = (tmp_path / 'ran').as_posix()
+    code = f"import os, sys; seen = os.path.exists('{marker}'); open('{marker}', 'w'); "
+    return f'"{_PY}" -c "{code}sys.exit(0 if seen else 1)"'
+
+
+def test_a_check_with_reruns_that_fails_once_is_green_and_both_runs_are_listed(
+    tmp_path: Path,
+) -> None:
+    spec = _spec(Check(name='flaky', run=_fails_once(tmp_path), blocking=True, reruns=2))
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    (entry,) = envelope['checks']
+    assert (envelope['outcome'], entry['passed'], entry['class']) == ('completed', True, None)
+    assert [(run['passed'], run['class']) for run in entry['runs']] == [
+        (False, 'product'),
+        (True, None),
+    ]
+    assert entry['not_repeated'] is None
+
+
+_SLEEPS = f'"{_PY}" -c "import time; time.sleep(60)"'
+
+
+@pytest.mark.parametrize(('repeats', 'runs'), [(None, 2), (0, 1), (2, 3)])
+def test_the_gate_repeats_a_killed_check_as_often_as_the_file_says(
+    tmp_path: Path, repeats: int | None, runs: int
+) -> None:
+    spec = _spec(Check(name='hangs', run=_SLEEPS, blocking=True, timeout_seconds=1))
+    if repeats is not None:
+        spec = replace(spec, repeat_after_kill=repeats)
+    (result,) = run_gate(spec, tmp_path).verdict.results
+    assert (result.outcome_class, len(result.runs)) == ('cap', runs)
+
+
+def test_a_deadline_that_leaves_less_than_a_second_run_records_no_repeat(
+    tmp_path: Path,
+) -> None:
+    spec = _spec(Check(name='hangs', run=_SLEEPS, blocking=True, timeout_seconds=1))
+    outcome = run_gate(spec, tmp_path, deadline=time.monotonic() + 1.5)
+    (entry,) = gate_envelope(spec, tmp_path, outcome)['checks']
+    assert (entry['class'], len(entry['runs'])) == ('cap', 1)
+    assert entry['not_repeated'] == 'not repeated: no time left'

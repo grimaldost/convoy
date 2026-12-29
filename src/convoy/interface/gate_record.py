@@ -4,7 +4,8 @@ A verdict keeps about two thousand characters of what a check said, and a gate t
 stopped returns none at all. ``convoy gate`` and ``convoy_gate`` therefore record each run in
 a folder of its own, outside the workspace:
 
-- ``checks/<NN>-<name>.log``: the whole output of a check that ran;
+- ``checks/<NN>-<name>.log``: the whole output of a check that ran, and
+  ``<NN>-<name>.run<K>.log`` that of its K-th run when it was repeated;
 - ``results.jsonl``: one line per finished check, written before the next one starts;
 - ``envelope.json``: the full envelope, absent when the gate did not reach its end.
 
@@ -26,7 +27,7 @@ from typing import Any
 
 from convoy.core.advisory import Advisory
 from convoy.core.coverage import definition
-from convoy.core.gate import CheckResult, LogDirError
+from convoy.core.gate import CheckResult, CheckRun, LogDirError
 from convoy.interface.fs_probe import lies_inside
 from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
 
@@ -58,6 +59,9 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'timed_out': result.timed_out,
         'timeout_seconds': result.timeout_seconds,
         'pin_failed': result.pin_failed,
+        'class': result.outcome_class,
+        'runs': [_run_entry(run) for run in result.runs],
+        'not_repeated': result.not_repeated,
         'detail': result.detail,
         'command': result.check.run,
         'definition': definition(result.check),
@@ -66,6 +70,18 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'output_tail': result.output_tail,
         'output_truncated': result.output_truncated,
         'output_path': result.output_path,
+    }
+
+
+def _run_entry(run: CheckRun) -> dict[str, Any]:
+    """One object of the ``runs`` of a check's entry."""
+    return {
+        'passed': run.passed,
+        'class': run.outcome_class,
+        'exit_code': run.exit_code,
+        'duration_s': run.duration_s,
+        # The file of a run of its own is not named yet: ``output_path`` of the entry has it.
+        'output_path': None,
     }
 
 
@@ -122,8 +138,10 @@ class GateRecorder:
         self._say(str(self._folder))
         return ()
 
-    def save_output(self, position: int, name: str, stdout: str, stderr: str) -> str | None:
-        """Write a check's whole output; the file's path, or ``None`` when that failed.
+    def save_output(
+        self, position: int, name: str, stdout: str, stderr: str, *, run: int = 1
+    ) -> str | None:
+        """Write the whole output of a check's *run*-th run; the file's path, or ``None``.
 
         Each stream follows a line that names it, and one that ends inside a line gets a line
         break before the next stream's name.
@@ -131,7 +149,8 @@ class GateRecorder:
         if self._folder is None:
             return None
         safe = _UNSAFE_IN_A_NAME.sub('_', name)[:_NAME_CHARS]
-        path = self._folder / _CHECKS / f'{position:02d}-{safe}.log'
+        repeat = '' if run == 1 else f'.run{run}'
+        path = self._folder / _CHECKS / f'{position:02d}-{safe}{repeat}.log'
         separator = '' if not stdout or stdout.endswith('\n') else '\n'
         try:
             with path.open('xb') as log:

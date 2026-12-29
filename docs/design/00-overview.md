@@ -115,6 +115,7 @@ convoy/
       coverage.py           # which checks a tree has passed, from recorded envelopes (`convoy verify`)
       dag.py                # C1 depends_on ordering (stable toposort, cycle detection)
       graph.py              # that sort on bare (id, depends_on) pairs, shared with spec.py
+      exit_codes.py         # the codes a convoy process exits with
       external_writes.py    # scan a spawn's stream for pushes and PRs it made outside the workspace
       gate.py               # C2 verdict logic (pure) — receives check + independence
       governance.py         # C4 config resolution + parity enforcement

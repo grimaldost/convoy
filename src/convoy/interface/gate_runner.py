@@ -6,7 +6,13 @@ check's ``run`` command in the workspace under a bounded timeout via
 ``convoy.interface.proc.run_with_timeout``. A check passes only when it neither
 timed out nor exited nonzero; on a red it carries a short, useful ``detail`` — a
 timeout note, or a labelled, bounded tail of each stream that said anything (stdout,
-stderr, or both) — so a fix loop has something to re-brief with.
+stderr, or both) — so a fix loop has something to re-brief with — and its class, which says
+who acts on it (``core.gate``). A command the check ``requires`` is looked up before the check
+runs, and a missing one is an ``environment`` red with no run.
+
+A caller may ask for repeats: of a check a limit killed, and of a ``product`` red of a check
+that says ``reruns``. The result is that of the last run: a repeat that runs no command does not
+replace it.
 
 Checks run under a sanitized environment (:func:`gate_env`): the host env minus the
 variables that make a Python launcher print an environment-mismatch warning, which would
@@ -15,6 +21,7 @@ series file sets for the check (``Check.env``), and last what a gate tells its c
 """
 
 import os
+import shutil
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
@@ -22,15 +29,18 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
 
-from convoy.core.gate import CheckResult
+from convoy.core.gate import CAP, ENVIRONMENT, PRODUCT, CheckResult, CheckRun
 from convoy.core.spec import Check
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.pin_probe import pin_result
-from convoy.interface.proc import ProcResult, run_with_timeout
+from convoy.interface.proc import ProcResult, kill_seconds, run_with_timeout
 
 # How much of a failing command's captured output to keep in the detail. Enough
 # to be useful in a re-brief without dragging a whole test log into telemetry.
 _DETAIL_TAIL_CHARS = 2000
+
+# Why a repeat that was due does not start when it does not fit before the caller's deadline.
+_NO_TIME_LEFT = 'no time left'
 
 # Host variables that make a Python launcher announce an environment mismatch on stderr
 # before the check has done anything. convoy runs checks in the scored workspace, which is
@@ -89,6 +99,59 @@ def _without(env: Mapping[str, str], names: Iterable[str], *, windows: bool) -> 
     }
 
 
+def _missing_commands(
+    workspace: Path,
+    commands: Sequence[str],
+    env: Mapping[str, str],
+    *,
+    windows: bool = os.name == 'nt',
+) -> list[str]:
+    """Those of *commands* that are no program on the ``PATH`` of *env*, as a shell there looks.
+
+    A relative folder of the ``PATH`` is read from *workspace*, where the check runs, and on
+    Windows that folder is looked in first, as ``cmd.exe`` does, and the extensions are those of
+    the ``PATHEXT`` of *env*. A command written with a folder is looked for there alone. A builtin
+    of a shell is no program, so it is missing.
+    """
+    root = Path(os.path.abspath(workspace))
+    path = next(
+        (value for name, value in env.items() if (name.upper() if windows else name) == 'PATH'),
+        os.defpath,
+    )
+    pathext = ''
+    if windows:
+        pathext = next((value for name, value in env.items() if name.upper() == 'PATHEXT'), '')
+    folders = [
+        root / entry.strip('"') if windows else root / entry for entry in path.split(os.pathsep)
+    ]
+    if windows:
+        folders.insert(0, root)
+    missing = []
+    for command in commands:
+        written_with_a_folder = bool(os.path.dirname(command))
+        places = [root / command] if written_with_a_folder else [f / command for f in folders]
+        # Each with its folder, so that nothing is looked for on convoy's own PATH or beside it.
+        if not any(_is_program(str(place), pathext) for place in places):
+            missing.append(command)
+    return missing
+
+
+def _is_program(place: str, pathext: str) -> bool:
+    """Whether a shell finds a program at *place*, a path with its folder.
+
+    Under a *pathext*, a ``PATHEXT`` of Windows, the name is tried with each extension of it, and
+    as written when it ends in one. Under an empty one ``shutil.which`` decides, which reads the
+    ``PATHEXT`` of convoy itself.
+    """
+    extensions = [extension.rstrip('.') for extension in pathext.split(';') if extension]
+    if not extensions:
+        return shutil.which(place) is not None
+    names = [place + extension for extension in extensions]
+    if place.upper().endswith(tuple(extension.upper() for extension in extensions)):
+        names.append(place)
+    return any(os.path.isfile(name) for name in names)
+
+
 class GateRunner(Protocol):
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]: ...
 
@@ -99,8 +162,13 @@ class CheckRecorder(Protocol):
     Neither method raises for a failed write: a record never changes a verdict.
     """
 
-    def save_output(self, position: int, name: str, stdout: str, stderr: str) -> str | None:
-        """Keep the whole output of the check at *position* (from 1); the file's path."""
+    def save_output(
+        self, position: int, name: str, stdout: str, stderr: str, *, run: int = 1
+    ) -> str | None:
+        """Keep the whole output of run *run* of the check at *position* (both from 1).
+
+        Returns the file's path.
+        """
         ...
 
     def check_finished(self, result: CheckResult) -> None:
@@ -114,10 +182,30 @@ class SubprocessGateRunner:
         timeout_seconds: float = 300.0,
         recorder: CheckRecorder | None = None,
         last_env: Mapping[str, str | None] = MappingProxyType({}),
+        *,
+        isolation_class: str | None = None,
+        repeat_after_kill: int = 0,
+        rerun_red: bool = False,
+        deadline: float | None = None,
     ) -> None:
+        """*isolation_class* is the class of a red for an isolation that nothing backs.
+
+        The gate service refuses such a check before it runs anything, so one that fails here
+        lost its asset during the gate, which is a ``seal`` red. ``convoy run`` passes none.
+
+        *repeat_after_kill* is how often a check a limit killed is run again, and *rerun_red*
+        whether a ``product`` red is run again as often as its check's ``reruns`` says.
+        ``convoy run`` passes neither, so it repeats nothing. A repeat of either kind starts only
+        when the check's limit and those of the checks still to run fit before *deadline*, a value
+        of ``time.monotonic()``, with the time a kill takes for each of them.
+        """
         self._timeout_seconds = timeout_seconds
         self._recorder = recorder
         self._last_env = last_env
+        self._isolation_class = isolation_class
+        self._repeat_after_kill = repeat_after_kill
+        self._rerun_red = rerun_red
+        self._deadline = deadline
 
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]:
         """Run each check's ``run`` command in ``workspace``, in order.
@@ -128,7 +216,11 @@ class SubprocessGateRunner:
         ``CheckResult``, isolation failed, so the command is **not** run and that
         failing result is recorded (fail-closed). Then the files the check pins are
         hashed, and ``pin_result(workspace, check)`` does the same for one that is not
-        as pinned. Otherwise the command runs via
+        as pinned. Then each command the check ``requires`` is looked up in the environment
+        it runs with, and a missing one is an ``environment`` red. A repeat goes through all of
+        it again, and one that stops at any of these, or at a shell that cannot be started,
+        leaves the result of the last run, with why in ``not_repeated`` and ``detail``.
+        Otherwise the command runs via
         ``run_with_timeout`` under :func:`gate_env` — the host environment minus
         the variables that would make a launcher print a mismatch warning ahead
         of the check's own output, with the check's ``env`` over it.
@@ -143,13 +235,7 @@ class SubprocessGateRunner:
         """
         results: list[CheckResult] = []
         for position, check in enumerate(checks, start=1):
-            # Fail-closed: never run a check whose independence isn't backed, or whose own
-            # files are not the ones its author pinned.
-            result = (
-                isolation_result(workspace, check)
-                or pin_result(workspace, check)
-                or self._run_one(workspace, check, position)
-            )
+            result = self._judged(workspace, check, position, checks[position:])
             result = replace(result, timeout_seconds=self._limit_of(check))
             if self._recorder is not None:
                 self._recorder.check_finished(result)
@@ -159,32 +245,117 @@ class SubprocessGateRunner:
     def _limit_of(self, check: Check) -> float:
         return self._timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
 
-    def _run_one(self, workspace: Path, check: Check, position: int) -> CheckResult:
+    def _longest(self, checks: Sequence[Check]) -> float:
+        """How long running each of *checks* once may take, when each one is killed."""
+        return sum(self._limit_of(check) for check in checks) + kill_seconds(len(checks))
+
+    def _judged(
+        self, workspace: Path, check: Check, position: int, later: Sequence[Check]
+    ) -> CheckResult:
+        """The result of *check*: that of its last run, with every run it had.
+
+        A repeat starts only when it and the checks of *later*, those still to run after this
+        one, fit before the deadline. A repeat that runs no command is no run: the result stays
+        that of the run before it, and says why the repeat did not run.
+        """
+        after_kill = self._repeat_after_kill
+        after_red = check.reruns if self._rerun_red else 0
+        result = self._attempt(workspace, check, position, 1)
+        runs = result.runs
+        while True:
+            if result.outcome_class == CAP and after_kill:
+                after_kill -= 1
+            elif result.outcome_class == PRODUCT and after_red:
+                after_red -= 1
+            else:
+                return replace(result, runs=runs)
+            deadline = self._deadline
+            if (
+                deadline is not None
+                and time.monotonic() + self._longest((check, *later)) > deadline
+            ):
+                return _not_repeated(result, runs, _NO_TIME_LEFT)
+            repeat = self._attempt(workspace, check, position, len(runs) + 1)
+            if not repeat.runs:
+                why = repeat.detail.replace('The check did not run', 'The repeat did not run')
+                return _not_repeated(result, runs, why)
+            result = repeat
+            runs += repeat.runs
+
+    def _attempt(self, workspace: Path, check: Check, position: int, run: int) -> CheckResult:
+        """One run of *check*, its *run*-th: its command's, or why the command did not run."""
+        # Fail-closed: never run a check whose independence isn't backed, or whose own
+        # files are not the ones its author pinned.
+        unbacked = isolation_result(workspace, check)
+        if unbacked is not None:
+            return replace(unbacked, outcome_class=self._isolation_class)
+        unsealed = pin_result(workspace, check)
+        if unsealed is not None:
+            return unsealed
         env = gate_env(set_by_file=dict(check.env), last=self._last_env)
+        missing = _missing_commands(workspace, check.requires, env)
+        if missing:
+            named = ', '.join(map(repr, missing))
+            return _environment(check, f'not on the PATH: {named}. The check did not run.')
+        return self._run_one(workspace, check, env, position, run)
+
+    def _run_one(
+        self, workspace: Path, check: Check, env: Mapping[str, str], position: int, run: int
+    ) -> CheckResult:
         limit = self._limit_of(check)
         started = time.monotonic()
-        result = run_with_timeout(check.run, workspace, limit, env=env)
+        try:
+            result = run_with_timeout(check.run, workspace, limit, env=env)
+        except (OSError, ValueError) as exc:  # ValueError: no system takes it, as with a NUL
+            if not Path(workspace).is_dir():
+                raise  # no class: the gate has nothing to judge
+            reason = (exc.strerror if isinstance(exc, OSError) else None) or str(exc)
+            return _environment(
+                check, f'the shell could not be started: {reason}. The check did not run.'
+            )
         duration_s = time.monotonic() - started
         output_path = None
         if self._recorder is not None:
             output_path = self._recorder.save_output(
-                position, check.name, result.stdout, result.stderr
+                position, check.name, result.stdout, result.stderr, run=run
             )
         passed = not result.timed_out and result.exit_code == 0
+        outcome_class = None if passed else _class_of(result, check)
+        # The structured half of the prose: a timed-out command has no exit
+        # of its own, so the code is None exactly when ``timed_out`` says why.
+        exit_code = None if result.timed_out else result.exit_code
         output_tail, output_truncated = _output_tail(result)
         return CheckResult(
             check=check,
             passed=passed,
             detail='' if passed else _red_detail(result, limit),
-            # The structured half of the prose: a timed-out command has no exit
-            # of its own, so the code is None exactly when ``timed_out`` says why.
-            exit_code=None if result.timed_out else result.exit_code,
+            exit_code=exit_code,
             timed_out=result.timed_out,
             duration_s=duration_s,
             output_tail=output_tail,
             output_truncated=output_truncated,
             output_path=output_path,
+            outcome_class=outcome_class,
+            runs=(CheckRun(passed, outcome_class, exit_code, duration_s),),
         )
+
+
+def _not_repeated(result: CheckResult, runs: tuple[CheckRun, ...], reason: str) -> CheckResult:
+    """*result*, that of the last run, with why no further run of it came."""
+    said = f'not repeated: {reason}'
+    return replace(result, runs=runs, not_repeated=said, detail=f'{result.detail}\n{said}')
+
+
+def _environment(check: Check, detail: str) -> CheckResult:
+    """The red of a check whose command could not be run here."""
+    return CheckResult(check=check, passed=False, detail=detail, outcome_class=ENVIRONMENT)
+
+
+def _class_of(result: ProcResult, check: Check) -> str:
+    """The class of the red of a command that was started."""
+    if result.timed_out:
+        return CAP
+    return ENVIRONMENT if result.exit_code in check.environment_exit_codes else PRODUCT
 
 
 def _split_budget(first: int, second: int, budget: int) -> tuple[int, int]:

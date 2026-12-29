@@ -32,6 +32,7 @@ from survivors import wait_for_file
 from test_headless_spawn import _result_line, _write_stub, end_the_stub
 from test_reporter import RecordingReporter
 
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_BUDGET, EXIT_INFRASTRUCTURE, EXIT_OK
 from convoy.core.gate import CheckResult, decide, repair_brief
 from convoy.core.preflight import Advisory
 from convoy.core.spec import (
@@ -46,10 +47,6 @@ from convoy.core.spec import (
     Tools,
 )
 from convoy.interface.drivers.headless import (
-    EXIT_BLOCKED,
-    EXIT_BUDGET,
-    EXIT_INFRASTRUCTURE,
-    EXIT_OK,
     RunOutcome,
     _commit_subject,
     _fix_brief,
@@ -682,8 +679,12 @@ def test_fix_brief_carries_a_declared_repair_hint() -> None:
     bare = Check(name='suite', run='pytest', blocking=True)
     verdict = decide(
         [
-            CheckResult(check=hinted, passed=False, detail='exited 1: stale mirror'),
-            CheckResult(check=bare, passed=False, detail='exited 1: 3 failed'),
+            CheckResult(
+                check=hinted, passed=False, detail='exited 1: stale mirror', outcome_class='product'
+            ),
+            CheckResult(
+                check=bare, passed=False, detail='exited 1: 3 failed', outcome_class='product'
+            ),
         ]
     )
 
@@ -712,9 +713,15 @@ def test_fix_brief_is_the_brief_plus_the_shared_repair_section() -> None:
     advice = Check(name='advice', run='x', blocking=False)
     verdict = decide(
         [
-            CheckResult(check=oracle, passed=False, detail='exited 1: 2 failed'),
-            CheckResult(check=bare, passed=False, detail='exited 1: 3 failed'),
-            CheckResult(check=advice, passed=False, detail='exited 1: nit'),
+            CheckResult(
+                check=oracle, passed=False, detail='exited 1: 2 failed', outcome_class='product'
+            ),
+            CheckResult(
+                check=bare, passed=False, detail='exited 1: 3 failed', outcome_class='product'
+            ),
+            CheckResult(
+                check=advice, passed=False, detail='exited 1: nit', outcome_class='product'
+            ),
         ]
     )
 
@@ -2327,3 +2334,36 @@ def test_a_run_gives_its_checks_the_env_and_records_no_value(harness: Harness) -
             harness.outputs / 'spawns.jsonl', run_id='run-env', series_id=series.id, outcome=outcome
         )
     )
+
+
+def test_a_check_killed_by_its_limit_is_never_merged(harness: Harness) -> None:
+    """One check that sleeps past its limit: blocked, exit 1, nothing integrated."""
+    sleeps = f'"{sys.executable}" -c "import time; time.sleep(60)"'
+    check = Check(name='sleeps', run=sleeps, blocking=True, timeout_seconds=1)
+    series = _one_pr_series(_make_series(harness.repo, check))
+
+    outcome = _run(harness, series, MarkerSpawn([ok_result()], ['PR-1']), 'killed')
+
+    assert (outcome.outcome, outcome.integrated, outcome.exit_code) == ('blocked', False, 1)
+    (gate, *_) = _events_of(_read_events(harness.outputs), 'gate_complete')
+    assert (gate['blocking_red'], gate['independent_red']) == (True, False)
+
+
+def test_a_run_repeats_no_check(harness: Harness) -> None:
+    """Neither a killed one nor one whose file asks for reruns."""
+    runs = harness.outputs.parent / 'runs'
+    code = f"import time; open('{runs.as_posix()}', 'a').write('x'); time.sleep(60)"
+    check = Check(
+        name='sleeps',
+        run=f'"{sys.executable}" -c "{code}"',
+        blocking=True,
+        timeout_seconds=1,
+        reruns=3,
+    )
+    series = _one_pr_series(_make_series(harness.repo, check))
+    spawn = MarkerSpawn([ok_result()], ['PR-1'])
+
+    outcome = _run(harness, replace(series, repeat_after_kill=3), spawn, 'once')
+
+    assert outcome.outcome == 'blocked'
+    assert runs.read_text(encoding='utf-8') == 'x'

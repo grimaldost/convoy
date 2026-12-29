@@ -11,8 +11,8 @@ from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
 import convoy.interface.gate_scaffold as gate_scaffold
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.core.spec import Check, load_gate_spec
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_scaffold import (
     GateScaffoldError,

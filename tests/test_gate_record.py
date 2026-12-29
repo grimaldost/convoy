@@ -27,10 +27,10 @@ import convoy.interface.cli as cli
 import convoy.interface.gate_runner as gate_runner
 import convoy.interface.gate_service as gate_service
 import convoy.interface.mcp.server as srv
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.core.gate import LogDirError
 from convoy.core.spec import Check, GateSpec
 from convoy.interface import gate_record
-from convoy.interface.drivers.headless import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 
 runner = CliRunner()
 
@@ -804,6 +804,8 @@ def test_an_oserror_that_ends_the_gate_keeps_what_finished(
 
     def vanishing(command: str, *arguments: Any, **options: Any) -> Any:
         if 'check-1.py' in command:
+            # The workspace is what went: a shell that alone cannot start is a class of the check.
+            gate.workspace.rename(tmp_path / 'vanished')
             raise OSError('mount vanished')
         return real_run(command, *arguments, **options)
 
@@ -811,6 +813,7 @@ def test_an_oserror_that_ends_the_gate_keeps_what_finished(
     code, envelope, _ = gate.run('--log-dir', tmp_path / 'cli')
     assert (code, envelope['error_kind']) == (EXIT_USAGE, 'filesystem')
     assert envelope['log_dir'] == str(tmp_path / 'cli')
+    (tmp_path / 'vanished').rename(gate.workspace)
     assert gate.call(log_dir=str(tmp_path / 'mcp'))['log_dir'] == str(tmp_path / 'mcp')
     for folder in (tmp_path / 'cli', tmp_path / 'mcp'):
         assert [entry['name'] for entry in _results(folder)] == ['first']
@@ -987,3 +990,51 @@ def test_the_suites_gates_record_under_the_sessions_directory(
     )
     for envelope in (gate.run()[1], json.loads(child.stdout)):
         assert Path(envelope['log_dir']).is_relative_to(tmp_path_factory.getbasetemp())
+
+
+def test_a_check_that_its_class_kept_from_running_has_its_line(tmp_path: Path) -> None:
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    checks = (
+        Check(name='tool', run='exit 0', blocking=True, requires=('no-such-command-zz',)),
+        Check(name='sealed', run='exit 0', blocking=True, pins=(('gone.py', 'ab' * 32),)),
+    )
+    spec = GateSpec(id='rec', checks=checks, timeout_seconds=60)
+    recorder = gate_record.GateRecorder(tmp_path / 'log')
+
+    gate_service.run_gate(spec, workspace, recorder=recorder)
+
+    lines = (tmp_path / 'log' / 'results.jsonl').read_text(encoding='utf-8').splitlines()
+    assert [(line['class'], line['output_path']) for line in map(json.loads, lines)] == [
+        ('environment', None),
+        ('seal', None),
+    ]
+
+
+def test_each_run_of_a_repeated_check_keeps_its_output(tmp_path: Path) -> None:
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    script = workspace / 'twice.py'
+    script.write_text(
+        'import pathlib, sys\n'
+        "seen = pathlib.Path('ran').exists()\n"
+        "pathlib.Path('ran').write_text('')\n"
+        "print('second' if seen else 'first')\n"
+        'sys.exit(0 if seen else 1)\n',
+        encoding='utf-8',
+    )
+    check = Check(name='flaky', run=f'"{sys.executable}" twice.py', blocking=True, reruns=1)
+    spec = GateSpec(id='rec', checks=(check,), timeout_seconds=60)
+    recorder = gate_record.GateRecorder(tmp_path / 'log')
+
+    outcome = gate_service.run_gate(spec, workspace, recorder=recorder)
+
+    assert recorder.close() == ()
+    logs = tmp_path / 'log' / 'checks'
+    assert sorted(path.name for path in logs.iterdir()) == ['01-flaky.log', '01-flaky.run2.log']
+    assert 'first' in (logs / '01-flaky.log').read_text(encoding='utf-8')
+    assert 'second' in (logs / '01-flaky.run2.log').read_text(encoding='utf-8')
+    (result,) = outcome.verdict.results
+    assert result.output_path == str(logs / '01-flaky.run2.log')
+    (line,) = (tmp_path / 'log' / 'results.jsonl').read_text(encoding='utf-8').splitlines()
+    assert [run['passed'] for run in json.loads(line)['runs']] == [False, True]

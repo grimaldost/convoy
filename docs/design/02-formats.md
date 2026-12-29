@@ -21,15 +21,17 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[governance.budgets]` | `implementation`, `review`, `fix` | USD ceiling per role |
 | `[governance.tools]` | `implementation`, `review`, `fix` | Tool allow-list per role |
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
+| `[gate]` | `repeat_after_kill` | Optional, and needs the schema stamp. How often the gate repeats a check that a limit killed (see "Settings") |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins`, `requires`, `environment_exit_codes`, `reruns` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides |
 
 **Names convoy does not read.** In a file with the schema stamp (below) such a name is
 refused. In a file without it, a top-level key or table that is not in the table above, or a
 key that convoy does not read in one of those tables, is not refused for that: a file that is
-accepted otherwise loads and runs as if it were absent. A top-level `extra` is not such a name:
-it ships with the stamp, and is refused without it (below). A required table under a mistyped
+accepted otherwise loads and runs as if it were absent. A top-level `extra` or `gate`, and a
+check's `requires`, `environment_exit_codes` or `reruns`, are not such names: each ships with the
+stamp, and is refused without it (below). A required table under a mistyped
 name and under no right one (`[gouvernance]` for `[governance]` in a series) is refused as
 missing, with no suggestion. `convoy gate`, `convoy_gate` and `convoy validate` tell each unread
 name in an advisory of kind `spec`, with the nearest known name when one is close. The gate tells those
@@ -297,8 +299,8 @@ is written for. It is not `[series].version`, which is the series' own version. 
 carries it:
 
 - A name no loader reads is **refused**, in every table a loader reads. The gate's loader reads
-  the top level, `[series]`, `[governance]`, `[[checks]]` and `[[prs]]`; the run's reads those
-  and `[branches]`, `[paths]`, `[review]`, `[governance.budgets]` and `[governance.tools]`. The
+  the top level, `[series]`, `[governance]`, `[gate]`, `[[checks]]` and `[[prs]]`; the run's reads
+  those and `[branches]`, `[paths]`, `[review]`, `[governance.budgets]` and `[governance.tools]`. The
   refusal names the key, the one it was likely meant to be when one is close, and the known ones.
 - `[extra]` is reserved: convoy never reads it, and another tool keeps what it needs there. A
   table of your own that is in the file already moves under it. An `extra` that is not a table
@@ -309,8 +311,9 @@ carries it:
 A file with a newer stamp than the engine reads is refused, and the message names both; `convoy
 gate --trust` refuses it too, as any stamp convoy cannot read, and pins nothing. A file
 without a stamp loads as before, with the advisories above. A key that ships with the stamp or
-after it (`[extra]` so far) is refused there, with the instruction to add the stamp: an old file
-keeps working, and a new key is never dropped in silence. A `convoy_schema` written under
+after it (`[extra]`, the `[gate]` table and its `repeat_after_kill`, and a check's `requires`,
+`environment_exit_codes` and `reruns`) is refused there, with the instruction to add the stamp: an
+old file keeps working, and a new key is never dropped in silence. A `convoy_schema` written under
 `[series]` is no stamp: convoy reads it only at the top of the file, above the first table, and
 says so in the advisory, or in the refusal of a file that has a real one too. `convoy init` and
 `convoy gate --init` write the stamp. `machine.toml` may carry it too; nothing written there
@@ -330,6 +333,9 @@ Keys that choose a rule.
 | `[governance] timeout_seconds` | a whole number from `1` to `2592000` (30 days) | `300`, the gate's; `convoy run` requires the key | the limit of a check, and of a spawn |
 | `timeout_seconds` | a whole number from `1` to `2592000` | none: the `[governance]` value applies | the limit of one check |
 | `blocking` | `true`, `false` | required | whether a red of the check fails the gate |
+| `environment_exit_codes` | a list of whole numbers other than 0 | `[]` | the exit codes that make a red of the check one of class `environment` |
+| `[gate] repeat_after_kill` | `0`, `1`, `2`, `3` | `1` | how often the gate repeats a check that a limit killed ("Repeats" below) |
+| `reruns` | `0`, `1`, `2`, `3` | `0` | how often the gate repeats a `product` red of the check, where one green run makes it green |
 | `[governance] model` | a model id | none: `tier` then names one | the model of a spawn |
 | `[governance] tier` | a tier name | none | the tier a model is resolved from |
 | `[governance] tier_models` | a table of tier = "model" | `{}` | the series' own table from tier to model |
@@ -360,6 +366,7 @@ Keys of a check that state a fact about it.
 | `phases_from` | a phase tag | none | the phase the check holds from |
 | `env` | a table of name = "value" | `{}` | the variables the check runs with |
 | `pins` | a table of path = SHA-256 | `{}` | the bytes of the files the check runs |
+| `requires` | a list of commands | `[]` | the commands the check needs on the `PATH` |
 
 ### Structural keys
 
@@ -393,7 +400,7 @@ This is convoy's economy record and its primary observability surface — design
 so *any* external consumer (a dashboard, a cost report, a blind scorer) can join
 on it without convoy knowing about that consumer.
 
-Every line carries `schema_version` and an `event`. v1 defines five events:
+Every line carries `schema_version`, now `2`, and an `event`. v1 defines five events:
 
 | `event` | Emitted | Required fields |
 |---|---|---|
@@ -514,7 +521,7 @@ Every line carries `schema_version` and an `event`. v1 defines five events:
   there for the run. A consumer reconstructing the outcome reads it as
   `outcome: "abandoned"`, `integrated: false`, and the infrastructure exit code: outside
   the work, and re-runnable with `--resume`.
-- **These two events are additive.** `schema_version` stays `1`; a consumer keys on
+- **These two events are additive.** They left `schema_version` as it was; a consumer keys on
   `event` + `schema_version` and ignores unknown events, so an older reader that
   only knows `run_start` / `spawn_complete` / `run_complete` skips `gate_complete`
   and `pr_skipped` lines without breaking.
@@ -525,6 +532,11 @@ Every line carries `schema_version` and an `event`. v1 defines five events:
   `run_complete` line ever carries: it comes from a `run_abandoned` line, and the
   distinction is that the engine reported the first four about its own run while the fifth
   is a third party's account of a run that never reported anything.
+- **`schema_version` `2`.** `independent_red` of a `gate_complete` line counts only the reds of
+  class `product` ("The class of a red" below), where `1` also counted a check killed by its
+  limit and an isolation that nothing backed. The field has the same name and another meaning, so
+  the version is raised; one constant stamps every line, so every line carries it. The line does
+  not carry the class.
 - **Per-spawn granularity is mandatory.** A run-total-only file cannot be joined
   per spawn and is useless for economy analysis. Each spawn is one line.
 - **`cost_usd` is the provider's number, always.** `cost_estimated` is retired and
@@ -539,10 +551,10 @@ The lines below are dated 2026-07-03 (see the `run_id`) and show the model that 
 then; the `model` in the series example above is the current floor, not what these runs used.
 
 ```json
-{"schema_version": 1, "event": "run_start", "run_id": "20260703T142210Z-a1", "series_id": "add-comparison-ops", "advisories": []}
-{"schema_version": 1, "event": "spawn_complete", "run_id": "20260703T142210Z-a1", "pr_id": "pr-1-lexer", "role": "implementation", "exit_code": 0, "input_tokens": 18422, "output_tokens": 3110, "num_turns": 9, "duration_s": 74.2, "cost_usd": 0.11, "effective_model": "claude-sonnet-5"}
-{"schema_version": 1, "event": "spawn_complete", "run_id": "20260703T142210Z-a1", "pr_id": "pr-1-lexer", "role": "fix", "exit_code": 0, "input_tokens": 9004, "output_tokens": 1520, "num_turns": 4, "duration_s": 38.9, "cost_usd": 0.05, "effective_model": "claude-sonnet-5"}
-{"schema_version": 1, "event": "run_complete", "run_id": "20260703T142210Z-a1", "outcome": "completed", "integrated": true}
+{"schema_version": 2, "event": "run_start", "run_id": "20260703T142210Z-a1", "series_id": "add-comparison-ops", "advisories": []}
+{"schema_version": 2, "event": "spawn_complete", "run_id": "20260703T142210Z-a1", "pr_id": "pr-1-lexer", "role": "implementation", "exit_code": 0, "input_tokens": 18422, "output_tokens": 3110, "num_turns": 9, "duration_s": 74.2, "cost_usd": 0.11, "effective_model": "claude-sonnet-5"}
+{"schema_version": 2, "event": "spawn_complete", "run_id": "20260703T142210Z-a1", "pr_id": "pr-1-lexer", "role": "fix", "exit_code": 0, "input_tokens": 9004, "output_tokens": 1520, "num_turns": 4, "duration_s": 38.9, "cost_usd": 0.05, "effective_model": "claude-sonnet-5"}
+{"schema_version": 2, "event": "run_complete", "run_id": "20260703T142210Z-a1", "outcome": "completed", "integrated": true}
 ```
 
 A **blocked** two-PR run (`pr-1-lexer` → `pr-2-parser`). The initial gate is red on
@@ -552,11 +564,11 @@ a blocking independent check; the bounded fix loop is exhausted and still red, s
 is still `blocking_red`.)
 
 ```json
-{"schema_version": 1, "event": "run_start", "run_id": "20260703T160102Z-b7", "series_id": "add-comparison-ops", "advisories": []}
-{"schema_version": 1, "event": "spawn_complete", "run_id": "20260703T160102Z-b7", "pr_id": "pr-1-lexer", "role": "implementation", "exit_code": 0, "input_tokens": 17330, "output_tokens": 2980, "num_turns": 8, "duration_s": 69.5, "cost_usd": 0.10, "effective_model": "claude-sonnet-5"}
-{"schema_version": 1, "event": "gate_complete", "run_id": "20260703T160102Z-b7", "pr_id": "pr-1-lexer", "attempt": 2, "blocking_red": true, "independent_red": true, "checks": [{"name": "suite", "passed": true, "blocking": true, "independent": false, "detail": "12 passed"}, {"name": "type-contract", "passed": false, "blocking": true, "independent": true, "detail": "type_probe: expected Ordering, got object"}]}
-{"schema_version": 1, "event": "pr_skipped", "run_id": "20260703T160102Z-b7", "pr_id": "pr-2-parser", "reason": "series halted at pr-1-lexer (blocked) before this PR started"}
-{"schema_version": 1, "event": "run_complete", "run_id": "20260703T160102Z-b7", "outcome": "blocked", "integrated": false}
+{"schema_version": 2, "event": "run_start", "run_id": "20260703T160102Z-b7", "series_id": "add-comparison-ops", "advisories": []}
+{"schema_version": 2, "event": "spawn_complete", "run_id": "20260703T160102Z-b7", "pr_id": "pr-1-lexer", "role": "implementation", "exit_code": 0, "input_tokens": 17330, "output_tokens": 2980, "num_turns": 8, "duration_s": 69.5, "cost_usd": 0.10, "effective_model": "claude-sonnet-5"}
+{"schema_version": 2, "event": "gate_complete", "run_id": "20260703T160102Z-b7", "pr_id": "pr-1-lexer", "attempt": 2, "blocking_red": true, "independent_red": true, "checks": [{"name": "suite", "passed": true, "blocking": true, "independent": false, "detail": "12 passed"}, {"name": "type-contract", "passed": false, "blocking": true, "independent": true, "detail": "type_probe: expected Ordering, got object"}]}
+{"schema_version": 2, "event": "pr_skipped", "run_id": "20260703T160102Z-b7", "pr_id": "pr-2-parser", "reason": "series halted at pr-1-lexer (blocked) before this PR started"}
+{"schema_version": 2, "event": "run_complete", "run_id": "20260703T160102Z-b7", "outcome": "blocked", "integrated": false}
 ```
 
 ### Exit codes
@@ -571,6 +583,11 @@ without parsing telemetry:
 | `2` | infrastructure — an auth / quota / retry / timeout halt, re-runnable |
 | `3` | usage — a bad spec, an unreadable file, or a pre-flight problem |
 | `4` | budget — a spawn hit its `--max-budget-usd` cap |
+
+`convoy gate` ends with `0`, `1` or `3`. `convoy verify` ends with `0`, `1`, `3` or `5`, its own
+code for checks that are covered by an accepted red ("Which checks a tree has passed" below).
+Every code is a constant of `convoy.core.exit_codes`. `convoy hook` speaks the hook protocol's
+codes instead: `0` and `2`.
 
 ## Choosing what a gate runs
 
@@ -716,13 +733,14 @@ asset = "${CONVOY_ORACLES}/contract.py"
 - **A pinned `asset`.** For a blocking independent check, an `asset` that is missing when the gate
   starts stays a refusal of the whole gate, pinned or not, and one removed while the gate runs is a
   red of its isolation and not of its pin.
-- **What the red means.** It is about the check and not about the work. A blocking check that is red
-  for it blocks the gate like any red. It does not count towards `independent_red`, and
-  `repair_brief` lists it for the operator, apart from what the implementer repairs. The operator
-  restores the file, or pins it again when the change was meant. The exception is a file the
-  implementer changed itself, as it can one inside the workspace: the brief tells it to put that
-  file back as it was, and never to edit the pin. Either way the implementer is shown a pinned file's
-  path and both digests, which the operator needs. They do not show the content, but whoever can
+- **What the red means.** It is about the check and not about the work, and its class is `seal`. A
+  blocking check that is red for it blocks the gate like any red. It does not count towards
+  `independent_red`, and `repair_brief` lists it for the check author, apart from what the
+  implementer repairs. The check author restores the file, or pins it again when the change was
+  meant. The exception is a file the implementer changed itself, as it can one inside the workspace:
+  the brief names it and tells the implementer that changed it to put that file back as it was, and
+  never to edit the pin. It says so of no file outside the workspace. Either way the implementer is
+  shown a pinned file's path and both digests, which the check author needs. They do not show the content, but whoever can
   guess it, as with a short or predictable file, can confirm the guess.
 - **In the logs.** A line of the hook's log has `pin_failed` for each check when one of those its
   gate selected has pins, and no such key otherwise. A run's telemetry does not carry `pin_failed`;
@@ -746,6 +764,7 @@ folder. The hook and `convoy run` write none.
 | File | What it holds |
 |---|---|
 | `checks/<NN>-<name>.log` | The whole output of a check whose command ran: a line `stdout:` and that stream, then a line `stderr:` and that stream |
+| `checks/<NN>-<name>.run<K>.log` | The same for the K-th run, from 2, of a check the gate repeated |
 | `results.jsonl` | One line per finished check: `schema_version`, then the fields of the object the envelope's `checks` list holds for it. Each is written before the next check starts |
 | `envelope.json` | The full envelope, also when the caller asked for the brief one or for no JSON. It appears whole or not at all, once the gate has ended |
 
@@ -758,8 +777,8 @@ folder. The hook and `convoy run` write none.
 - `schema_version` is the first field of each line of `results.jsonl`, now `1`. It follows the
   telemetry's rule: a field added later does not change it, and a reader ignores the fields it does
   not know. The entries of the envelope itself do not have it.
-- A check that finished without its command running, which a failed pin does, has its line in
-  `results.jsonl` and no log file. It still counts in `NN`. "A check whose command did not run"
+- A check that finished without its command running, as for a failed pin or a required command
+  that is missing, has its line in `results.jsonl` and no log file. It still counts in `NN`. "A check whose command did not run"
   below says what its fields mean.
 - `results.jsonl` has a line for every finished check, also past the number at which the envelope
   cuts its `checks` list.
@@ -771,7 +790,7 @@ folder. The hook and `convoy run` write none.
   a loss of power: convoy does not wait for the disk.
 
 In the envelope, `log_dir` is the absolute path of the folder, or `null` for a gate that ran without
-one. In a check's entry, `output_path` is the absolute path of its log, or `null`, and
+one. In a check's entry, `output_path` is the absolute path of its log, that of its last run, or `null`, and
 `output_truncated` is true when `output_tail` leaves out any of the output convoy read, surrounding
 blank space aside. The envelope's `truncated` is another thing: the checks its list leaves out. The
 usage envelope always has `log_dir`: the path when an error ended a gate whose folder existed, and
@@ -784,6 +803,8 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 |---|---|---|
 | `passed` | `false` | The check is not green. It says nothing about the work |
 | `pin_failed` | `true` | A pinned file is why the command did not run. `false` for any other reason, and for every command that ran |
+| `class` | `seal` or `environment` | Why the command did not run, as "The class of a red" says: `seal` for a failed pin or an asset that went away, `environment` for a required command that is missing or a shell that could not be started |
+| `runs` | `[]` | The command had no run. A repeat that runs no command makes no such entry: the entry stays that of the last run, and `not_repeated` says why |
 | `exit_code` | `null` | There was no command to exit. A timeout has `null` too, with `timed_out` `true` |
 | `timed_out` | `false` | No time limit ran out |
 | `timeout_seconds` | a number | The limit the command would have had |
@@ -791,15 +812,16 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 | `output_tail` | `""` | There was no output to keep. A command that printed nothing has `""` too |
 | `output_truncated` | `false` | Nothing was left out, since nothing was printed |
 | `output_path` | `null` | No log was written. A command that ran has `null` too in a gate without a folder, or when its log could not be written |
-| `detail` | `pin failed: …` | The files, with both digests, for a person to read |
+| `detail` | a text | For a person to read: `pin failed: …` with the files and both digests, `not on the PATH: …` with the commands, or what the system said of the shell |
 
 `command`, `env_names` and the keys that describe the check say what would have run. `pin_failed`
 `false` alone does not say that a check has pins or that they matched: `false` with a number in
 `duration_s` says that every pin the file set for the check matched just before its command. An entry
-without the key was written before convoy read pins. The one other reason a command does not run is
-unbacked isolation, which `convoy gate` and `convoy_gate` refuse before the first check. An `asset`
-removed after that gives an entry with the values above, except that `pin_failed` is `false` and
-`detail` begins with `isolation failed`.
+without the key was written before convoy read pins. The other reasons a command does not run are a
+command the check `requires` that is not on the `PATH`, a shell that cannot be started, and unbacked
+isolation, which `convoy gate` and `convoy_gate` refuse before the first check; `pin_failed` is
+`false` for each. An `asset` removed after that refusal gives an entry of class `seal` whose `detail`
+begins with `isolation failed`.
 
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
@@ -835,6 +857,35 @@ files of the folder are missing or incomplete, because a write failed or because
 changed a log. Neither changes a verdict or an exit code. A check whose log could not be written has
 `output_path` `null`. An `envelope.json` that could not be written is said on stderr alone by the CLI,
 and over MCP by a `record` advisory in the answer. The brief envelope has no advisories.
+
+## The class of a red
+
+A red of any class fails a blocking check: `blocking_red` and the verdict do not look at the class.
+It says who acts ([01-gate.md](01-gate.md), "The class of a red", for the rules and the roles).
+
+| Where | Field | What it says |
+|---|---|---|
+| each check entry of the envelope, so each line of `results.jsonl` | `class` | `product`, `seal`, `environment` or `cap`; `null` for a green |
+| each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command, in order: `passed`, `class`, `exit_code`, `duration_s` and `output_path`, which is `null` here: the entry's own `output_path` names the log of the last run. `[]` when the command did not run |
+| each check entry of the envelope, so each line of `results.jsonl` | `not_repeated` | A text that says why a repeat that was due did not run, as `not repeated: <reason>`, which the `detail` says too: no time left, or what stopped it before its command, such as a failed pin or a shell that could not be started. The rest of the entry stays that of the last run. Else `null` |
+| the brief envelope | `classes` | An object from the name of each blocking check that is not green to its class |
+| each check of a line of the hook log | `class` | As in the envelope |
+| a line of the hook log with a verdict or `not_judged` | `left_out` | Each check the hook did not run, as `{name, reason}`; `[]` when it ran them all |
+| a line of the hook log | `outcome` `not_judged` | A stop the hook let through without a verdict, with a `reason`: no red was the work's, or the judge lock of the tree was still held on the retry |
+
+A field or a class added later does not change the `schema_version` of `results.jsonl`: a reader
+takes a class it does not know for one that is not the implementer's.
+
+`requires` and `environment_exit_codes` of a check say when a red is `environment`. A file needs the
+schema stamp to use them. They are not part of a check's `definition`. On Windows an exit code is
+unsigned, so a negative number in the list, such as `-1`, never matches there.
+
+**Repeats.** `[gate] repeat_after_kill` and a check's `reruns` say how often the gate runs a check
+again ([01-gate.md](01-gate.md), "Repeats"), and need the schema stamp too. A repeat starts only
+when it and the checks still to run fit before a caller's deadline, so under the hook a killed
+check may not be run again; a gate without a deadline may take longer than the sum of its limits.
+The entry's `timeout_seconds` is the limit of one run and its `duration_s` the time of the last one.
+`convoy run` repeats nothing.
 
 ## The tree a gate judged
 
@@ -1005,6 +1056,8 @@ the platform. A verdict can depend on more, and none of this is noticed:
 
 - a changed time limit, `[governance] timeout_seconds` or a check's own, and a changed value of the
   environment, the file's or the host's;
+- a changed `reruns` of a check, or `[gate] repeat_after_kill`, which are outside the `definition` too:
+  a green that took a repeat counts like one of the first run;
 - what a check reads from git and not from the files: the commit and its message, the history, a branch,
   a tag. The result of one commit counts for every other with its tree;
 - what a check reads from a remote, a service, the network or the clock;
@@ -1085,7 +1138,8 @@ wait_seconds = 600
 - **When the wait ends without a slot,** the gate runs its checks beside the others: `waited_s` is
   `null` and an advisory of kind `slot` says how long it waited. Only that gate is told. One that
   holds a slot then, or takes one after it, may run beside it, and `waited_s` `0` without an
-  advisory does not prove that a gate ran alone. So a check that timed out is worth a second look
+  advisory does not prove that a gate ran alone. The gate repeats a killed check once by default, and
+  a check that timed out every time is worth a second look
   there too. The hook always has a limit: the shorter of the setting and its part of what its own
   timeout leaves ([03-serving.md](03-serving.md)). The clock of the wait goes on while a Windows
   machine sleeps, and stands still while a Linux one does, so on Windows a limit may be over when

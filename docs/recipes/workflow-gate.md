@@ -237,7 +237,7 @@ const verdicts = tasks.map(task => {
   }
   if (last.outcome === 'blocked' && last.blocked_stop === false) {
     // The failing checks' text: `convoy gate --phase <tag> --brief` prints it as JSON, for a fix
-    // agent or, when a pinned file changed, for the operator (see "A residual red").
+    // agent or, for a red that is not the work's, for whoever it names (see "A residual red").
     return { tag: task.tag, state: 'residual red', log_line: last.line, agent_id: last.agent_id }
   }
   return { tag: task.tag, state: last.outcome, reason: last.reason || last.error, log_line: last.line }
@@ -266,9 +266,11 @@ the gate in the tree the agent worked in (its worktree, for an isolated agent), 
 - blocking red: the hook exits 2 with the repair brief on stderr, which Claude Code hands to the
   **agent** as the reason it may not stop yet. The agent repairs its own work and tries to stop
   again, and the gate re-runs. This is the one repair round; the brief is the failing checks'
-  `detail` plus each check's `repair_hint`. A check that did not run because a file it pins changed
-  is listed apart, for the operator. The agent has nothing to repair in it, unless it changed that
-  file itself: then it puts the file back as it was.
+  `detail` plus each check's `repair_hint`. A red that is not the work's (a pinned file that
+  changed, a missing program, a check killed by its limit) is listed apart, with its class and who
+  acts. The agent has nothing to repair in it; a pinned file it changed in the workspace it puts
+  back. When no red is the work's, the retry runs the gate again and lets the agent stop with
+  `outcome` `not_judged`.
 
 The script above never sees either exchange. Its only evidence is the log.
 
@@ -302,16 +304,18 @@ If the agent then repairs its work, the next line for the same `agent_id` has
 `"stop_hook_active": true` and `outcome` `completed`. The last line for a task is what the script
 reads.
 
-**Residual red.** The agent stopped again and the gate is still red. `stop_hook_active` is true,
-`outcome` is still `blocked`, but `blocked_stop` is false, there is a `reason`, and the hook
-exits 0, so the agent is allowed to stop:
+**Residual red.** The agent stopped again and the gate still has a `product` red.
+`stop_hook_active` is true, `outcome` is still `blocked`, but `blocked_stop` is false, there is a
+`reason`, and the hook exits 0, so the agent is allowed to stop:
 
 ```json
 {"ts": "2026-10-19T22:14:12.511+00:00", "event": "SubagentStop", "leg": "judge", "agent_id": "agent-red", "agent_type": "workflow-subagent", "stop_hook_active": true, "outcome": "blocked", "series_id": "wave-demo", "phases": ["api"], "blocking_red": true, "independent_red": false, "counts": {"selected": 2, "passed": 1, "failed": 1}, "repair_brief": "## Failing checks to repair\n\n- api-contract: exited 1:\nstderr:\napi module missing\n  repair hint: the API module must expose the documented functions", "blocked_stop": false, "reason": "residual red after the repair round; the subagent may stop", "exit_code": 0}
 ```
 
-From a shell, `grep '"blocked_stop": false' .convoy/hook.log` lists every residual red (the log is
-written with Python's default JSON separators, so that spelling is exact).
+From a shell, `grep '"blocked_stop": false' .convoy/hook.log | grep '"outcome": "blocked"'` lists
+every residual red (the log is written with Python's default JSON separators, so those spellings are
+exact). The second `grep` leaves out the stops recorded `not_judged`, which can have
+`"blocked_stop": false` too.
 
 Other `outcome` values on a judge line, all from `hook.py`:
 
@@ -319,7 +323,8 @@ Other `outcome` values on a judge line, all from `hook.py`:
 |---|---|---|
 | `skipped` | Read-only subagent; not gated. `reason` says so. | 0 |
 | `usage` | The gate could not run: an unknown phase tag, a phase no blocking check covers, an invalid spec, a dead workspace. `error` has the reason; on the retry the agent may stop. A workspace a `convoy run` is driving is also `usage`, but refused with exit 2 on every firing. | 2, then 0 on the retry |
-| `busy` | Another firing held `.convoy/judge.lock` past the wait bound. On the retry the agent stops ungated, with its own `reason`. | 2, then 0 on the retry |
+| `busy` | Another firing held `.convoy/judge.lock` past the wait bound. On the retry the agent stops ungated, and that line is `not_judged`. | 2 |
+| `not_judged` | The agent was let go without a verdict, on a retry: no red was the work's, or the judge lock was still held. `reason` says which. | 0 |
 | `spec_changed` | The spec no longer matches the trusted hash. Re-run `convoy gate --trust`. | 2 |
 | `untrusted` | Written only for an agent in a worktree of a trusted project, when the worktree carries a spec nothing trusted vouches for and the project has no spec of its own (next section). Nothing ran. `reason` says so. | 0 |
 
@@ -381,7 +386,7 @@ The cases in which the agent's work is not judged:
 | The worktree's spec differs from the trusted one, or the project's spec changed since it was trusted | Refused (`spec_changed`) once, with a message addressed to the operator; on the retry the agent stops unjudged. | `spec_changed` lines in the project's `hook.log`. The messenger leg reports the refusal to an orchestrator on an `Agent` dispatch, but it did not fire for Workflow agents (Known limits). |
 | The worktree carries a spec, the project is trusted without a pin (or only through `CONVOY_TRUSTED_ROOTS`), and the project has no spec of its own | Nothing runs: nothing trusted vouches for the worktree's spec, and there is no project spec to judge it by. | An exit-0 stderr line, `convoy gate: <worktree> was not judged — ...`, which Claude Code keeps out of the model's context, and an `untrusted` line in the project's `hook.log`. |
 | The agent works in a separate repository nested in the project, not a worktree of it | The project's checkout is judged. A red only in the nested repository passes. | An exit-0 stderr line, `convoy gate: judged <project> against <spec> — not <tree> ...`; `"tree_mismatch": true` and `agent_tree` in `hook.log`; `green in another tree` in the script above. |
-| The orchestrator dispatched the agent with `isolation: "worktree"` in the `Agent` call and the judge left no record for it (for example a busy judge lock at its stop) | The messenger runs no gate: the tree it finds is the orchestrator's checkout, not the agent's worktree, and a green there would say nothing about the agent's work. | An exit-0 stderr line, `convoy gate: subagent <id> was not judged — it was worktree-isolated ...`, and a `skipped` line whose reason names the worktree-isolated dispatch in the project's `hook.log`. |
+| The orchestrator dispatched the agent with `isolation: "worktree"` in the `Agent` call and the judge left no record for it (for example the judge could not run at its stop) | The messenger runs no gate: the tree it finds is the orchestrator's checkout, not the agent's worktree, and a green there would say nothing about the agent's work. | An exit-0 stderr line, `convoy gate: subagent <id> was not judged — it was worktree-isolated ...`, and a `skipped` line whose reason names the worktree-isolated dispatch in the project's `hook.log`. |
 | The agent's definition declares the isolation (frontmatter), not the call | Not covered: the call's input does not say so, so a dispatch with no judge record is gated in the orchestrator's checkout as before. | None; a green line in `hook.log` from the messenger without a judge line for that agent is not a judgement of its worktree. |
 
 Read-only agents are not gated wherever they run (`skipped`, above).
@@ -402,24 +407,24 @@ The tests that pin this, all in `tests/test_hook.py`:
 
 ## A residual red after the repair round
 
-The judge blocks an agent's stop once. If the gate is still red on the retry, the red is recorded
-(`blocked_stop` false, above) and the agent is let go, so it cannot be held forever by a failure
-it cannot fix. The hook's messenger leg is what tells an orchestrator of such a red on a synchronous
+The judge blocks an agent's stop once. If a `product` red is still there on the retry, it is recorded
+(`outcome` `blocked` with `blocked_stop` false, above) and the agent is let go, so it cannot be held
+forever by a failure it cannot fix. The hook's messenger leg is what tells an orchestrator of such a red on a synchronous
 `Agent` dispatch, and it did not fire for Workflow agents in the probe. So the script learns of a
 residual red only by reading `.convoy/hook.log`, which is why the example ends by reading it.
 
 This is the shape of backlog row
 [CONV-B60](../backlog.md#conv-b60--on-the-agent-tools-default-dispatch-a-residual-red-after-the-judges-repair-round-reaches-nobody),
 written for the Agent tool's default dispatch: the row proposes to measure first how often the
-judge's one round leaves a residual red (the `blocked_stop: false` records) and to add an
+judge's one round leaves a residual red (the records described above) and to add an
 orchestrator-side leg only if it is common. What to do with a residual red is the script's call:
 the result it returns names the log line and the `agent_id`, and the failing checks' text comes
 from running `convoy gate --phase <tag> --brief` in the project, which prints the repair brief as
 JSON on stdout. That text is what a fix agent should be given, with the same `[convoy-phase]` marker so the
 fix is judged too. One that begins with `Nothing here is for the implementer to repair` goes to the
-operator instead, because a pinned file changed, and to a fix agent only when an agent changed that
-file, to put it back as it was. The script does not read `repair_brief` from the log because a long one is
-omitted by the Grep tool (Step 4).
+operator instead, who passes each red to the role the brief names, and to a fix agent only for a pinned
+file in the workspace that the brief names, when an agent changed it, to put it back. The script
+does not read `repair_brief` from the log because a long one is omitted by the Grep tool (Step 4).
 
 ## Known limits
 

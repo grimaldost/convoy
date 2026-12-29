@@ -13,10 +13,13 @@ from typing import Annotated
 import typer
 
 from convoy import __version__
+from convoy.core.advisory import Advisory
+from convoy.core.exit_codes import EXIT_OK, EXIT_USAGE
 from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
+    Check,
     GateSpec,
     Series,
     SpecError,
@@ -27,8 +30,6 @@ from convoy.core.spec import (
     unread_key_advisories,
 )
 from convoy.interface.drivers.headless import (
-    EXIT_OK,
-    EXIT_USAGE,
     format_advisories,
     format_problems,
     make_run_id,
@@ -64,7 +65,7 @@ from convoy.interface.gate_service import (
 from convoy.interface.git import Git, GitError
 from convoy.interface.hook import run_hook, slot_wait_seconds, time_to_spare
 from convoy.interface.preflight_probe import check_pins, preflight
-from convoy.interface.proc import DRAIN_LIMIT_SECONDS, KILL_LIMIT_SECONDS
+from convoy.interface.proc import kill_seconds
 from convoy.interface.reporter import NullReporter, Reporter, StderrReporter
 from convoy.interface.run_service import (
     PreflightError,
@@ -271,8 +272,9 @@ def _validate_gate_only_or_exit(
     ]
     pin_problems, pin_advisories = check_pins(spec.checks, target)
     problems += pin_problems
-    if pin_advisories:
-        say(format_advisories(pin_advisories))
+    advisories = (*_requires_advisories(spec.checks), *pin_advisories)
+    if advisories:
+        say(format_advisories(advisories))
     if problems:
         say(format_problems(problems))
         raise typer.Exit(EXIT_USAGE)
@@ -280,6 +282,22 @@ def _validate_gate_only_or_exit(
     if warning:
         say(warning)
     typer.echo('ok (gate-only)')
+
+
+def _requires_advisories(checks: Sequence[Check]) -> tuple[Advisory, ...]:
+    """An advisory for each check that names no command it ``requires``; ``validate``'s alone."""
+    return tuple(
+        Advisory(
+            kind='requires',
+            where=f'[[checks]] {check.name!r}',
+            message=(
+                'names no command it requires, so a program it needs and does not find is a '
+                'red of the work; list the programs in requires, and it is one of the environment'
+            ),
+        )
+        for check in checks
+        if not check.requires
+    )
 
 
 # With less than this for its two waits, a firing of the hook hardly ever meets the end of
@@ -318,7 +336,7 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     if worst_case > HOOK_TIMEOUT_SECONDS:
         consequence = killed
     else:
-        ending = len(spec.checks) * (KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS)
+        ending = kill_seconds(len(spec.checks))
         consequence = (
             f'the hook needs {HOOK_MARGIN_SECONDS} s for itself and {ending:g} s to end checks '
             'that pass their limit, so '
@@ -406,7 +424,8 @@ def validate(
     would refuse while a check is scoped, a name in the file that convoy tells as
     unread (``env`` under ``[series]`` among them), a pinned file outside the workspace that is
     not as pinned for a check that does not block, and with ``phases_from`` phases that differ
-    only in case or end spaces) print to stderr and do NOT change the exit code: stdout stays
+    only in case or end spaces, and a check that names no command it ``requires``) print to
+    stderr and do NOT change the exit code: stdout stays
     ``ok`` and the exit stays 0, because an advisory describes an unusual series, not an invalid
     one.
 
@@ -453,6 +472,7 @@ def validate(
         *alike,
         *report.advisories,
         *unlisted_phases(series),
+        *_requires_advisories(series.checks),
         *pin_advisories,
     )
     if advisories:
@@ -587,7 +607,7 @@ def gate(
         typer.Option(
             '--brief',
             help=(
-                'Print the compact envelope — {ok, outcome, repair_brief, partial, '
+                'Print the compact envelope — {ok, outcome, repair_brief, partial, classes, '
                 'convoy_version} — as one JSON object, for a caller that reads the verdict '
                 'inside a model '
                 'turn and wants nothing else in it. It tells neither the phases nor the '
@@ -658,7 +678,9 @@ def gate(
     external orchestrator's diff, a hand-written branch) with the same deterministic
     checks, the same fail-closed independence guard, and the same verdict rules a
     governed run applies after every PR. ``series_file`` may be a full series.toml or a
-    minimal file carrying only ``[series] id`` and ``[[checks]]``.
+    minimal file carrying only ``[series] id`` and ``[[checks]]``. A check a limit killed is run
+    again, as ``[gate] repeat_after_kill`` says (once by default), and a red of a check with
+    ``reruns`` too.
 
     In a file without the schema stamp, a name convoy does not read in the tables the gate reads
     (the top level, ``[series]``, ``[governance]``, ``[[checks]]``, ``[[prs]]``) is told on
@@ -768,9 +790,10 @@ def gate(
     except GateUsageError as exc:
         raise _gate_usage_exit(exc, machine, spec.id) from exc
     except OSError as exc:
-        # A workspace vanishing mid-gate, a dead mount, an unspawnable shell: a usage
-        # failure, never a traceback — and never exit 1, which would read as a blocking
-        # red to a caller watching only the exit code (same rule as `run`).
+        # A workspace vanishing mid-gate, a dead mount: a usage failure, never a
+        # traceback — and never exit 1, which would read as a blocking red to a caller
+        # watching only the exit code (same rule as `run`). A shell that cannot be started
+        # does not come here: the runner makes it an `environment` red of its check.
         raise _gate_usage_exit(exc, machine, spec.id, recorder.log_dir) from exc
     envelope = gate_envelope(spec, target, outcome)
     recorder.write_envelope(envelope)
@@ -1370,8 +1393,9 @@ def hook() -> None:
     it may not stop yet — one repair round, then it may stop; read-only subagents are
     not gated. On ``PostToolUse`` for ``Agent``/``Task`` (the messenger, synchronous
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
-    shown to the orchestrator, its cue to dispatch a fix subagent. When every blocking red is
-    a failed pin, neither leg asks for a fix: the brief is the operator's. Nothing happens
+    shown to the orchestrator, its cue to dispatch a fix subagent. When no blocking red is of
+    class ``product``, neither leg asks for a fix: each names the reds, their classes and who
+    acts, and a stop that is let through so is logged ``not_judged``. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
     upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
     ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this

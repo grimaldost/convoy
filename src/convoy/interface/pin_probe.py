@@ -5,8 +5,8 @@ change while the check keeps running and keeps its name. ``pins`` on a check say
 each of those files must hold. The runner asks :func:`pin_result` just before the command, so
 a file an earlier check changed is seen too, and one changed after that, by the command itself
 included, is not. When one is not as pinned the command does not run and the check is red. The
-red is about the check and not about the work, which ``CheckResult.pin_failed`` says to whoever
-reads the verdict.
+red is about the check and not about the work, which ``CheckResult.pin_failed`` and the class
+``seal`` say to whoever reads the verdict: it is for the check author.
 """
 
 import hashlib
@@ -14,7 +14,7 @@ import stat
 from collections.abc import Iterable
 from pathlib import Path
 
-from convoy.core.gate import CheckResult
+from convoy.core.gate import SEAL, CheckResult
 from convoy.core.spec import Check
 from convoy.interface.fs_probe import lies_inside
 
@@ -28,10 +28,12 @@ def pin_result(workspace: Path, check: Check) -> CheckResult | None:
         check=check,
         passed=False,
         detail=(
-            f'pin failed: {"; ".join(failures)}. The check did not run; '
-            'the operator restores the file, or pins it again.'
+            f'pin failed: {"; ".join(failures.values())}. The check did not run; '
+            'the check author restores the file, or pins it again.'
         ),
         pin_failed=True,
+        outcome_class=SEAL,
+        restorable=tuple(path for path in failures if _inside(workspace, path)),
     )
 
 
@@ -46,18 +48,22 @@ def outside_pin_problem(workspace: Path, check: Check) -> str | None:
     if not failures:
         return None
     return (
-        f'pin failed: {"; ".join(failures)}. A gate would not run the check; '
+        f'pin failed: {"; ".join(failures.values())}. A gate would not run the check; '
         'restore the file, or pin it again.'
     )
 
 
-def _failures(workspace: Path, pins: Iterable[tuple[str, str]]) -> list[str]:
-    """One phrase for each pinned file that is not as pinned, with the digest it should have."""
+def _failures(workspace: Path, pins: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """By each pinned path that is not as pinned, a phrase for it with the digest it should have."""
     told = [
-        (_named(workspace, path), expected, _what_is_wrong(Path(workspace) / path, expected))
+        (path, expected, _what_is_wrong(Path(workspace) / path, expected))
         for path, expected in pins
     ]
-    return [f'{named} (expected {expected}, {wrong})' for named, expected, wrong in told if wrong]
+    return {
+        path: f'{_named(workspace, path)} (expected {expected}, {wrong})'
+        for path, expected, wrong in told
+        if wrong
+    }
 
 
 def _named(workspace: Path, path: str) -> str:

@@ -308,6 +308,8 @@ def test_the_tool_and_the_command_give_one_envelope(
         del envelope['started_at'], envelope['finished_at'], envelope['log_dir']
         for check in envelope['checks']:
             del check['duration_s'], check['output_path']
+            for run in check['runs']:
+                del run['duration_s'], run['output_path']
     assert tool == command
 
 

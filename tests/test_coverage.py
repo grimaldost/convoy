@@ -26,6 +26,9 @@ from convoy.core.coverage import (
     with_lines,
 )
 from convoy.core.spec import Check, dump_series, load_gate_spec, load_series
+from convoy.interface import gate_runner
+from convoy.interface.gate_record import check_entry
+from convoy.interface.gate_runner import SubprocessGateRunner
 from convoy.interface.verify_service import read_results
 
 _GATE = """
@@ -630,6 +633,29 @@ def test_a_check_whose_command_did_not_run_hides_no_earlier_result() -> None:
         check = _only(cover([_A], gates, _TREE))
         assert (check.state, check.results, check.red_results) == ('green', 1, 0)
         assert 'did not run' in (check.note or '')
+
+
+def test_a_red_whose_repeat_could_not_run_leaves_the_tree_uncovered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The older green on the same tree does not stand for a tree the check was then red on."""
+    real = gate_runner.run_with_timeout
+    started: list[str] = []
+
+    def refuse_the_second(command: str, *args: Any, **kwargs: Any) -> Any:
+        started.append(command)
+        if len(started) > 1:
+            raise OSError('no such shell')
+        return real(command, *args, **kwargs)
+
+    monkeypatch.setattr(gate_runner, 'run_with_timeout', refuse_the_second)
+    check = Check(name='a', run='exit 1', blocking=True, reruns=1)
+    (red,) = SubprocessGateRunner(rerun_red=True).run(tmp_path, [check])
+
+    gates = [_gate(_entry(check)), _gate(check_entry(red), at=11)]
+    coverage = cover([check], gates, _TREE)
+
+    assert (coverage.outcome, _only(coverage).state) == ('uncovered', 'red')
 
 
 def test_a_result_from_when_the_check_did_not_block_is_no_evidence_and_is_told() -> None:

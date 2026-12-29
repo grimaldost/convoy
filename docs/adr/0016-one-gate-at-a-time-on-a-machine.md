@@ -2,7 +2,8 @@
 
 ## Status
 
-**Accepted** (2026-12-25). It extends the gate half of
+**Accepted** (2026-12-25), and amended below: a run that timed out is now repeated. It extends
+the gate half of
 [ADR-0011](0011-the-runner-is-frozen-the-gate-is-the-product.md) and supersedes no record. The run
 driver takes no slot and is not touched.
 
@@ -89,9 +90,25 @@ worse source of wrong answers than the load it is there to prevent.
 - **A limit that grows with the load.** It needs a measure of the load that means the same on every
   system, and a check that hangs would hang longer on a busy machine.
 - **A run that timed out is repeated.** It doubles the load at the moment there is too much of it.
+  Adopted since, inside the slot: see the amendment below.
 - **A lock file with a process id, as the workspace lock has.** It has to be cleared after a kill,
   and a gate has no owner who would do that.
 - **A background service that hands out turns.** One more program to start, watch and update, for
   what an open file already gives.
 - **Refusing a gate when the queue is broken.** Every gate of the user would stop for one bad
   folder.
+
+## Amendment: a killed check is repeated inside its slot
+
+This record rejected repeating a run that timed out, because it doubles the load when there is too
+much of it. The gate now does it, once by default (`[gate] repeat_after_kill`, 0 to 3), and also
+repeats a red of a check its author marks unsteady (`reruns`); see
+[01-gate.md](../design/01-gate.md), "Repeats". What the objection meant is kept by where the repeat
+runs: in the slot the gate already holds, so it adds no gate to the machine and runs no suite beside
+another one of this queue. It makes the gate longer, not the machine busier. And the slot does not
+remove every kill: a suite started by hand, a build or a `convoy run` still slows a gate, as above.
+A second run of the check is the cheapest thing that tells such a kill from a check that hangs.
+
+A repeat starts only when it and the checks still to run fit before the caller's deadline, each with
+its limit and the time a kill takes, so the hook, which its host kills without a word, gives none it
+has no room for by that measure. `convoy run` repeats nothing. What this record says of the slot, the wait and the queue stands.

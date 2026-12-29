@@ -1844,6 +1844,16 @@ table is refused either way, and the keys are listed in the formats document and
 
 **Effort** M · **Source** [review] · **Row** T64b
 
+### CONV-B103 — Outcome classes, and where the exit codes live. (consumer-affecting)
+
+**Change.** Every red has a class that says who acts (`product`, `seal`, `environment`, `cap`), and
+only a `product` red is to be repaired; a check lists what it `requires`, and the gate repeats a
+killed or unsteady one. The exit codes move to `core/exit_codes.py`.
+
+**Status.** Built; unreleased.
+
+**Effort** M · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2444,6 +2454,7 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 | Row | Promotion | Shipped by |
 |---|---|---|
 | CONV-B102 (T64b) | A series file says which schema it is written for. Cause: nothing stamped the schema of a file, so an engine older than a key could drop it in silence. Change: the top-level `convoy_schema`, not a key of `[series]` as the watch row had it; in a file with it a name no loader reads is refused and `[extra]` is reserved, and a top-level `check` table is refused with or without it. | unreleased |
+| CONV-B103 | A red says who acts on it. Cause: a missing program, a killed check or a changed oracle was handed to the implementer to repair and counted as a trustworthy red. Change: a class on every red, by rule, with `blocking_red` unchanged; `requires`, `environment_exit_codes`, `[gate] repeat_after_kill` and `reruns`; the exit codes in `core/exit_codes.py`, so no module of the gate loads the run driver. | unreleased |
 
 ### Built in the 2026-12-25 round (served by 0.21.0)
 

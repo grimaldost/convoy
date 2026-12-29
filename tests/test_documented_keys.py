@@ -148,6 +148,10 @@ _SAMPLES: dict[Key, object] = {
     (_CHECKS, 'env'): {'NAME': 'value'},
     (_CHECKS, 'timeout_seconds'): 5,
     (_CHECKS, 'pins'): {'held.py': '0' * 64},
+    (_CHECKS, 'requires'): ['git'],
+    (_CHECKS, 'environment_exit_codes'): [9],
+    (_CHECKS, 'reruns'): 2,
+    ('[gate]', 'repeat_after_kill'): 2,
     ('[[prs]]', 'id'): 'q',
     ('[[prs]]', 'branch'): 'q',
     ('[[prs]]', 'prompt'): 'q.md',
@@ -207,6 +211,12 @@ _DEFAULTS: dict[Key, Callable[[str], object]] = {
     (_CHECKS, 'env'): lambda text: dict(_series(text).checks[0].env),
     (_CHECKS, 'timeout_seconds'): lambda text: _series(text).checks[0].timeout_seconds,
     (_CHECKS, 'pins'): lambda text: dict(_series(text).checks[0].pins),
+    (_CHECKS, 'requires'): lambda text: _series(text).checks[0].requires,
+    (_CHECKS, 'environment_exit_codes'): (
+        lambda text: _series(text).checks[0].environment_exit_codes
+    ),
+    (_CHECKS, 'reruns'): lambda text: _series(text).checks[0].reruns,
+    ('[gate]', 'repeat_after_kill'): lambda text: _series(text).repeat_after_kill,
     ('[[prs]]', 'depends_on'): lambda text: _series(text).prs[0].depends_on,
     ('[[prs]]', 'model'): lambda text: _series(text).prs[0].model,
     ('[[prs]]', 'tier'): lambda text: _series(text).prs[0].tier,
@@ -222,6 +232,14 @@ _CLOSED: dict[Key, set[str]] = {
     ('[review]', 'blocking'): {'true', 'false'},
     (_CHECKS, 'blocking'): {'true', 'false'},
     (_CHECKS, 'independent'): {'true', 'false'},
+    (_CHECKS, 'reruns'): {'0', '1', '2', '3'},
+    ('[gate]', 'repeat_after_kill'): {'0', '1', '2', '3'},
+}
+# The closed sets whose values are numbers in the file.
+_NUMBERS: set[Key] = {
+    ('', 'convoy_schema'),
+    (_CHECKS, 'reruns'),
+    ('[gate]', 'repeat_after_kill'),
 }
 # The keys whose whole numbers have the limits of a time limit.
 _LIMITS: set[Key] = {('[governance]', 'timeout_seconds'), (_CHECKS, 'timeout_seconds')}
@@ -285,7 +303,7 @@ def test_the_documented_values_are_the_loader_s(key: Key) -> None:
 def test_the_loader_takes_every_value_of_a_closed_set_and_no_other(key: Key) -> None:
     for value in _CLOSED[key]:
         parsed = {'true': True, 'false': False}.get(value, value)
-        _series(_with(key, int(value) if key == ('', 'convoy_schema') else parsed))
+        _series(_with(key, int(value) if key in _NUMBERS else parsed))
     with pytest.raises(SpecError):
         _series(_with(key, 99))
 

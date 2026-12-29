@@ -34,6 +34,7 @@ from pathlib import Path
 from secrets import token_hex
 
 from convoy.core.dag import order
+from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_BUDGET, EXIT_INFRASTRUCTURE, EXIT_OK
 from convoy.core.external_writes import scan_external_writes
 from convoy.core.gate import GateVerdict, checks_for, decide, repair_brief
 from convoy.core.governance import ResolvedSpawn, effective_governance, resolve_spawn
@@ -58,12 +59,6 @@ from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
 from convoy.interface.reporter import NullReporter, Reporter
 from convoy.interface.spawn import AgentSpawn, SpawnRequest, SpawnResult
 from convoy.interface.telemetry_writer import TelemetryWriter
-
-EXIT_OK = 0
-EXIT_BLOCKED = 1
-EXIT_INFRASTRUCTURE = 2
-EXIT_USAGE = 3
-EXIT_BUDGET = 4
 
 
 def format_problems(problems: Sequence[Problem]) -> str:

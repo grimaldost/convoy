@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from convoy.core.exit_codes import EXIT_OK
 from convoy.core.preflight import Problem
 from convoy.core.spec import (
     PR,
@@ -22,7 +23,7 @@ from convoy.core.spec import (
     Tools,
 )
 from convoy.interface import run_service
-from convoy.interface.drivers.headless import EXIT_OK, RunOutcome
+from convoy.interface.drivers.headless import RunOutcome
 from convoy.interface.gate_service import machine_slots
 from convoy.interface.git import Git, GitError
 from convoy.interface.headless_spawn import HeadlessSpawn

@@ -59,14 +59,14 @@ def test_run_start_json_line_has_schema_tag_and_all_fields() -> None:
         'spec_path': '',
         'spec_sha256': '',
     }
-    assert parsed['schema_version'] == 1
+    assert parsed['schema_version'] == 2
 
 
 def test_spawn_complete_json_line_has_schema_tag_and_all_fields() -> None:
     event = _spawn()
     parsed = json.loads(to_json_line(event))
     assert parsed == {
-        'schema_version': 1,
+        'schema_version': 2,
         'event': 'spawn_complete',
         'run_id': '20260703T142210Z-a1',
         'pr_id': 'pr-1-lexer',
@@ -93,7 +93,7 @@ def test_run_complete_json_line_has_schema_tag_and_all_fields() -> None:
     event = RunComplete(run_id='20260703T142210Z-a1', outcome='completed', integrated=True)
     parsed = json.loads(to_json_line(event))
     assert parsed == {
-        'schema_version': 1,
+        'schema_version': 2,
         'event': 'run_complete',
         'run_id': '20260703T142210Z-a1',
         'outcome': 'completed',
@@ -167,7 +167,7 @@ def test_writer_appends_three_lines_that_parse_back(tmp_path: Path) -> None:
     assert parsed[0]['event'] == 'run_start'
     assert parsed[1]['event'] == 'spawn_complete'
     assert parsed[2]['event'] == 'run_complete'
-    assert all(entry['schema_version'] == 1 for entry in parsed)
+    assert all(entry['schema_version'] == 2 for entry in parsed)
     assert parsed[1]['pr_id'] == 'pr-1-lexer'
 
 
@@ -194,7 +194,7 @@ def test_gate_complete_json_line_has_schema_tag_and_all_fields() -> None:
     )
     parsed = json.loads(to_json_line(event))
     assert parsed == {
-        'schema_version': 1,
+        'schema_version': 2,
         'event': 'gate_complete',
         'run_id': '20260703T142210Z-a1',
         'pr_id': 'pr-1',
@@ -228,7 +228,7 @@ def test_pr_skipped_json_line_has_schema_tag_and_all_fields() -> None:
     event = PRSkipped(run_id='r', pr_id='pr-b', reason=reason)
     parsed = json.loads(to_json_line(event))
     assert parsed == {
-        'schema_version': 1,
+        'schema_version': 2,
         'event': 'pr_skipped',
         'run_id': 'r',
         'pr_id': 'pr-b',
@@ -264,7 +264,7 @@ def test_new_events_do_not_bump_schema_version() -> None:
     )
     for line in lines:
         assert json.loads(line)['schema_version'] == SCHEMA_VERSION
-    assert SCHEMA_VERSION == 1
+    assert SCHEMA_VERSION == 2
 
 
 def test_run_abandoned_json_line_has_schema_tag_and_all_fields() -> None:
@@ -272,7 +272,7 @@ def test_run_abandoned_json_line_has_schema_tag_and_all_fields() -> None:
     event = RunAbandoned(run_id='20260703T142210Z-a1', reason=reason)
     parsed = json.loads(to_json_line(event))
     assert parsed == {
-        'schema_version': 1,
+        'schema_version': 2,
         'event': 'run_abandoned',
         'run_id': '20260703T142210Z-a1',
         'reason': reason,
