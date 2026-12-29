@@ -1121,7 +1121,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     verdict, the structured failure facts (``exit_code``, ``timed_out``, ``timeout_seconds``, the
     limit it had, and ``pin_failed``, true when a pinned file is why the command did not run; the
     ``class`` of a red, ``null`` on a green; ``runs``, one object for each run of the command,
-    ``[]`` when it did not run; and ``not_repeated``, why a repeat that was due did not start) and
+    ``[]`` when it did not run; and ``not_repeated``, why a repeat that was due did not run) and
     the prose ``detail`` a repair can be briefed with, and a record of what ran: ``command``
     (the check's ``run``), ``env_names`` (the sorted names the file set in its environment, never a
     value), ``duration_s`` (wall time in seconds; ``null`` for a command that did not run),

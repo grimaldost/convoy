@@ -326,7 +326,7 @@ when check names chose what ran; `outcome` and `exit_code` speak for those alone
 pin_failed, class, runs, not_repeated, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
 `pin_failed` (a pinned file changed, so the command did not run and the red is not about the
 work), `class` (of a red, who acts on it; `null` on a green: "The class of a red" below), `runs`
-(one object for each run of the command), `not_repeated` (why a repeat did not start), `detail` (the failure tail a repair can be briefed with), and the record of what
+(one object for each run of the command), `not_repeated` (why a repeat did not run), `detail` (the failure tail a repair can be briefed with), and the record of what
 ran: `command` (the check's `run`), `definition` (a digest of its `run`, `independent`, `asset`,
 `pins` and environment names), `env_names` (the names the file set, never a value), `duration_s`
 (wall seconds, `null` for a command that did not run), `output_tail` (the labelled, bounded tails of
