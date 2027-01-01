@@ -1155,8 +1155,9 @@ def _full_commit(workspace: Path, name: str) -> str:
 
 
 # What the id of a task may be when a command is given it: no shell reads any of these
-# characters as syntax, and an id that starts with ``-`` would be read as an option.
-_WRITABLE_ID = re.compile('[A-Za-z0-9._/][A-Za-z0-9._/-]*')
+# characters as syntax. An id that starts with ``-`` would be read as an option, and one that
+# starts with ``/`` as a switch by a command built into ``cmd.exe``.
+_WRITABLE_ID = re.compile('[A-Za-z0-9._][A-Za-z0-9._/-]*')
 
 
 def _filled(
@@ -1167,8 +1168,8 @@ def _filled(
     *ids* are those of the tasks the values hold. Refused, naming the check: a ``reads`` check
     without the base, or without the task or the tasks of the point judged at; a command that
     names a variable this point gives no value; and an id that is not made of ASCII letters,
-    digits, ``.``, ``_``, ``/`` and ``-``, is empty or starts with ``-``, since it is written
-    into a command that nothing quotes.
+    digits, ``.``, ``_``, ``/`` and ``-``, is empty or starts with ``-`` or ``/``, since it is
+    written into a command that nothing quotes.
     """
     reading = [check for check in selected if check.reads]
     if not reading:
@@ -1201,7 +1202,7 @@ def _filled(
                 raise GateUsageError(
                     f'check {check.name!r}: the task id {ascii(each)} cannot be written into a '
                     'command: an id given to a reads check is ASCII letters, digits, ".", "_", '
-                    '"/" and "-", is not empty and does not start with "-"'
+                    '"/" and "-", is not empty and does not start with "-" or "/"'
                 )
         run = expand_env(check.run, given, where, 'run', at_gate=True)
         filled.append(replace(check, run=run))

@@ -34,9 +34,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `reads`, a list among `base`, `history` and `branch`, has the gate give the check
   `CONVOY_BASE` with `CONVOY_TASK` or `CONVOY_MEMBER_TASKS`, in its environment and where its
   `run` names them in braces; without what it needs the gate is refused, as it is for a task id
-  that is not made of ASCII letters, digits, `.`, `_`, `/` and `-`, is empty or starts with `-`.
-  `convoy verify` says in the `note` of a covered `reads` check that the base and the tasks of its
-  results were not compared. A hook does not run
+  that is not made of ASCII letters, digits, `.`, `_`, `/` and `-`, is empty or starts with `-`
+  or `/`. `convoy verify` says in the `note` of a covered `reads` check that the base and the
+  tasks of its results were not compared. A hook does not run
   such a check, nor one judged at `integration`: it lists them in `left_out`, and when no
   blocking check is left it writes a `not_judged` line and exits 0. `convoy run` refuses in
   pre-flight a file with a `reads` check and names `convoy gate`; `convoy validate` accepts it.

@@ -1954,7 +1954,7 @@ def test_the_gate_gives_a_reads_check_its_variables_and_no_other_value_reaches_a
 
 
 _UNWRITABLE_IDS = [
-    *('a;b', 'a$b', 'a&b', 'a\x00b', 'api v2', 'api^', 'x%OS%', '--help', '-x', '#2'),
+    *('a;b', 'a$b', 'a&b', 'a\x00b', 'api v2', 'api^', 'x%OS%', '--help', '-x', '#2', '/q'),
     *('', ' ', 'a,b', 'caf\u00e9', 'a\n'),
 ]
 

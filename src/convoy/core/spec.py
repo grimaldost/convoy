@@ -87,7 +87,7 @@ BASE_VARIABLE = 'CONVOY_BASE'
 GATE_VARIABLES = (TASK_VARIABLE, MEMBERS_VARIABLE, BASE_VARIABLE)
 _GATE_NAME = '(CONVOY_(?:TASK|MEMBER_TASKS|BASE))'
 # One of them as a command names it: for PowerShell (``$env:``, braced or not) and ``cmd.exe``,
-# which read a name in either case, or for a POSIX shell, which does not.
+# which on Windows read a name in either case, or for a POSIX shell, which does not.
 _GATE_REFERENCE = re.compile(
     rf'(?i:\$\{{?env:{_GATE_NAME})(?![A-Za-z0-9_])'
     rf'|\$\{{?{_GATE_NAME}(?![A-Za-z0-9_])'

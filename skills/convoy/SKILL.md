@@ -604,7 +604,7 @@ selection, with the same exception; `task` at `integration` or `members` at `att
 none of the tasks named or is not judged at the point, and a `base` git finds no commit for; a
 check that declares `reads` without `base` and `task` or `members`, whose command names a
 variable that has no value at the point, or given a task id that is not made of ASCII letters,
-digits, `.`, `_`, `/` and `-` (or is empty, or starts with `-`); and a blocking independent
+digits, `.`, `_`, `/` and `-` (or is empty, or starts with `-` or `/`); and a blocking independent
 check whose isolation is not backed (the run reports that identical defect at
 pre-flight — calling it a red would point a repair loop keyed on `independent_red` at
 a spec misconfiguration no repair can fix).
