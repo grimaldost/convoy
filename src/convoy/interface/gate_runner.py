@@ -3,12 +3,12 @@
 The pure verdict (``convoy.core.gate``) receives pass/fail as data; this adapter
 is where the commands actually run. ``SubprocessGateRunner`` executes each
 check's ``run`` command in the workspace under a bounded timeout via
-``convoy.interface.proc.run_with_timeout``. A check passes only when it neither
-timed out nor exited nonzero; on a red it carries a short, useful ``detail`` — a
-timeout note, or a labelled, bounded tail of each stream that said anything (stdout,
-stderr, or both) — so a fix loop has something to re-brief with — and its class, which says
-who acts on it (``core.gate``). A command the check ``requires`` is looked up before the check
-runs, and a missing one is an ``environment`` red with no run.
+``convoy.interface.proc.run_with_timeout``, and a limit on its silence when it states
+one. A check passes only when no limit ended it and it did not exit nonzero; on a red it
+carries a short, useful ``detail`` — a note of the limit, or a labelled, bounded tail of each stream
+that said anything (stdout, stderr, or both) — so a fix loop has something to re-brief with — and
+its class, which says who acts on it (``core.gate``). A command the check ``requires`` is looked up
+before the check runs, and a missing one is an ``environment`` red with no run.
 
 A caller may ask for repeats: of a check a limit killed, and of a ``product`` red of a check
 that says ``reruns``. The result is that of the last run: a repeat that runs no command does not
@@ -31,7 +31,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Protocol
 
-from convoy.core.gate import CAP, ENVIRONMENT, PRODUCT, CheckResult, CheckRun
+from convoy.core.gate import CAP, ENVIRONMENT, PRODUCT, SILENT, CheckResult, CheckRun
 from convoy.core.spec import GATE_VARIABLES, Check
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.pin_probe import pin_result
@@ -226,7 +226,8 @@ class SubprocessGateRunner:
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]:
         """Run each check's ``run`` command in ``workspace``, in order.
 
-        A check runs under its own ``timeout_seconds``, else under the runner's.
+        A check runs under its own ``timeout_seconds``, else under the runner's, and one that
+        states ``silence_seconds`` is also ended when it prints nothing for that long.
         A blocking independent check is first guarded by
         ``isolation_result(workspace, check)``: if that returns a
         ``CheckResult``, isolation failed, so the command is **not** run and that
@@ -240,9 +241,11 @@ class SubprocessGateRunner:
         ``run_with_timeout`` under :func:`gate_env` — the host environment minus
         the variables that would make a launcher print a mismatch warning ahead
         of the check's own output, with the check's ``env`` over it.
-        ``passed`` is true only when the command neither timed out nor exited
-        nonzero. On a red the ``detail`` is a short, useful note (the timeout, or
-        the tail of stderr/stdout); on a pass it is empty. Every command that ran also
+        ``passed`` is true only when no limit ended the command and it did not exit
+        nonzero. On a red the ``detail`` is a short, useful note (the limit, or
+        the tail of stderr/stdout); on a pass it is empty. For a command a limit ended,
+        ``killed_by`` says by what and ``survivor`` whether a process outlived that.
+        Every command that ran also
         records its wall time in ``duration_s`` and the labelled tails of its output in
         ``output_tail``, on a pass as on a red; the result of a command that was not run
         keeps ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
@@ -279,7 +282,7 @@ class SubprocessGateRunner:
         result = self._attempt(workspace, check, position, 1)
         runs = result.runs
         while True:
-            if result.outcome_class == CAP and after_kill:
+            if result.outcome_class in (CAP, SILENT) and after_kill:
                 after_kill -= 1
             elif result.outcome_class == PRODUCT and after_red:
                 after_red -= 1
@@ -321,7 +324,9 @@ class SubprocessGateRunner:
         limit = self._limit_of(check)
         started = time.monotonic()
         try:
-            result = run_with_timeout(check.run, workspace, limit, env=env)
+            result = run_with_timeout(
+                check.run, workspace, limit, env=env, silence_seconds=check.silence_seconds
+            )
         except (OSError, ValueError) as exc:  # ValueError: no system takes it, as with a NUL
             if not Path(workspace).is_dir():
                 raise  # no class: the gate has nothing to judge
@@ -335,16 +340,18 @@ class SubprocessGateRunner:
             output_path = self._recorder.save_output(
                 position, check.name, result.stdout, result.stderr, run=run
             )
-        passed = not result.timed_out and result.exit_code == 0
+        ended = result.timed_out or result.silent
+        passed = not ended and result.exit_code == 0
         outcome_class = None if passed else _class_of(result, check)
-        # The structured half of the prose: a timed-out command has no exit
-        # of its own, so the code is None exactly when ``timed_out`` says why.
-        exit_code = None if result.timed_out else result.exit_code
+        # The structured half of the prose: a command a limit ended has no exit
+        # of its own, so the code is None exactly when the class says why.
+        exit_code = None if ended else result.exit_code
+        survivor = _survivor(result) if ended else None
         output_tail, output_truncated = _output_tail(result)
         return CheckResult(
             check=check,
             passed=passed,
-            detail='' if passed else _red_detail(result, limit),
+            detail='' if passed else _red_detail(result, limit, check.silence_seconds),
             exit_code=exit_code,
             timed_out=result.timed_out,
             duration_s=duration_s,
@@ -352,7 +359,11 @@ class SubprocessGateRunner:
             output_truncated=output_truncated,
             output_path=output_path,
             outcome_class=outcome_class,
-            runs=(CheckRun(passed, outcome_class, exit_code, duration_s),),
+            killed_by=result.killed_by,
+            survivor=survivor,
+            runs=(
+                CheckRun(passed, outcome_class, exit_code, duration_s, result.killed_by, survivor),
+            ),
         )
 
 
@@ -371,7 +382,16 @@ def _class_of(result: ProcResult, check: Check) -> str:
     """The class of the red of a command that was started."""
     if result.timed_out:
         return CAP
+    if result.silent:
+        return SILENT
     return ENVIRONMENT if result.exit_code in check.environment_exit_codes else PRODUCT
+
+
+def _survivor(result: ProcResult) -> bool | None:
+    """Whether a process outlived the end of a command at a limit; ``None`` when nobody can say."""
+    if result.survivor:
+        return True
+    return False if result.proven else None
 
 
 def _split_budget(first: int, second: int, budget: int) -> tuple[int, int]:
@@ -416,10 +436,12 @@ def _line_tail(text: str, limit: int) -> str:
     return '...' + (cut[space:] if space != -1 else cut)
 
 
-def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
+def _red_detail(
+    result: ProcResult, timeout_seconds: float, silence_seconds: float | None = None
+) -> str:
     """A short, useful reason a check went red.
 
-    A timeout is reported as such (the command produced no verdict), with a note when the
+    A limit is reported as such (the command produced no verdict), with a note when the
     check's own process or its output outlasted it, since what survived may still be working in
     the workspace. It names no kill, because on Windows a command that has exited gets none.
     Without it a process that holds no output may still be left: convoy does not notice that
@@ -435,8 +457,10 @@ def _red_detail(result: ProcResult, timeout_seconds: float) -> str:
     detail stays inside one budget — this text goes into telemetry and into the brief the
     repair spawn is aimed with, so an unbounded one would be paid for twice.
     """
-    if result.timed_out:
+    if result.timed_out or result.silent:
         note = f'timed out after {timeout_seconds:g}s'
+        if result.silent:
+            note = f'printed nothing for {silence_seconds:g}s, the limit on its silence'
         if result.survivor:
             note += '; a process the check started survived it, and the recorded output stops there'
         return note

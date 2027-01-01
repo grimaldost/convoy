@@ -25,6 +25,7 @@ from clocks import (
     let_the_kill_finish,
     refuse_the_kill,
     start_timeouts_when,
+    without_a_container,
 )
 from survivors import PRINTED, surviving_process, wait_for_file
 
@@ -100,6 +101,7 @@ def test_a_check_that_never_ran_still_names_the_limit_it_had(tmp_path: Path) -> 
 def test_a_timeout_with_a_survivor_says_so_and_the_next_check_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    without_a_container(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     with surviving_process(tmp_path) as survivor:
         # One per check, in order: the second is waited for until it has run.
@@ -115,6 +117,8 @@ def test_a_timeout_with_a_survivor_says_so_and_the_next_check_runs(
     assert stuck.detail.startswith('timed out after 2s')
     assert 'survived' in stuck.detail
     assert 'kill' not in stuck.detail, 'a command that has exited gets none on Windows'
+    assert stuck.killed_by == ('process tree' if os.name == 'nt' else 'process group')
+    assert stuck.survivor is True
     assert PRINTED in stuck.output_tail
     assert following.check.name == 'next'
 
@@ -124,6 +128,7 @@ def test_a_kill_that_cannot_start_leaves_a_red_check_and_the_next_check_runs(
 ) -> None:
     """Of the check only its first process is ended then, and what it started is a survivor."""
     over = tmp_path / 'over'
+    without_a_container(monkeypatch)
     refuse_the_kill(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     with surviving_process(tmp_path) as survivor:
@@ -152,6 +157,82 @@ def test_a_kill_that_cannot_start_leaves_a_red_check_and_the_next_check_runs(
     assert 'survived' in stuck.detail
     assert PRINTED in stuck.output_tail
     assert (following.check.name, following.passed) == ('next', True)
+
+
+def test_a_check_past_its_limit_is_killed_at_it_with_class_cap(tmp_path: Path) -> None:
+    hang = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
+    check = replace(_check('hang', hang), timeout_seconds=5)
+    (result,) = SubprocessGateRunner(HANG_GUARD_SECONDS).run(tmp_path, [check])
+    assert (result.outcome_class, result.timed_out) == ('cap', True)
+    assert result.duration_s is not None and 5 <= result.duration_s < 60
+    assert result.killed_by in ('job object', 'control group', 'process group')
+    assert [run.killed_by for run in result.runs] == [result.killed_by]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows has job objects')
+def test_on_windows_a_killed_check_leaves_no_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    with surviving_process(tmp_path) as grandchild:
+        start_timeouts_when(monkeypatch, grandchild.wait_until_orphaned)
+        checks = [_check('stuck', grandchild.hangs)]
+        (stuck,) = SubprocessGateRunner(timeout_seconds=1.0).run(tmp_path, checks)
+        assert not grandchild.answers()
+    assert (stuck.killed_by, stuck.survivor) == ('job object', False)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no process groups to end')
+def test_on_posix_a_killed_check_leaves_no_process_of_its_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody can say that none is left: one in a session of its own would not be noticed."""
+    without_a_container(monkeypatch)
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    with surviving_process(tmp_path, leaves_group=False) as grandchild:
+        start_timeouts_when(monkeypatch, grandchild.wait_until_orphaned)
+        checks = [_check('stuck', grandchild.hangs)]
+        (stuck,) = SubprocessGateRunner(timeout_seconds=1.0).run(tmp_path, checks)
+        assert not grandchild.answers()
+    assert (stuck.killed_by, stuck.survivor) == ('process group', None)
+
+
+def test_a_silent_check_is_killed_with_class_silent_and_repeated_like_any_killed_one(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / 'quiet.py'
+    script.write_text(
+        'import pathlib, time\n'
+        "print('a word', flush=True)\n"
+        "first = pathlib.Path('was-here')\n"
+        'if not first.exists():\n'
+        '    first.touch()\n'
+        f'    time.sleep({HANG_GUARD_SECONDS})\n',
+        encoding='utf-8',
+    )
+    check = replace(_check('quiet', f'"{_PY}" "{script}"'), silence_seconds=5)
+    (once,) = SubprocessGateRunner(HANG_GUARD_SECONDS).run(tmp_path, [check])
+    assert (once.passed, once.outcome_class, once.exit_code) == (False, 'silent', None)
+    assert once.timed_out is False, 'its time limit did not pass'
+    assert once.detail == 'printed nothing for 5s, the limit on its silence'
+    assert 'a word' in once.output_tail
+    assert once.killed_by is not None
+
+    (tmp_path / 'was-here').unlink()
+    runner = SubprocessGateRunner(HANG_GUARD_SECONDS, repeat_after_kill=1)
+    (again,) = runner.run(tmp_path, [check])
+    assert again.passed is True
+    assert [run.outcome_class for run in again.runs] == ['silent', None]
+    assert (again.killed_by, again.survivor) == (None, None)
+    assert again.runs[0].killed_by == once.killed_by
+
+
+def test_a_silent_red_is_the_operators_and_not_to_be_repaired(tmp_path: Path) -> None:
+    hang = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
+    check = replace(_check('quiet', hang), silence_seconds=1)
+    brief = repair_brief(decide(SubprocessGateRunner().run(tmp_path, [check])))
+    assert 'quiet (silent, for the operator)' in brief
+    assert 'not to be repaired' in brief and 'to repair\n' not in brief
 
 
 def test_results_are_one_per_check_in_order(tmp_path: Path) -> None:

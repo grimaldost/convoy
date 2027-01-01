@@ -26,10 +26,17 @@ PRODUCT = 'product'
 SEAL = 'seal'
 ENVIRONMENT = 'environment'
 CAP = 'cap'
+SILENT = 'silent'
 # Who acts on a red of each class. A role names a part and not a person: where nobody has
 # divided the parts, each is whoever runs the gate.
 _ROLES: Mapping[str, str] = MappingProxyType(
-    {PRODUCT: 'implementer', SEAL: 'check author', ENVIRONMENT: 'operator', CAP: 'operator'}
+    {
+        PRODUCT: 'implementer',
+        SEAL: 'check author',
+        ENVIRONMENT: 'operator',
+        CAP: 'operator',
+        SILENT: 'operator',
+    }
 )
 
 
@@ -119,6 +126,10 @@ class CheckRun:
     outcome_class: str | None
     exit_code: int | None
     duration_s: float
+    # Of a run a limit ended, what ended it and whether a process outlived that, as in
+    # ``CheckResult``.
+    killed_by: str | None = None
+    survivor: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -128,8 +139,8 @@ class CheckResult:
     detail: str
     # The structured half of ``detail``, for a consumer that branches rather than
     # parses prose: the command's process exit code (``None`` when it never ran to an
-    # exit — a timeout, or a check whose command a guard did not run) and whether the
-    # timeout fired. Defaulted so existing constructors and telemetry are unchanged.
+    # exit — a limit that ended it, or a check whose command a guard did not run) and whether the
+    # time limit ended it. Defaulted so existing constructors and telemetry are unchanged.
     exit_code: int | None = None
     timed_out: bool = False
     # The record half, for a consumer that wants what the command did rather than only
@@ -151,10 +162,18 @@ class CheckResult:
     # (``interface.pin_probe``). Such a red blocks like any other and is no evidence about the
     # work. No run telemetry field carries it.
     pin_failed: bool = False
-    # The class of a red: ``PRODUCT``, ``SEAL``, ``ENVIRONMENT`` or ``CAP``. ``None`` for a
-    # green, and for the one red that only ``convoy run`` can have: an isolation that nothing
+    # The class of a red: ``PRODUCT``, ``SEAL``, ``ENVIRONMENT``, ``CAP`` or ``SILENT``. ``None``
+    # for a green, and for the one red that only ``convoy run`` can have: an isolation that nothing
     # backs. No run telemetry field carries it.
     outcome_class: str | None = None
+    # What ended the command at a limit: ``job object``, ``control group``, ``process group`` or
+    # ``process tree``. ``None`` when nothing was killed. No run telemetry field carries it, nor
+    # the next.
+    killed_by: str | None = None
+    # Whether a process of the command outlived its end at a limit: true when one was noticed,
+    # false when what ended the command proves that none did, ``None`` when nobody can say, and for
+    # a command no limit ended.
+    survivor: bool | None = None
     # The runs of the command, in order; empty for a check whose command did not run. The
     # result is that of the last one.
     runs: tuple[CheckRun, ...] = ()

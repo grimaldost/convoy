@@ -9,13 +9,15 @@ tree-kill reached the grandchild and it was not orphaned.
 
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import IO
+from types import SimpleNamespace
+from typing import IO, Any
 
 import pytest
 from clocks import (
@@ -23,6 +25,7 @@ from clocks import (
     let_the_kill_finish,
     refuse_the_kill,
     start_timeouts_when,
+    without_a_container,
 )
 from survivors import PRINTED, surviving_process, wait_for_file
 
@@ -39,6 +42,9 @@ from convoy.interface.proc import (
 # ``sys.executable`` (the venv python) is reused for every spawned process so the tree is
 # built from the same interpreter the test itself runs under.
 _PY = sys.executable
+
+# What ends a command where the system offers nothing that holds all its processes.
+_PLAIN_KILL = 'process tree' if sys.platform == 'win32' else 'process group'
 
 
 def test_exit_zero_captures_stdout() -> None:
@@ -180,6 +186,7 @@ def test_a_timeout_ends_while_a_survivor_holds_the_output(
             readers.append(self)
 
     monkeypatch.setattr(proc_module, '_OutputReader', Reader)
+    without_a_container(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     with surviving_process(tmp_path) as survivor:
         start_timeouts_when(monkeypatch, survivor.wait_until_orphaned)
@@ -189,8 +196,15 @@ def test_a_timeout_ends_while_a_survivor_holds_the_output(
         )
         assert [len(reader.text()) for reader in readers] == [0, 0]
 
+    # Windows kills nothing for a command that has exited: the kill looks below its parents.
+    gone = command == 'exits' and sys.platform == 'win32'
     assert result == ProcResult(
-        exit_code=-1, stdout=f'{PRINTED}\n', stderr='', timed_out=True, survivor=True
+        exit_code=-1,
+        stdout=f'{PRINTED}\n',
+        stderr='',
+        timed_out=True,
+        survivor=True,
+        killed_by=None if gone else _PLAIN_KILL,
     )
 
 
@@ -198,6 +212,7 @@ def test_a_timeout_ends_while_a_survivor_holds_the_output(
 def test_the_group_kill_reaches_descendants_of_a_command_that_exited(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    without_a_container(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
     with surviving_process(tmp_path, leaves_group=False) as descendant:
         start_timeouts_when(monkeypatch, descendant.wait_until_orphaned)
@@ -206,6 +221,7 @@ def test_the_group_kill_reaches_descendants_of_a_command_that_exited(
 
     assert result.timed_out is True
     assert result.survivor is False
+    assert (result.killed_by, result.proven) == ('process group', False)
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='only Windows kills through a command')
@@ -248,6 +264,7 @@ def test_no_kill_command_starts_for_a_command_that_has_exited(
         while process_is_alive(started[0].pid):
             assert time.monotonic() < guard, 'the command never exited'
 
+    without_a_container(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     monkeypatch.setattr(subprocess, 'Popen', popen)
     with surviving_process(tmp_path) as survivor:
@@ -269,6 +286,7 @@ def test_a_dead_command_is_reaped_while_a_survivor_holds_its_output(
         started.append(real_popen(argv, **kwargs))
         return started[-1]
 
+    without_a_container(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
     monkeypatch.setattr(subprocess, 'Popen', popen)
     with surviving_process(tmp_path) as survivor:
@@ -332,6 +350,7 @@ def test_a_timeout_ends_beside_a_kill_command_that_never_does(
     monkeypatch.setattr(proc_module, 'KILL_LIMIT_SECONDS', 0.5)
     monkeypatch.setattr(proc_module, 'DRAIN_LIMIT_SECONDS', 0.5)
     monkeypatch.setattr(subprocess, 'Popen', popen)
+    without_a_container(monkeypatch)
     try:
         result = run_with_timeout(subprocess.list2cmdline(stuck), tmp_path, timeout_seconds=0.5)
         still_running = [process.poll() is None for process in started]
@@ -358,7 +377,9 @@ def test_a_kill_that_cannot_start_leaves_a_timeout_and_the_command_is_ended(
     finally:
         child.kill()
         child.wait()
-    assert result == ProcResult(exit_code=-1, stdout='', stderr='', timed_out=True)
+    assert result == ProcResult(
+        exit_code=-1, stdout='', stderr='', timed_out=True, killed_by=_PLAIN_KILL
+    )
     assert not still_running
 
 
@@ -380,7 +401,9 @@ def test_a_command_no_kill_can_end_leaves_a_timeout_and_is_a_survivor(
     finally:
         child.kill()
         child.wait()
-    assert result == ProcResult(exit_code=-1, stdout='', stderr='', timed_out=True, survivor=True)
+    assert result == ProcResult(
+        exit_code=-1, stdout='', stderr='', timed_out=True, survivor=True, killed_by=_PLAIN_KILL
+    )
 
 
 def test_output_that_comes_between_the_limit_and_the_end_is_kept(
@@ -405,6 +428,7 @@ def test_output_that_comes_between_the_limit_and_the_end_is_kept(
     def kill(pid: int) -> None:
         limit.touch()
 
+    without_a_container(monkeypatch)
     let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
     monkeypatch.setattr(proc_module, 'kill_process_tree', kill)
     start_timeouts_when(monkeypatch, lambda: wait_for_file(printed))
@@ -415,6 +439,7 @@ def test_output_that_comes_between_the_limit_and_the_end_is_kept(
         stderr='after it too\n',
         timed_out=True,
         survivor=False,
+        killed_by=_PLAIN_KILL,
     )
 
 
@@ -492,7 +517,8 @@ def test_a_command_that_closes_its_output_and_hangs_times_out(
     )
     start_timeouts_when(monkeypatch, lambda: wait_for_file(closed))
     result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, timeout_seconds=0.5)
-    assert result == ProcResult(exit_code=-1, stdout='', stderr='', timed_out=True)
+    assert (result.exit_code, result.stdout, result.stderr) == (-1, '', '')
+    assert (result.timed_out, result.survivor) == (True, False)
 
 
 def test_characters_and_line_endings_split_between_writes_decode_whole(tmp_path: Path) -> None:
@@ -525,6 +551,280 @@ def test_a_command_that_writes_a_lot_on_both_streams_is_captured_whole(tmp_path:
     # Compared outside the assert: a failure would print megabytes.
     both_whole = result.stdout == expected and result.stderr == expected
     assert both_whole, (len(result.stdout), len(result.stderr), len(expected))
+
+
+# --- what holds the processes of a check ---------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows has job objects')
+@pytest.mark.parametrize('command', ['hangs', 'exits'])
+def test_a_job_object_ends_a_process_whose_parent_has_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    """The one a walk of the parents misses, also when the command itself has exited."""
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    with surviving_process(tmp_path) as descendant:
+        start_timeouts_when(monkeypatch, descendant.wait_until_orphaned)
+        result = run_with_timeout(getattr(descendant, command), cwd=tmp_path, timeout_seconds=0.5)
+        assert not descendant.answers()
+
+    assert result.stdout == f'{PRINTED}\n'
+    assert (result.exit_code, result.timed_out) == (-1, True)
+    assert (result.killed_by, result.survivor, result.proven) == ('job object', False, True)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows has job objects')
+@pytest.mark.parametrize('refused', ['AssignProcessToJobObject', 'NtResumeProcess'])
+def test_a_command_no_job_can_hold_runs_once_and_is_ended_by_its_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    ran = tmp_path / 'ran'
+    script = tmp_path / 'hang.py'
+    script.write_text(
+        'import time\n'
+        f'with open({str(ran)!r}, "a", encoding="utf-8") as file:\n'
+        "    file.write('once')\n"
+        f'time.sleep({HANG_GUARD_SECONDS})\n',
+        encoding='utf-8',
+    )
+    monkeypatch.setattr(proc_module, f'_{refused}', lambda *_: 0)
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    start_timeouts_when(monkeypatch, lambda: wait_for_file(ran))
+    result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, timeout_seconds=0.5)
+    assert ran.read_text('utf-8') == 'once'
+    assert (result.timed_out, result.killed_by) == (True, 'process tree')
+    assert (result.survivor, result.proven) == (False, False)
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='only Windows has job objects')
+def test_a_job_that_still_holds_a_process_after_the_kill_is_told_as_a_survivor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(proc_module._JobObject, 'is_empty', lambda self: False)
+    monkeypatch.setattr(proc_module, 'DRAIN_LIMIT_SECONDS', 0.5)
+    hang = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
+    result = run_with_timeout(hang, tmp_path, timeout_seconds=0.5)
+    assert (result.killed_by, result.survivor, result.proven) == ('job object', True, False)
+
+
+def test_a_process_left_by_a_command_that_ended_by_itself_lives_on(tmp_path: Path) -> None:
+    """Only a kill ends what a check started: a server it leaves for the next check stays."""
+    pid = tmp_path / 'pid'
+    script = tmp_path / 'leaves.py'
+    script.write_text(
+        'import subprocess, sys\n'
+        f"left = [sys.executable, '-c', 'import time; time.sleep({HANG_GUARD_SECONDS})']\n"
+        'child = subprocess.Popen(left, stdin=-3, stdout=-3, stderr=-3)\n'
+        f'with open({str(pid)!r}, "w", encoding="utf-8") as file:\n'
+        '    file.write(str(child.pid))\n',
+        encoding='utf-8',
+    )
+    result = run_with_timeout(f'"{_PY}" "{script}"', tmp_path, HANG_GUARD_SECONDS)
+    left = int(pid.read_text('utf-8'))
+    try:
+        assert (result.exit_code, result.timed_out, result.killed_by) == (0, False, None)
+        assert process_is_alive(left)
+    finally:
+        if sys.platform == 'win32':
+            kill_process_tree(left)
+        else:
+            os.kill(left, signal.SIGKILL)
+
+
+class _CgroupFiles:
+    """A folder that answers as the control groups of Linux do, for the group of one check.
+
+    It stands in for the kernel: a new group has its files, a process that writes its number
+    into ``cgroup.procs`` is in it, and ``cgroup.kill`` empties it.
+    """
+
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch, *, kills: bool = True) -> None:
+        self.mount, self.proc = root / 'cgroup', root / 'proc'
+        self.own = self.mount / 'user' / 'app.scope'
+        self.own.mkdir(parents=True)
+        (self.own / 'cgroup.procs').write_text('', encoding='utf-8')
+        (self.proc / 'self').mkdir(parents=True)
+        (self.proc / 'self' / 'cgroup').write_text('0::/user/app.scope\n', encoding='utf-8')
+        self.kills = kills
+        real_mkdir, real_rmdir = os.mkdir, os.rmdir
+
+        def mkdir(path: str | Path, *args: int, **how: int) -> None:
+            real_mkdir(path, *args, **how)
+            if Path(path).parent == self.own:
+                for name in ['cgroup.procs', *(['cgroup.kill'] if self.kills else [])]:
+                    (Path(path) / name).write_text('', encoding='utf-8')
+                (Path(path) / 'cgroup.events').write_text('populated 1\nfrozen 0\n', 'utf-8')
+
+        def rmdir(path: str | Path) -> None:
+            if Path(path).parent == self.own:
+                if (Path(path) / 'cgroup.procs').read_text('utf-8').strip():
+                    raise OSError(16, 'the group has processes')
+                for file in Path(path).iterdir():
+                    file.unlink()
+            real_rmdir(path)
+
+        monkeypatch.setattr(os, 'mkdir', mkdir)
+        monkeypatch.setattr(os, 'rmdir', rmdir)
+
+    def make(self) -> proc_module._ControlGroup | None:
+        return proc_module._ControlGroup.make(mount=self.mount, proc=self.proc)
+
+    def enter(self, group: proc_module._ControlGroup, pid: int) -> None:
+        (self.proc / str(pid)).mkdir()
+        path = f'0::/user/app.scope/{group.folder.name}\n'
+        (self.proc / str(pid) / 'cgroup').write_text(path, encoding='utf-8')
+        (group.folder / 'cgroup.procs').write_text(f'{pid}\n', encoding='utf-8')
+
+    def groups(self) -> list[Path]:
+        return [path for path in self.own.iterdir() if path.is_dir()]
+
+
+def _named(pid: int) -> Any:
+    """What the group asks of a command: its number."""
+    return SimpleNamespace(pid=pid)
+
+
+def test_a_control_group_kills_all_that_is_in_it_and_proves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stand-in of the test below, for a machine that offers no group."""
+    files = _CgroupFiles(tmp_path, monkeypatch)
+    group = files.make()
+    assert group is not None
+    files.enter(group, 41)
+    assert group.kill(_named(41)) is True
+    assert (group.folder / 'cgroup.kill').read_text('utf-8') == '1'
+    assert group.is_empty() is False
+    (group.folder / 'cgroup.events').write_text('populated 0\nfrozen 0\n', 'utf-8')
+    (group.folder / 'cgroup.procs').write_text('', 'utf-8')
+    assert group.is_empty() is True
+    group.close()
+    assert files.groups() == []
+
+
+def test_a_command_that_did_not_enter_its_control_group_is_not_ended_by_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account may make a group and yet be refused to move a process into it."""
+    files = _CgroupFiles(tmp_path, monkeypatch)
+    group = files.make()
+    assert group is not None
+    (files.proc / '41').mkdir()
+    (files.proc / '41' / 'cgroup').write_text('0::/user/app.scope\n', encoding='utf-8')
+    assert group.kill(_named(41)) is False
+    assert group.kill(_named(42)) is False  # one the system knows nothing of
+    assert (group.folder / 'cgroup.kill').read_text('utf-8') == ''
+
+
+def test_what_a_command_left_goes_back_to_the_group_of_convoy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A process a check leaves behind stays alive, and no group is left for it."""
+    files = _CgroupFiles(tmp_path, monkeypatch)
+    group = files.make()
+    assert group is not None
+    files.enter(group, 41)
+    moved: list[str] = []
+    real_write = proc_module._write_pid
+
+    def write_pid(procs: Path, pid: str) -> None:
+        real_write(procs, pid)
+        moved.append(pid)
+        (group.folder / 'cgroup.procs').write_text('', encoding='utf-8')
+
+    monkeypatch.setattr(proc_module, '_write_pid', write_pid)
+    group.close()
+    assert moved == ['41']
+    assert (files.own / 'cgroup.procs').read_text('utf-8') == '41'
+    assert files.groups() == []
+
+
+@pytest.mark.parametrize('cause', ['no kill file', 'no group', 'outside', 'refused'])
+def test_a_system_without_a_usable_control_group_offers_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    files = _CgroupFiles(tmp_path, monkeypatch, kills=cause != 'no kill file')
+    own = files.proc / 'self' / 'cgroup'
+    if cause == 'no group':
+        own.write_text('3:cpu:/x\n', encoding='utf-8')
+    elif cause == 'outside':
+        own.write_text('0::/../other\n', encoding='utf-8')
+    elif cause == 'refused':
+
+        def refuse(path: object, *args: object) -> None:
+            raise PermissionError(13, 'not yours')
+
+        monkeypatch.setattr(os, 'mkdir', refuse)
+    assert files.make() is None
+    assert files.groups() == []
+
+
+def _a_group_is_offered() -> bool:
+    """Whether this account may make a control group here, as in a systemd scope of its own."""
+    if sys.platform != 'linux':
+        return False
+    group = proc_module._ControlGroup.make()
+    if group is None:
+        return False
+    group.close()
+    return True
+
+
+@pytest.mark.skipif(not _a_group_is_offered(), reason='no control group this account may use')
+def test_a_control_group_ends_a_process_that_left_the_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    with surviving_process(tmp_path) as descendant:
+        start_timeouts_when(monkeypatch, descendant.wait_until_orphaned)
+        result = run_with_timeout(descendant.hangs, cwd=tmp_path, timeout_seconds=0.5)
+        assert not descendant.answers()
+
+    assert result.stdout == f'{PRINTED}\n'
+    assert result.stderr == ''
+    assert (result.killed_by, result.survivor, result.proven) == ('control group', False, True)
+
+
+# --- the limit on a silence ------------------------------------------------------------------
+
+
+def test_a_command_that_says_nothing_is_ended_at_the_limit_on_its_silence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    hang = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
+    result = run_with_timeout(hang, tmp_path, HANG_GUARD_SECONDS, silence_seconds=1)
+    assert (result.silent, result.timed_out, result.exit_code) == (True, False, -1)
+    assert result.killed_by is not None
+
+
+@pytest.mark.parametrize('stream', ['stdout', 'stderr'])
+def test_a_silence_is_counted_from_the_last_output_on_either_stream(
+    tmp_path: Path, stream: str
+) -> None:
+    """It works for longer than the limit in all, and never for as long without a word."""
+    script = tmp_path / 'talks.py'
+    script.write_text(
+        'import sys, time\n'
+        'began = time.monotonic()\n'
+        'while time.monotonic() - began < 12:\n'
+        f"    print('.', end='', file=sys.{stream}, flush=True)\n"
+        '    time.sleep(0.2)\n',
+        encoding='utf-8',
+    )
+    result = run_with_timeout(
+        f'"{_PY}" "{script}"', tmp_path, HANG_GUARD_SECONDS, silence_seconds=10
+    )
+    assert (result.exit_code, result.silent, result.killed_by) == (0, False, None)
+
+
+def test_the_time_limit_that_comes_first_is_the_one_that_ends_a_silent_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    let_the_kill_finish(monkeypatch, drain_seconds=HANG_GUARD_SECONDS)
+    hang = f'"{_PY}" -c "import time; time.sleep({HANG_GUARD_SECONDS})"'
+    result = run_with_timeout(hang, tmp_path, 1, silence_seconds=HANG_GUARD_SECONDS)
+    assert (result.timed_out, result.silent) == (True, False)
 
 
 # --- process liveness: what tells a killed run apart from a slow one -----------------------
