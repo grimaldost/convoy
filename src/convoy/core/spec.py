@@ -955,6 +955,7 @@ def expand_env(
     *,
     refused: re.Pattern[str] = _SHELL_SYNTAX,
     at_gate: bool = False,
+    leave_gate_names: bool = False,
 ) -> str:
     """Expand ``${CONVOY_*}`` in a check's ``run`` or ``asset``, an ``env`` value or a pinned path.
 
@@ -970,8 +971,9 @@ def expand_env(
     be a path and nothing more. *refused* is that syntax; a value of ``env`` takes ``;``.
 
     The ``GATE_VARIABLES`` are no part of the environment. A load leaves them as written in
-    ``run`` and refuses them anywhere else; the gate fills them just before the check runs,
-    and says so with *at_gate*, which expands them from *env* like any other.
+    ``run``, and says so with *leave_gate_names*, and refuses them anywhere else; the gate
+    fills them just before the check runs, and says so with *at_gate*, which expands them
+    from *env* like any other.
     """
 
     def _resolve(match: re.Match[str]) -> str:
@@ -981,7 +983,7 @@ def expand_env(
                 f'{where}: {key!r} references ${{{name}}}; only CONVOY_* variables expand'
             )
         if name in GATE_VARIABLES and not at_gate:
-            if key == 'run':
+            if leave_gate_names:
                 return match.group(0)
             raise SpecError(
                 f'{where}: {key!r} references ${{{name}}}, which the gate fills only in run'
@@ -1202,7 +1204,7 @@ def _parse_check(
             f'that declares reads; declare reads, in a file with convoy_schema = {CONVOY_SCHEMA}, '
             'or give a variable of your own another name'
         )
-    run = expand_env(written.run, env, where, 'run')
+    run = expand_env(written.run, env, where, 'run', leave_gate_names=True)
     asset = expand_env(written.asset, env, where, 'asset')
     own = _parse_env(data, env, where, f'{where}.env', check=name)
     check = Check(

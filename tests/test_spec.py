@@ -2620,8 +2620,10 @@ def test_a_name_that_only_begins_like_one_of_them_is_any_other_variable() -> Non
         "env = { X = '${CONVOY_TASK}' }\n",
         "[checks.pins]\n'${CONVOY_MEMBER_TASKS}/x' = '" + 'ab' * 32 + "'\n",
         "[env]\nX = '${CONVOY_BASE}'\n",
+        "env = { run = '${CONVOY_TASK}' }\n",
+        "[env]\nrun = '${CONVOY_BASE}'\n",
     ],
-    ids=['asset', 'env', 'pins', 'file env'],
+    ids=['asset', 'env', 'pins', 'file env', 'env named run', 'file env named run'],
 )
 def test_the_names_the_gate_fills_are_for_run_alone(lines: str) -> None:
     text = _judged_gate("reads = ['base']\n", tail=lines)
