@@ -90,6 +90,7 @@ from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
 from convoy.interface.gate_slot import RUN_ENV, GateSlots, Turn, read_settings
+from convoy.interface.machine import SLOTS_FOLDER, machine_folder, shared_folder
 from convoy.interface.tree_probe import TreeWatch, resolve_object
 
 # Cap the per-check list projected inline, the same bound and report shape as the run
@@ -816,8 +817,14 @@ def machine_slots(
     *,
     tell: Callable[[str], None] | None = None,
     left: threading.Event | None = None,
+    hook: bool = False,
 ) -> GateSlots:
     """The slots of this machine as *env* and the machine's file set them (``gate_slot``).
+
+    Those of every account when the machine has its folder (``convoy.interface.machine``), whose
+    file is then the one read; else those of this account, with its own file, and each gate that
+    asks for one says so in an advisory. With *hook* they are for a gate of the hook, which takes
+    none when ``hook_waits_for_slot`` is false, and says that.
 
     Raises :class:`~convoy.interface.gate_slot.SlotSettingError` for a wrong value in a variable
     of *env*, and nothing else: a home that cannot be determined costs a gate its slot alone.
@@ -826,8 +833,28 @@ def machine_slots(
         home = convoy_home(env).absolute()
     except OSError, HomeUnknownError:
         home = None
-    settings = read_settings(home, env)
-    return GateSlots(home, settings, run=env.get(RUN_ENV, ''), tell=tell, left=left)
+    shared = shared_folder(env)
+    alone = ''
+    if shared is None:
+        alone = (
+            f'this machine has no folder for its slots ({machine_folder(env)}), so this gate '
+            'takes turns with the gates of its own account alone; `convoy machine init`, run once '
+            'by an administrator, makes the folder'
+        )
+    settings = read_settings(home if shared is None else shared, env)
+    if hook and settings.slots and not settings.hook_waits_for_slot:
+        said = 'hook_waits_for_slot is false, so the gate of the hook runs without a slot'
+        without = Advisory(kind='slot', where='gate slot', message=said)
+        settings = replace(settings, slots=0, advisories=(*settings.advisories, without))
+    return GateSlots(
+        home,
+        settings,
+        shared=None if shared is None else shared / SLOTS_FOLDER,
+        alone=alone,
+        run=env.get(RUN_ENV, ''),
+        tell=tell,
+        left=left,
+    )
 
 
 @contextmanager
@@ -1433,7 +1460,9 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     ``truncated`` report shape) as :func:`~convoy.interface.gate_record.check_entry` shapes it: its
     verdict, the structured failure facts (``exit_code``, ``timed_out``, ``timeout_seconds``, the
     limit it had, and ``pin_failed``, true when a pinned file is why the command did not run; the
-    ``class`` of a red, ``null`` on a green; ``runs``, one object for each run of the command,
+    ``class`` of a red, ``null`` on a green; ``killed_by`` and ``survivor``, what ended a command
+    at a limit and whether a process outlived that, ``null`` for one that no limit ended;
+    ``runs``, one object for each run of the command,
     ``[]`` when it did not run; and ``not_repeated``, why a repeat that was due did not run) and
     the prose ``detail`` a repair can be briefed with, and a record of what ran: ``command``
     (the check's ``run``), ``env_names`` (the sorted names the file set in its environment, never a
@@ -1470,7 +1499,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     :func:`~convoy.core.gate.shell_advisories` over the selected checks, of kind ``shell``;
     then those of kind ``record``: why a run has no folder, or which of its files are missing
     or incomplete; and last those about the machine's slots: of kind ``slot``, a wrong value in
-    ``machine.toml`` or why the gate ran without a slot, and of kind ``spec``, a key of that file
+    ``machine.toml``, that the machine has no folder for the slots of every account, or why the
+    gate ran without a slot, and of kind ``spec``, a key of that file
     convoy does not read. ``waited_s`` is the seconds the gate waited for its slot, before
     ``started_at``: 0 when one was free, ``null`` when it ran without taking one.
 

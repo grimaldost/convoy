@@ -1985,15 +1985,17 @@ def test_gate_blocking_red_exits_blocked(tmp_path: Path) -> None:
     assert 'blocked' in result.stdout
 
 
-# ``convoy gate`` in a process of its own, its timeouts starting once the file is there.
+# ``convoy gate`` in a process of its own, its timeouts starting once the file is there, on a system
+# whose kill can miss a process.
 _GATE_WHOSE_TIMEOUTS_WAIT = """\
 import sys
 from pathlib import Path
 import pytest
-from clocks import start_timeouts_when
+from clocks import start_timeouts_when, without_a_container
 from survivors import wait_for_file
 from convoy.interface.cli import main
 ready = Path(sys.argv.pop(1))
+without_a_container(pytest.MonkeyPatch())
 start_timeouts_when(pytest.MonkeyPatch(), lambda: wait_for_file(ready))
 main()
 """
@@ -3161,13 +3163,15 @@ def test_the_cli_asks_typer_for_no_local_values_in_a_traceback() -> None:
     """Read from the source, since an installed default could hide that convoy asks for
     nothing."""
     tree = ast.parse(Path(cli.__file__).read_text(encoding='utf-8'))
-    [app] = [
+    apps = [
         node
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and ast.unparse(node.func) == 'typer.Typer'
     ]
-    asked = [ast.unparse(keyword) for keyword in app.keywords]
-    assert 'pretty_exceptions_show_locals=False' in asked
+    assert len(apps) == 2, 'the commands and those of the machine'
+    for app in apps:
+        asked = [ast.unparse(keyword) for keyword in app.keywords]
+        assert 'pretty_exceptions_show_locals=False' in asked
 
 
 def test_validate_says_nothing_of_a_phase_the_gate_knows_from_prs(tmp_path: Path) -> None:

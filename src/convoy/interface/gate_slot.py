@@ -5,8 +5,9 @@ Gates that run side by side slow each other until a limit decides a verdict. So 
 machine's settings say otherwise (:func:`read_settings`). A caller takes a turn with
 :meth:`GateSlots.turn`; the run driver takes none.
 
-Everything here is a file in one folder of convoy's per-user directory, named after the machine
-and its system, and every question is answered by the lock of a file
+Everything here is a file in one folder: the one the accounts of the machine share
+(``convoy.interface.machine``), or where there is none one of convoy's per-user directory, named
+after the machine and its system. Every question is answered by the lock of a file
 (``convoy.interface.file_lock``), never by its content or a recorded pid:
 
 - ``slot-<n>.lock``: slot *n* is taken while this is locked. convoy never deletes or replaces it.
@@ -26,7 +27,8 @@ except for a few seconds in which such a file may belong to a gate that has made
 it yet.
 
 A fault of the queue decides no verdict. Whatever goes wrong with a file of it, the gate runs
-without a slot and an advisory says why (ADR-0016).
+without a slot and an advisory says why (ADR-0016). A wait that ends is no fault: the gate runs
+without a slot too, unless its caller said that it may not (:class:`NoSlotError`).
 """
 
 import contextlib
@@ -63,10 +65,13 @@ _TABLE = 'gate'
 _STAMP_KEY = 'convoy_schema'
 _SLOTS_KEY = 'slots'
 _WAIT_KEY = 'wait_seconds'
-_KEYS = (_SLOTS_KEY, _WAIT_KEY)
+_HOOK_KEY = 'hook_waits_for_slot'
+_KEYS = (_SLOTS_KEY, _WAIT_KEY, _HOOK_KEY)
 _DEFAULT_SLOTS = 1
 
 _FOLDER = 'gate-slots'
+# The rights of a file that every account of the machine opens and locks.
+_SHARED_MODE = 0o666
 # How often a waiting gate looks.
 POLL_SECONDS = 0.2
 # The age from which a file nobody locks is one its gate left behind.
@@ -100,6 +105,15 @@ class SlotSettingError(GateUsageError):
     """
 
 
+class NoSlotError(Exception):
+    """The wait for a slot ended without one, and the caller runs no gate without a slot."""
+
+    def __init__(self, message: str, advisories: tuple[Advisory, ...]) -> None:
+        super().__init__(message)
+        # What else there is to say of the slots of this machine.
+        self.advisories = advisories
+
+
 class CallerLeftError(GateUsageError):
     """The caller of a gate that was waiting for its slot has gone; no check ran."""
 
@@ -112,6 +126,8 @@ class SlotSettings:
     wait_seconds: int | None = None
     # What is wrong with the machine's file, which refuses no gate.
     advisories: tuple[Advisory, ...] = ()
+    # Whether a gate of the hook takes a slot at all.
+    hook_waits_for_slot: bool = True
 
 
 @dataclass(frozen=True)
@@ -136,7 +152,8 @@ def machine_name() -> str:
 def read_settings(home: Path | None, env: Mapping[str, str]) -> SlotSettings:
     """The settings of ``machine.toml`` in *home* under the variables of *env*, which win.
 
-    The file is read, and what is wrong with it told, also when the variables set both values. A
+    *home* is the folder the accounts of the machine share, or else the account's own: one file is
+    read and never both. What is wrong with it is told also when the variables set its values. A
     wrong value in a variable raises :class:`SlotSettingError`; an empty one counts as unset.
     """
     values, advisories = ({}, ()) if home is None else _machine_file(home / MACHINE_FILE)
@@ -144,6 +161,7 @@ def read_settings(home: Path | None, env: Mapping[str, str]) -> SlotSettings:
     return SlotSettings(
         slots=values.get(_SLOTS_KEY, _DEFAULT_SLOTS) if slots is None else slots,
         wait_seconds=values.get(_WAIT_KEY) if wait is None else wait,
+        hook_waits_for_slot=bool(values.get(_HOOK_KEY, True)),
         advisories=advisories,
     )
 
@@ -184,6 +202,12 @@ def _machine_file(path: Path) -> tuple[dict[str, int], tuple[Advisory, ...]]:
     for name, value in table.items():
         if name not in _KEYS:
             advisories.append(_unread(path, f'[{_TABLE}]', name, _KEYS))
+        elif name == _HOOK_KEY:
+            if isinstance(value, bool):
+                values[name] = value
+                continue
+            wrong = f'[{_TABLE}] {name} is not true or false, so it counts as absent'
+            advisories.append(_about_the_file(path, wrong))
         elif isinstance(value, bool) or not isinstance(value, int) or value < 0:
             wrong = f'[{_TABLE}] {name} is not a whole number, 0 or more, so it counts as absent'
             advisories.append(_about_the_file(path, wrong))
@@ -218,21 +242,29 @@ class _Waiting:
 
 
 class _Patience:
-    """Opens files of the queue, trying one again for a while when another program holds it."""
+    """Opens files of the queue, trying one again for a while when another program holds it.
 
-    def __init__(self) -> None:
+    *mode* is that of a file it makes, as :func:`~convoy.interface.file_lock.open_file` takes it.
+    """
+
+    def __init__(self, mode: int | None = None) -> None:
+        self._mode = mode
         self._refused_since: dict[Path, float] = {}
+        # Why each file that cannot be opened now was refused.
+        self.refusals: dict[Path, PermissionError] = {}
 
     def open(self, path: Path, *, create: bool = False) -> int | None:
         """The descriptor; ``None`` for a file to try again later; ``OSError`` once it is late."""
         try:
-            fd = open_file(path, create=create)
-        except PermissionError:
+            fd = open_file(path, create=create, mode=self._mode)
+        except PermissionError as exc:
+            self.refusals[path] = exc
             since = self._refused_since.setdefault(path, time.monotonic())
             if time.monotonic() - since >= OPEN_RETRY_SECONDS:
                 raise
             return None
         self._refused_since.pop(path, None)
+        self.refusals.pop(path, None)
         return fd
 
 
@@ -294,13 +326,13 @@ def _has_its_name(fd: int, path: Path) -> bool:
         raise
 
 
-def _make_locked(path: Path) -> int:
-    """Make the new file *path* and lock it.
+def _make_locked(path: Path, mode: int | None = None) -> int:
+    """Make the new file *path*, with the rights *mode*, and lock it.
 
     Others may remove it between the two steps, once it looks abandoned. Then it is made again.
     """
     for _ in range(_NAME_TRIES):
-        fd = open_file(path, new=True)
+        fd = open_file(path, new=True, mode=mode)
         locked = False
         try:
             locked = _lock_new(fd, path)
@@ -371,7 +403,9 @@ def _queue(folder: Path) -> list[_Waiting]:
 
 
 @contextmanager
-def _in_line(folder: Path, slots: int) -> Generator[tuple[_Waiting, Callable[[], bool]]]:
+def _in_line(
+    folder: Path, slots: int, mode: int | None
+) -> Generator[tuple[_Waiting, Callable[[], bool]]]:
     """Stand at the end of the queue for the ``with`` block: the place, and what keeps it.
 
     The second is for each look. When somebody deleted the gate's file it makes it again, under the
@@ -382,13 +416,13 @@ def _in_line(folder: Path, slots: int) -> Generator[tuple[_Waiting, Callable[[],
     # Behind everybody, also behind a gate that came before the clock was set back.
     order = max([now, *(waiting.order + 1 for waiting in _queue(folder))])
     path = folder / f'wait-{order}-{now}-{slots}-{secrets.token_hex(6)}.lock'
-    fd = _make_locked(path)
+    fd = _make_locked(path, mode)
 
     def keep() -> bool:
         nonlocal fd
         if _has_its_name(fd, path):
             return False
-        nameless, fd = fd, _make_locked(path)
+        nameless, fd = fd, _make_locked(path, mode)
         release(nameless)
         return True
 
@@ -547,10 +581,12 @@ def _same_fault(one: OSError, other: OSError | None) -> bool:
 class GateSlots:
     """Takes the turns of the gates one caller runs.
 
-    *home* is convoy's per-user directory, ``None`` when it cannot be determined. *run* is the
-    value of ``CONVOY_GATE_RUN`` convoy was started with. *tell* gets a line when a wait begins
-    and when it ends, and each advisory; without it nothing is said. *left* is set when the
-    caller has gone: a gate that waits then leaves the queue and runs no check.
+    *shared* is the folder of the slots of every account of the machine. Without one the gates of
+    the account take turns alone, in a folder of *home*, convoy's per-user directory (``None``
+    when it cannot be determined), and a gate that asks for a slot says *alone*, when it is given,
+    in an advisory. *run* is the value of ``CONVOY_GATE_RUN`` convoy was started with. *tell* gets a
+    line when a wait begins and when it ends, and each advisory; without it nothing is said. *left*
+    is set when the caller has gone: a gate that waits then leaves the queue and runs no check.
     """
 
     def __init__(
@@ -558,11 +594,16 @@ class GateSlots:
         home: Path | None,
         settings: SlotSettings,
         *,
+        shared: Path | None = None,
+        alone: str = '',
         run: str = '',
         tell: Callable[[str], None] | None = None,
         left: threading.Event | None = None,
     ) -> None:
         self._home = home
+        self._shared = shared
+        self._mode = None if shared is None else _SHARED_MODE
+        self._alone = alone
         self._settings = settings
         self._slots = min(settings.slots, _MOST_SLOTS)
         self._run = run
@@ -571,7 +612,12 @@ class GateSlots:
 
     @contextmanager
     def turn(
-        self, series_id: str, workspace: Path, *, longest: float | None = None
+        self,
+        series_id: str,
+        workspace: Path,
+        *,
+        longest: float | None = None,
+        only_with_a_slot: bool = False,
     ) -> Generator[Turn]:
         """Wait for a slot, hold it for the ``with`` block, and say what the wait came to.
 
@@ -579,7 +625,8 @@ class GateSlots:
         gate started takes no slot and does not wait. Nor does one that has waited long enough or
         that finds no usable queue: it runs without a slot, and an advisory says so. Another says
         so when the gates its checks start cannot know this one. Nothing of the queue raises,
-        except :class:`CallerLeftError`.
+        except :class:`CallerLeftError` and, when the caller asks for *only_with_a_slot* and the
+        wait has ended without one, :class:`NoSlotError`.
         """
         advisories = [*self._settings.advisories]
         for advisory in advisories:
@@ -595,12 +642,16 @@ class GateSlots:
             try:
                 inside = self._runs_inside_another()
                 if self._slots and not inside:
+                    if self._alone:
+                        remark(self._alone)
                     waited, trouble = self._take(held, series_id, workspace, longest)
+                    if trouble and only_with_a_slot:
+                        raise NoSlotError(trouble, tuple(advisories))
             except OSError as exc:
                 fault = exc
                 trouble = f'no slot can be managed, so the gate runs without one: {exc}'
             if trouble:
-                remark(trouble)
+                remark(trouble if fault else f'{trouble}, so the gate runs without one')
             # Without a file of its own, a gate inside another passes that one's on.
             run = self._run if inside else None
             try:
@@ -622,7 +673,7 @@ class GateSlots:
         limit = min(limits, default=None)
         folder = self._folder()
         began = time.monotonic()
-        patience = _Patience()
+        patience = _Patience(self._mode)
         had_to_wait = False
         waited = 0.0
         self._stop_if_the_caller_left()
@@ -632,7 +683,7 @@ class GateSlots:
         if slot is not None:
             held.callback(_give_back, slot)
         else:
-            with _in_line(folder, self._slots) as (mine, keep):
+            with _in_line(folder, self._slots, self._mode) as (mine, keep):
                 shown = 0
                 while True:
                     self._stop_if_the_caller_left()
@@ -645,10 +696,12 @@ class GateSlots:
                         held.callback(_give_back, slot)
                         break
                     if limit is not None and waited >= limit:
-                        return None, (
-                            f'waited {waited:.1f} s and no slot came free, '
-                            'so the gate runs without one'
-                        )
+                        # A slot whose file cannot be opened is a fault of the queue, and a short
+                        # limit must not make it look like a slot that is taken.
+                        for path, refusal in patience.refusals.items():
+                            if path.name.startswith('slot-'):
+                                raise refusal
+                        return None, f'waited {waited:.1f} s and no slot came free'
                     if not had_to_wait:
                         had_to_wait = True
                         self._say(f'waiting for a slot of this machine, {self._taken_by(folder)}')
@@ -662,6 +715,8 @@ class GateSlots:
         return max(round(waited, 3), 0.001), ''
 
     def _folder(self) -> Path:
+        if self._shared is not None:
+            return self._shared  # never made here: who may use it is set when it is made
         if self._home is None:
             raise OSError("the folder of convoy's settings cannot be determined")
         name = re.sub(r'[^A-Za-z0-9._-]', '_', machine_name())[:80]
@@ -685,7 +740,7 @@ class GateSlots:
             try:
                 folder = self._folder()
                 path = folder / f'run-{time.time_ns()}-{secrets.token_hex(6)}.lock'
-                fd = _make_locked(path)
+                fd = _make_locked(path, self._mode)
                 break
             except OSError:
                 if once or time.monotonic() - since >= OPEN_RETRY_SECONDS:

@@ -19,7 +19,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,11 +39,13 @@ from convoy.interface.gate_slot import (
     RUN_ENV,
     CallerLeftError,
     GateSlots,
+    NoSlotError,
     SlotSettingError,
     SlotSettings,
     Turn,
     read_settings,
 )
+from convoy.interface.machine import init_machine, machine_folder
 
 _NS = 10**9
 
@@ -692,7 +694,8 @@ def test_a_home_folder_that_cannot_be_found_costs_the_gate_its_slot_alone(
 
     monkeypatch.setattr(Path, 'home', unknown)
     with machine_slots({}).turn('a', tmp_path) as got:
-        _runs_without_a_slot(got, 'cannot be determined')
+        _runs_without_a_slot(replace(got, advisories=got.advisories[1:]), 'cannot be determined')
+        assert 'has no folder for its slots' in got.advisories[0].message
 
 
 def test_a_relative_home_is_one_a_gate_started_elsewhere_finds(
@@ -1075,6 +1078,174 @@ def test_each_machine_and_system_has_a_folder_of_its_own(
     assert 'other_.._machine-another-system' in names
 
 
+# --- the folder the accounts of a machine share ---------------------------------------------
+
+
+def _shared(text: str | None = None) -> Path:
+    """Make the folder of this test's machine, with *text* in its file when it is given."""
+    folder = init_machine(os.environ).path
+    if text is not None:
+        (folder / 'machine.toml').write_text(text, encoding='utf-8')
+    return folder
+
+
+def _account(tmp_path: Path, name: str, **env: str) -> dict[str, str]:
+    """What convoy is started with by another account of this machine: a home of its own."""
+    home = tmp_path / name
+    home.mkdir(exist_ok=True)
+    return {**os.environ, 'CONVOY_HOME': str(home), **env}
+
+
+def test_gates_of_two_accounts_wait_for_each_other_in_the_folder_of_the_machine(
+    tmp_path: Path, clock: LockClock
+) -> None:
+    folder = _shared()
+    one, other = _account(tmp_path, 'one'), _account(tmp_path, 'other')
+    with ExitStack() as first:
+        first.enter_context(machine_slots(one).turn('a', tmp_path))
+        clock.on_first_sleep = first.close
+        with machine_slots(other).turn('b', tmp_path) as got:
+            assert got.waited_s
+            assert got.advisories == ()
+            assert str(got.check_env[RUN_ENV]).startswith(str(folder / 'slots'))
+    assert [path.name for path in (folder / 'slots').iterdir()] == ['slot-1.lock']
+    assert list((tmp_path / 'one').iterdir()) == list((tmp_path / 'other').iterdir()) == []
+
+
+def test_without_the_folder_two_gates_of_one_account_wait_and_each_says_so(
+    tmp_path: Path, clock: LockClock
+) -> None:
+    """And nothing is made for the others: that is an administrator's to do."""
+    expected = machine_folder(os.environ)
+    with ExitStack() as first:
+        got = first.enter_context(machine_slots(os.environ).turn('a', tmp_path))
+        assert 'has no folder for its slots' in got.advisories[0].message
+        clock.on_first_sleep = first.close
+        with machine_slots(os.environ).turn('b', tmp_path) as later:
+            assert later.waited_s
+            [advisory] = later.advisories
+    assert (advisory.kind, str(expected) in advisory.message) == ('slot', True)
+    assert 'convoy machine init' in advisory.message
+    assert not expected.exists()
+
+
+def test_a_folder_without_its_slots_counts_as_none(tmp_path: Path) -> None:
+    folder = _shared('[gate]\nslots = 9\n')
+    (folder / 'slots').rmdir()
+    with machine_slots(os.environ).turn('a', tmp_path) as got:
+        [advisory] = got.advisories
+        assert 'has no folder for its slots' in advisory.message
+        # Its file does not count either.
+        with machine_slots({**os.environ, 'CONVOY_GATE_WAIT_SECONDS': '0'}).turn(
+            'b', tmp_path
+        ) as b:
+            assert b.waited_s is None
+    assert [path.name for path in folder.iterdir()] == ['machine.toml']
+
+
+def test_a_gate_that_asks_for_no_slot_says_nothing_of_the_folder(tmp_path: Path) -> None:
+    with machine_slots({**os.environ, 'CONVOY_GATE_SLOTS': '0'}).turn('a', tmp_path) as got:
+        assert (got.waited_s, got.advisories) == (None, ())
+        inside = {**os.environ, RUN_ENV: str(got.check_env[RUN_ENV])}
+        with machine_slots(inside).turn('b', tmp_path) as inner:
+            assert inner.advisories == ()
+
+
+def test_the_file_of_the_machine_is_read_whole_in_place_of_the_accounts(
+    tmp_path: Path, clock: LockClock
+) -> None:
+    """Not key by key: the account's wait is not used, nor is what is wrong in its file told."""
+    env = _account(tmp_path, 'one')
+    (tmp_path / 'one' / 'machine.toml').write_text(
+        '[gate]\nslots = 0\nwait_seconds = 1\ncolour = 2\n', encoding='utf-8'
+    )
+    folder = _shared('[gate]\nslots = "many"\nhook_waits_for_slot = false\n')
+    with ExitStack() as first:
+        got = first.enter_context(machine_slots(env).turn('a', tmp_path))
+        assert got.waited_s == 0, 'a wrong value gives the default, and that is one slot'
+        [advisory] = got.advisories
+        assert str(folder / 'machine.toml') in advisory.message and 'slots' in advisory.message
+        clock.on_first_sleep = lambda: setattr(clock, 'now', clock.now + 100) or first.close()
+        with machine_slots(env).turn('b', tmp_path) as later:
+            assert later.waited_s is not None and later.waited_s > 100
+    # A variable wins over it.
+    both = {**env, 'CONVOY_GATE_SLOTS': '2'}
+    with machine_slots(both).turn('a', tmp_path), machine_slots(both).turn('b', tmp_path) as got:
+        assert got.waited_s == 0
+
+
+def test_a_machine_without_a_file_has_the_defaults_and_not_the_accounts(tmp_path: Path) -> None:
+    env = _account(tmp_path, 'one')
+    (tmp_path / 'one' / 'machine.toml').write_text('[gate]\nslots = 0\n', encoding='utf-8')
+    (_shared() / 'machine.toml').unlink()
+    with machine_slots(env).turn('a', tmp_path) as got:
+        assert (got.waited_s, got.advisories) == (0, ())
+
+
+def test_a_gate_of_the_hook_takes_no_slot_where_the_machine_says_so(tmp_path: Path) -> None:
+    _shared('[gate]\nhook_waits_for_slot = false\n')
+    with machine_slots(os.environ).turn('a', tmp_path) as gate:
+        assert (gate.waited_s, gate.advisories) == (0, ())
+        with machine_slots(os.environ, hook=True).turn('b', tmp_path, only_with_a_slot=True) as got:
+            assert got.waited_s is None
+            [advisory] = got.advisories
+            assert advisory.kind == 'slot' and 'hook_waits_for_slot' in advisory.message
+            assert got.check_env[RUN_ENV] is not None
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no umask; the folder decides')
+def test_every_file_of_the_shared_queue_is_open_to_every_account(tmp_path: Path) -> None:
+    """Whatever the umask of the account that made it takes away."""
+    slots = _shared() / 'slots'
+    old = os.umask(0o077)
+    try:
+        with machine_slots(os.environ).turn('a', tmp_path):
+            waiting = machine_slots({**os.environ, 'CONVOY_GATE_WAIT_SECONDS': '1'})
+            modes: dict[str, int] = {}
+
+            def look() -> None:
+                while len(modes) < 3:
+                    for path in slots.iterdir():
+                        with contextlib.suppress(FileNotFoundError):
+                            kind = path.name.partition('-')[0]
+                            modes[kind] = path.stat().st_mode & 0o777
+                    time.sleep(0.01)
+
+            watcher = threading.Thread(target=look, daemon=True)
+            watcher.start()
+            with waiting.turn('b', tmp_path):
+                watcher.join(HANG_GUARD_SECONDS)
+    finally:
+        os.umask(old)
+    assert modes == {'slot': 0o666, 'wait': 0o666, 'run': 0o666}
+
+
+def test_a_caller_that_needs_a_slot_runs_nothing_when_the_wait_ends(
+    home: Path, clock: LockClock
+) -> None:
+    with _Taker(home).turn():
+        taker = _Taker(home, wait=3)
+        slots = GateSlots(home, SlotSettings(1, 3), alone='alone', tell=taker.told.append)
+        with (
+            pytest.raises(NoSlotError, match=r'waited 3\.0 s and no slot came free') as ended,
+            slots.turn('b', home, only_with_a_slot=True),
+        ):
+            pytest.fail('it was given a turn')
+        assert [advisory.message for advisory in ended.value.advisories] == ['alone']
+        assert _names(home, 'wait') == [], 'it still stands in the queue'
+    assert clock.now == pytest.approx(3)
+
+
+def test_a_slot_whose_file_cannot_be_opened_is_a_fault_also_under_a_short_wait(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nobody is known to hold it, so a caller that needs a slot is not turned away."""
+    _refuse_to_open(monkeypatch, 'slot', times=100)
+    slots = GateSlots(home, SlotSettings(1, 0))
+    with slots.turn('a', home, only_with_a_slot=True) as got:
+        _runs_without_a_slot(got, 'no slot can be managed')
+
+
 # --- a gate inside another ------------------------------------------------------------------
 
 
@@ -1158,6 +1329,23 @@ def _machine(home: Path, text: str) -> Path:
     path = home / 'machine.toml'
     path.write_text(text, encoding='utf-8')
     return path
+
+
+@pytest.mark.parametrize('value', ['1', '0', '"false"', '[]', '""'])
+def test_a_wrong_value_for_the_hook_counts_as_absent_and_is_told(home: Path, value: str) -> None:
+    path = _machine(home, f'[gate]\nhook_waits_for_slot = {value}\n')
+    settings = read_settings(home, {})
+    assert settings.hook_waits_for_slot is True
+    [advisory] = settings.advisories
+    assert advisory.kind == 'slot'
+    assert str(path) in advisory.message and 'hook_waits_for_slot' in advisory.message
+
+
+def test_the_file_says_whether_the_hook_waits(home: Path) -> None:
+    _machine(home, '[gate]\nhook_waits_for_slot = false\n')
+    assert read_settings(home, {}) == SlotSettings(hook_waits_for_slot=False)
+    _machine(home, '[gate]\nhook_waits_for_slot = true\n')
+    assert read_settings(home, {}) == SlotSettings()
 
 
 def test_without_file_and_variables_one_gate_runs_and_the_others_wait(home: Path) -> None:
@@ -1605,8 +1793,15 @@ def _envelope(gate: subprocess.Popen[str]) -> dict[str, Any]:
 
 
 def _advisories(envelope: dict[str, Any]) -> list[dict[str, Any]]:
-    """Those of an envelope but for ``shell``, which tells of the ``bash`` of the machine."""
-    return [item for item in envelope['advisories'] if item['kind'] != 'shell']
+    """Those of an envelope but for what the machine is the cause of.
+
+    That is ``shell``, which tells of its ``bash``, and that it has no folder for its slots.
+    """
+    return [
+        item
+        for item in envelope['advisories']
+        if item['kind'] != 'shell' and 'convoy machine init' not in item['message']
+    ]
 
 
 @pytest.fixture
@@ -1652,6 +1847,47 @@ def test_a_killed_gate_frees_its_slot_while_its_check_still_runs(machine: _Machi
     assert machine.log() == ['a begin', 'b begin']
     machine.go('b')
     assert _envelope(second)['waited_s'] > 0
+
+
+def test_gates_of_two_accounts_take_turns_and_no_check_is_killed_for_the_wait(
+    machine: _Machine, tmp_path: Path
+) -> None:
+    """Each in a process and a home of its own; the second waits for longer than its limit."""
+    _shared('[gate]\nslots = 1\n')
+    first = machine.start(machine.file('a'), CONVOY_HOME=str(tmp_path / 'one'))
+    machine.began('a', first)
+    limited = machine.file('b', extra='timeout_seconds = 20')
+    began = time.monotonic()
+    second = machine.start(limited, CONVOY_HOME=str(tmp_path / 'other'))
+    machine.until_waiting('b')
+    while time.monotonic() - began < 22:
+        time.sleep(0.1)
+    first.kill()
+    machine.began('b', second)
+    machine.go('b')
+    envelope = _envelope(second)
+    assert (envelope['ok'], envelope['checks'][0]['killed_by']) == (True, None)
+    assert envelope['waited_s'] > 15
+    assert envelope['checks'][0]['duration_s'] < 20
+    assert [item for item in envelope['advisories'] if item['kind'] == 'slot'] == []
+
+
+def test_without_a_folder_of_the_machine_gates_take_turns_and_each_verdict_says_so(
+    machine: _Machine, tmp_path: Path
+) -> None:
+    first = machine.start(machine.file('a'))
+    machine.began('a', first)
+    second = machine.start(machine.file('b'))
+    machine.until_waiting('b')
+    machine.go('a', 'b')
+    envelopes = [_envelope(first), _envelope(second)]
+    assert [envelope['ok'] for envelope in envelopes] == [True, True]
+    assert envelopes[0]['waited_s'] == 0 and envelopes[1]['waited_s'] > 0
+    envelopes.append(asyncio.run(srv.convoy_gate(str(tmp_path / 'work'), str(tmp_path / 'a.toml'))))
+    for envelope in envelopes:
+        told = [item['message'] for item in envelope['advisories'] if item['kind'] == 'slot']
+        assert ['convoy machine init' in message for message in told] == [True]
+    assert not machine_folder(os.environ).exists()
 
 
 def test_a_killed_waiting_gate_holds_nobody_back(machine: _Machine) -> None:
