@@ -541,13 +541,28 @@ class _FiringWaits:
 _NO_WAITS = _NoWaits()
 
 
+# What a stop of the judge comes to when it is answered, and not only held up.
+_VERDICTS = ('completed', 'blocked', 'not_judged', 'skipped', 'spec_changed')
+
+
 def latest_stop_record(
     log_path: Path, agent_id: str, session_id: str = ''
 ) -> dict[str, Any] | None:
-    """The judge's most recent verdict for *agent_id* in *session_id*, if the log has a fresh one.
+    """The judge's most recent verdict for *agent_id* in *session_id*, if the log has one.
 
-    Keyed on the session as well as the agent: a ``hook.log`` is in-tree state, and a
-    committed one cannot know the session id Claude Code assigned this run.
+    It has to be fresh, as :func:`_latest_stop` says.
+    """
+    return _latest_stop(log_path, agent_id, session_id, _VERDICTS)
+
+
+def _latest_stop(
+    log_path: Path, agent_id: str, session_id: str, outcomes: tuple[str, ...] | None = None
+) -> dict[str, Any] | None:
+    """The judge's most recent line for *agent_id* in *session_id*, of *outcomes* when given.
+
+    ``None`` when there is none, or none that is fresh. Keyed on the session as well as the agent:
+    a ``hook.log`` is in-tree state, and a committed one cannot know the session id Claude Code
+    assigned this run.
     """
     if not agent_id or not log_path.is_file():
         return None
@@ -566,8 +581,7 @@ def latest_stop_record(
             and entry.get('event') == 'SubagentStop'
             and entry.get('agent_id') == agent_id
             and entry.get('session_id') == session_id
-            and entry.get('outcome')
-            in ('completed', 'blocked', 'not_judged', 'skipped', 'spec_changed')
+            and (outcomes is None or entry.get('outcome') in outcomes)
         ):
             latest = entry
     if latest is None:
@@ -788,6 +802,22 @@ def _who_acts(record: Mapping[str, Any]) -> str:
     )
 
 
+def _red_on_the_retry(payload: Mapping[str, Any], tree: JudgedTree) -> str:
+    """What a red on the retry is: what a repair round left, or the first the subagent's work got.
+
+    A stop before it that found no slot, or that another hook refused, showed the subagent no red.
+    """
+    before = _latest_stop(tree.log, _string(payload, 'agent_id'), _string(payload, 'session_id'))
+    if before is None:
+        return 'residual red on the retry, with no stop before it in the log'
+    if before.get('outcome') == 'blocked' and before.get('blocked_stop'):
+        return 'residual red after the repair round'
+    return (
+        f'red on the retry with no repair round: the stop before it ended '
+        f'{before.get("outcome")!r}, so the subagent was not told of this red'
+    )
+
+
 def _decide_stop(
     payload: Mapping[str, Any],
     tree: JudgedTree,
@@ -854,7 +884,7 @@ def _decide_stop(
         else:
             # One repair round is the bound: on the retry a residual red is recorded and the
             # subagent may stop, so a red it cannot fix never holds it forever.
-            record['reason'] = 'residual red after the repair round; the subagent may stop'
+            record['reason'] = f'{_red_on_the_retry(payload, tree)}; the subagent may stop'
         return HookResult(HOOK_EXIT_SILENT, _notice(tree), record)
     record['blocked_stop'] = True
     scope = f' (phase {", ".join(phases)})' if phases else ''

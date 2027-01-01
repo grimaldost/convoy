@@ -1626,6 +1626,50 @@ def test_a_subagent_stopped_twice_while_another_project_holds_the_slot_is_not_ju
     assert message['waited_for'] == 'slot'
 
 
+@pytest.mark.parametrize(
+    ('first', 'reason'),
+    [
+        (
+            'busy',
+            "red on the retry with no repair round: the stop before it ended 'busy', so the "
+            'subagent was not told of this red; the subagent may stop',
+        ),
+        ('blocked', 'residual red after the repair round; the subagent may stop'),
+        (
+            'completed',
+            "red on the retry with no repair round: the stop before it ended 'completed', so the "
+            'subagent was not told of this red; the subagent may stop',
+        ),
+        (
+            '',
+            'residual red on the retry, with no stop before it in the log; the subagent may stop',
+        ),
+    ],
+)
+def test_a_red_at_the_second_stop_says_whether_there_was_a_repair_round(
+    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str], first: str, reason: str
+) -> None:
+    """A first stop that got no slot has used up the one stop that is refused."""
+    root, red = tmp_path / 'proj', tmp_path / 'red'
+    looks = f'"{sys.executable}" -c "import os, sys; sys.exit(os.path.exists(sys.argv[1]))"'
+    _project(root, _check('looks', f'{looks} "{red}"'))
+    env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_WAIT_SECONDS': '0'}
+    if first == 'blocked':
+        red.touch()
+    if first:
+        with _another_gate(env) if first == 'busy' else nullcontext():
+            run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+        # What another agent was told is not what this one was.
+        run_hook(_writer_stop(tmp_path, root, 'agent-b'), env)
+        assert _log_lines(root)[0]['outcome'] == first
+    red.touch()
+    capsys.readouterr()
+    code = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
+    last = _log_lines(root)[-1]
+    assert (code, last['outcome'], last['blocked_stop']) == (HOOK_EXIT_SILENT, 'blocked', False)
+    assert last['reason'] == reason
+
+
 def test_a_messenger_whose_own_gate_gets_no_slot_says_so(
     tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str]
 ) -> None:
