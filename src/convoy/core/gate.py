@@ -292,7 +292,7 @@ def checks_for(checks: Sequence[Check], pr: PR) -> tuple[Check, ...]:
     is judged by :func:`decide` under the same rules — a blocking red still blocks.
     Selecting nothing is possible and is deliberately not an error: the series author may
     leave a PR ungated (a docs-only PR, say), and pre-flight reports that as a non-blocking
-    advisory rather than refusing to run, unless the PR states ``ungated``.
+    advisory rather than refusing to run.
     """
     return tuple(check for check in checks if not check.phases or pr.phase in check.phases)
 

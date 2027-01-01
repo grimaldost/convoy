@@ -448,7 +448,8 @@ class PR:
     model: str | None = None
     tier: str | None = None
     effort: str | None = None
-    # That no blocking check need gate it, so pre-flight says nothing when none does.
+    # That no blocking check need gate it, which a gate asked about it takes. Pre-flight does
+    # not read it.
     ungated: bool = False
 
 

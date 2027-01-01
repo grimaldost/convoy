@@ -362,10 +362,14 @@ def test_a_non_blocking_check_that_lists_a_phase_counts_as_listing_it() -> None:
     assert unlisted_phases(series) == []
 
 
-def test_a_pr_that_states_ungated_is_not_advised_when_no_check_gates_it() -> None:
+def test_a_pr_that_states_ungated_is_advised_like_any_other_when_no_check_gates_it() -> None:
+    """``ungated`` is for the gate: the run's pre-flight says what it always did."""
     series = _series(
         prs=(_phased('pr-1', 'docs'), replace(_phased('pr-2', 'docs'), ungated=True)),
         checks=(Check(name='suite', run='true', blocking=True, phases=('core',)),),
     )
 
-    assert [advisory.where for advisory in ungated_prs(series)] == ["[[prs]] 'pr-1'"]
+    assert [advisory.where for advisory in ungated_prs(series)] == [
+        "[[prs]] 'pr-1'",
+        "[[prs]] 'pr-2'",
+    ]
