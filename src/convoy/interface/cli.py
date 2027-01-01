@@ -777,15 +777,15 @@ def gate(
     red, 3 usage. The run leaves a folder outside the workspace with each check's whole
     output (``--log-dir``); a gate that is stopped leaves its finished checks there.
 
-    One gate runs at a time on a machine unless its settings say otherwise
-    (``CONVOY_GATE_SLOTS``, or ``slots`` under ``[gate]`` in ``machine.toml``; 0 lets
-    gates run side by side). The file is that of the folder ``convoy machine init`` makes, which
-    the gates of every account share. Without that folder only the gates of one account take
-    turns, by its own ``~/.convoy/machine.toml``, and the envelope has an advisory that says so. A
-    gate that finds another one running waits, without a limit unless one is set
-    (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
-    and how long it waited, and reports the wait in ``waited_s``. When the limit passes it runs
-    without a slot and says so.
+    One gate runs at a time on a machine unless its settings say otherwise (``CONVOY_GATE_SLOTS``,
+    or ``slots`` under ``[gate]`` in ``machine.toml``; 0 lets gates run side by side). The file is
+    that of the folder ``convoy machine init`` makes, which the gates of every account share.
+    Without that folder, or with one in the system's place of which a part is a link or belongs to
+    another account that is no administrator, only the gates of one account take turns, by its own
+    ``~/.convoy/machine.toml``, and the envelope has an advisory that says so. A gate that finds
+    another one running waits, without a limit unless one is set (``CONVOY_GATE_WAIT_SECONDS``, or
+    ``wait_seconds`` there), says on stderr who holds the slot and how long it waited, and reports
+    the wait in ``waited_s``. When the limit passes it runs without a slot and says so.
 
     Convoy writes nothing to the workspace, unless ``CONVOY_HOME`` lies in it, and does not
     lock it — but the check commands run in the tree and may write (caches, build output), so
@@ -1546,16 +1546,19 @@ def machine_init(
 ) -> None:
     """Make the folder that the gates of every account of this machine share.
 
-    An administrator runs it once. The folder is ``%ProgramData%\\convoy`` on Windows,
-    ``/var/lib/convoy`` on Linux and ``/Library/Application Support/convoy`` on macOS, or the one
-    ``CONVOY_MACHINE_DIR`` names. It gets ``machine.toml``, the settings of every gate of the
-    machine, which every account reads and only the account that ran this may write, and
-    ``slots/``, where every account writes the lock files of the slots. The file is used in place
-    of the ``machine.toml`` of every account.
+    An administrator runs it once, on Windows with the rights of one. The folder is
+    ``%ProgramData%\\convoy`` on Windows, ``/var/lib/convoy`` on Linux and
+    ``/Library/Application Support/convoy`` on macOS, or the one ``CONVOY_MACHINE_DIR`` names. It
+    gets ``machine.toml``, the settings of every gate of the machine, which every account reads and
+    only the account that ran this may write, and ``slots/``, where every account writes the lock
+    files of the slots. The file is used in place of the ``machine.toml`` of every account. On
+    Windows a folder made by an account that is no administrator counts for the gates of that
+    account alone, and the command says so.
 
     Prints ``created``, or ``exists`` for a folder that has both parts, of which nothing is
     changed; one that lacks a part gets it, and its rights are set anew. Exit codes: 0, or 3 when
-    the folder cannot be made or belongs to another account.
+    the folder cannot be made, and when it or a part that is there is a link or a junction or
+    belongs to another account, and then nothing is changed.
     """
     try:
         found = init_machine(os.environ)
@@ -1569,10 +1572,16 @@ def machine_init(
         raise typer.Exit(EXIT_USAGE) from exc
     outcome = 'created' if found.made else 'exists'
     say(f'{outcome} {found.path}')
+    whose = 'every account' if found.for_all else 'this account'
     say(
-        f'{found.path / MACHINE_FILE} is used in place of the {MACHINE_FILE} of every account, '
+        f'{found.path / MACHINE_FILE} is used in place of the {MACHINE_FILE} of {whose}, '
         'also for the keys it does not set'
     )
+    if not found.for_all:
+        say(
+            f'the gates of other accounts do not take {found.path}, since an account that is no '
+            'administrator made it: remove it, and have an administrator run this command'
+        )
     try:
         own = convoy_home(os.environ).absolute() / MACHINE_FILE
     except OSError, SpecError:

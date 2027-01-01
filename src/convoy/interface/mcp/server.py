@@ -607,7 +607,8 @@ async def convoy_gate(
     advisories for a ``bash`` that is the WSL launcher (judged by the host's ``PATH``, or the one
     the file sets for the check) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
-    file; and a ``slot`` one when this machine has no folder for the slots of every account, when
+    file; and a ``slot`` one when this machine has no folder for the slots of every account, or
+    one that is not used (it names the path and why), when
     the gate asked for a slot of the machine and got none, when a gate
     started by its checks cannot recognise it, or when a value in the machine's settings is wrong),
     ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
@@ -635,7 +636,7 @@ async def convoy_gate(
     dropped or is ``brief``: only the full answer names the folder otherwise.
 
     WAITING: gates of one machine take turns, one at a time by default (those of one account
-    alone until ``convoy machine init`` was run there), so a call may wait for
+    alone until an administrator ran ``convoy machine init`` there), so a call may wait for
     another gate to end before its checks start, without a limit unless the machine sets
     ``wait_seconds``; past that the gate runs without a slot and an advisory says so.
     The wait counts towards what your client allows a call and not towards the

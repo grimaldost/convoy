@@ -90,7 +90,7 @@ from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
 from convoy.interface.gate_slot import RUN_ENV, GateSlots, Turn, read_settings
-from convoy.interface.machine import SLOTS_FOLDER, machine_folder, shared_folder
+from convoy.interface.machine import SLOTS_FOLDER, shared_folder
 from convoy.interface.tree_probe import TreeWatch, resolve_object
 
 # Cap the per-check list projected inline, the same bound and report shape as the run
@@ -821,10 +821,11 @@ def machine_slots(
 ) -> GateSlots:
     """The slots of this machine as *env* and the machine's file set them (``gate_slot``).
 
-    Those of every account when the machine has its folder (``convoy.interface.machine``), whose
-    file is then the one read; else those of this account, with its own file, and each gate that
-    asks for one says so in an advisory. With *hook* they are for a gate of the hook, which takes
-    none when ``hook_waits_for_slot`` is false, and says that.
+    Those of every account when the machine has a folder that a gate takes
+    (:func:`~convoy.interface.machine.shared_folder`), whose file is then the one read; else those
+    of this account, with its own file, and each gate that asks for one says so, and why, in an
+    advisory. With *hook* they are for a gate of the hook, which takes none when
+    ``hook_waits_for_slot`` is false, and says that.
 
     Raises :class:`~convoy.interface.gate_slot.SlotSettingError` for a wrong value in a variable
     of *env*, and nothing else: a home that cannot be determined costs a gate its slot alone.
@@ -833,13 +834,12 @@ def machine_slots(
         home = convoy_home(env).absolute()
     except OSError, HomeUnknownError:
         home = None
-    shared = shared_folder(env)
+    shared, missing = shared_folder(env)
     alone = ''
     if shared is None:
         alone = (
-            f'this machine has no folder for its slots ({machine_folder(env)}), so this gate '
-            'takes turns with the gates of its own account alone; `convoy machine init`, run once '
-            'by an administrator, makes the folder'
+            f'{missing}, so this gate takes turns with the gates of its own account alone; '
+            '`convoy machine init`, run once by an administrator, makes the folder'
         )
     settings = read_settings(home if shared is None else shared, env)
     if hook and settings.slots and not settings.hook_waits_for_slot:
@@ -1499,8 +1499,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     :func:`~convoy.core.gate.shell_advisories` over the selected checks, of kind ``shell``;
     then those of kind ``record``: why a run has no folder, or which of its files are missing
     or incomplete; and last those about the machine's slots: of kind ``slot``, a wrong value in
-    ``machine.toml``, that the machine has no folder for the slots of every account, or why the
-    gate ran without a slot, and of kind ``spec``, a key of that file
+    ``machine.toml``, that the machine has no folder for the slots of every account or why it is
+    not used, or why the gate ran without a slot, and of kind ``spec``, a key of that file
     convoy does not read. ``waited_s`` is the seconds the gate waited for its slot, before
     ``started_at``: 0 when one was free, ``null`` when it ran without taking one.
 
