@@ -23,7 +23,7 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[review]` | `blocking` (optional), `max_fix_attempts` | `max_fix_attempts` bounds the fix loop; `blocking` is **reserved** for an optional blocking LLM self-review the v1 headless driver does not run — optional, default `false` (the deterministic `[[checks]]` gate is the sole merge arbiter) |
 | `[gate]` | `repeat_after_kill` | Optional, and needs the schema stamp. How often the gate repeats a check that a limit killed (see "Settings") |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
-| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins`, `requires`, `environment_exit_codes`, `reruns`, `judged_at`, `reads` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files"); `judged_at` is the judging point of the check ("The judging point"); `reads` says that the check reads the base, the history or the branch name ("What a check reads") |
+| `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `silence_seconds`, `env`, `pins`, `requires`, `environment_exit_codes`, `reruns`, `judged_at`, `reads` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds`, and `silence_seconds` an optional one on how long it prints nothing (both below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files"); `judged_at` is the judging point of the check ("The judging point"); `reads` says that the check reads the base, the history or the branch name ("What a check reads") |
 | `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort`, `ungated` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides; `ungated` says to `convoy gate` that no blocking check need gate it |
 
 **Names convoy does not read.** In a file with the schema stamp (below) such a name is
@@ -197,6 +197,11 @@ Per-PR governance follows four rules:
   checks of the file that a hook may run, those judged at `attempt` with no `reads`, to know how
   long its gate can take. A convoy older than the key does not read it: the check has the limit of
   the file.
+- **`silence_seconds` on a check ends it when it prints nothing for that long.** It has the range of
+  `timeout_seconds`, needs the schema stamp, and counts from the last output on either stream, or
+  from the start. It is off unless a check states it, since a suite that keeps its output until it
+  ends, as many do when they write to a pipe, is silent and well. The time limit applies beside it,
+  so a `silence_seconds` above that has no effect. `convoy run` honours it too.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -321,7 +326,8 @@ A file with a newer stamp than the engine reads is refused, and the message name
 gate --trust` refuses it too, as any stamp convoy cannot read, and pins nothing. A file
 without a stamp loads as before, with the advisories above. A key that ships with the stamp or
 after it (`[extra]`, the `[gate]` table and its `repeat_after_kill`, a check's `requires`,
-`environment_exit_codes`, `reruns`, `judged_at` and `reads`, and a `[[prs]]` table's `ungated`)
+`environment_exit_codes`, `reruns`, `judged_at`, `reads` and `silence_seconds`, and a `[[prs]]`
+table's `ungated`)
 is refused there, with the instruction to add the stamp: an old file keeps working, and a new key
 is never dropped in silence. A `convoy_schema` written under
 `[series]` is no stamp: convoy reads it only at the top of the file, above the first table, and
@@ -330,7 +336,8 @@ says so in the advisory, or in the refusal of a file that has a real one too. `c
 refuses a gate.
 
 The three lists below name every key of the series file, with the values it takes and the
-default convoy applies; `tests/test_documented_keys.py` holds them to the loader. A key of a
+default convoy applies, and a fourth those of `machine.toml`; `tests/test_documented_keys.py` holds
+them to what reads each file. A key of a
 check is written alone, any other with its table. `required` means that a file without the key
 is refused by `convoy run`, and `none` that the key then has no value of its own.
 
@@ -342,6 +349,7 @@ Keys that choose a rule.
 |---|---|---|---|
 | `[governance] timeout_seconds` | a whole number from `1` to `2592000` (30 days) | `300`, the gate's; `convoy run` requires the key | the limit of a check, and of a spawn |
 | `timeout_seconds` | a whole number from `1` to `2592000` | none: the `[governance]` value applies | the limit of one check |
+| `silence_seconds` | a whole number from `1` to `2592000` | none: a check may be silent for any time | how long one check may print nothing before it is ended |
 | `blocking` | `true`, `false` | required | whether a red of the check fails the gate |
 | `environment_exit_codes` | a list of whole numbers other than 0 | `[]` | the exit codes that make a red of the check one of class `environment` |
 | `[gate] repeat_after_kill` | `0`, `1`, `2`, `3` | `1` | how often the gate repeats a check that a limit killed ("Repeats" below) |
@@ -405,6 +413,19 @@ Keys that say where something is, or what it is called.
 | `[[prs]] prompt` | a file under the prompts folder | required | its prompt |
 | `[[prs]] phase` | a phase tag | required | its phase |
 | `[[prs]] depends_on` | a list of PR ids | `[]` | what has to be integrated before it |
+
+### Settings of the machine
+
+The keys of `machine.toml`, which is no series file and whose keys no series file takes ("One gate
+at a time" below). Nothing written in it refuses a gate: a key convoy does not know, or a value that
+is none of these, is told in an advisory, and the default applies.
+
+| Key | Values | Default | What it sets |
+|---|---|---|---|
+| `convoy_schema` top level | `1` | none | the schema stamp |
+| `[gate] slots` | a whole number, 0 or more; 0 is no limit | `1` | how many gates run their checks at once |
+| `[gate] wait_seconds` | a whole number, 0 or more | none: a gate waits without a limit | how long a gate waits for a slot |
+| `[gate] hook_waits_for_slot` | `true`, `false` | `true` | whether a gate of the hook takes a slot at all |
 
 ## The telemetry — `spawns.jsonl`
 
@@ -923,12 +944,13 @@ the keys of any other, and here a `null`, a `false` or an empty text is no resul
 |---|---|---|
 | `passed` | `false` | The check is not green. It says nothing about the work |
 | `pin_failed` | `true` | A pinned file is why the command did not run. `false` for any other reason, and for every command that ran |
+| `killed_by`, `survivor` | `null` | No limit ended a command. A command that ended by itself has `null` too |
 | `class` | `seal` or `environment` | Why the command did not run, as "The class of a red" says: `seal` for a failed pin or an asset that went away, `environment` for a required command that is missing or a shell that could not be started |
 | `runs` | `[]` | The command had no run. A repeat that runs no command makes no such entry: the entry stays that of the last run, and `not_repeated` says why |
-| `exit_code` | `null` | There was no command to exit. A timeout has `null` too, with `timed_out` `true` |
-| `timed_out` | `false` | No time limit ran out |
+| `exit_code` | `null` | There was no command to exit. A command a limit ended has `null` too, with the `class` `cap` or `silent` |
+| `timed_out` | `false` | No time limit ran out. A check its silence ended has `false` too |
 | `timeout_seconds` | a number | The limit the command would have had |
-| `duration_s` | `null` | No command ran. For one that ran, a timeout included, it is a number: this is the key that tells the two apart |
+| `duration_s` | `null` | No command ran. For one that ran, one a limit ended included, it is a number: this is the key that tells the two apart |
 | `output_tail` | `""` | There was no output to keep. A command that printed nothing has `""` too |
 | `output_truncated` | `false` | Nothing was left out, since nothing was printed |
 | `output_path` | `null` | No log was written. A command that ran has `null` too in a gate without a folder, or when its log could not be written |
@@ -985,13 +1007,17 @@ It says who acts ([01-gate.md](01-gate.md), "The class of a red", for the rules 
 
 | Where | Field | What it says |
 |---|---|---|
-| each check entry of the envelope, so each line of `results.jsonl` | `class` | `product`, `seal`, `environment` or `cap`; `null` for a green |
-| each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command, in order: `passed`, `class`, `exit_code`, `duration_s` and `output_path`, which is `null` here: the entry's own `output_path` names the log of the last run. `[]` when the command did not run |
+| each check entry of the envelope, so each line of `results.jsonl` | `class` | `product`, `seal`, `environment`, `cap` or `silent`; `null` for a green |
+| each check entry of the envelope, so each line of `results.jsonl` | `killed_by` | What ended the command at a limit: `job object`, `control group`, `process group`, or `process tree` where Windows can make no job object and the tree is ended by its parents ([01-gate.md](01-gate.md), "What ends a check at its limit"). `null` when nothing was killed |
+| each check entry of the envelope, so each line of `results.jsonl` | `survivor` | `true` when a process of the command is known to have outlived that, `false` when the means proves that none did (`job object`, `control group`), `null` when nobody can say, and for a command no limit ended |
+| each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command, in order: `passed`, `class`, `exit_code`, `duration_s`, `killed_by`, `survivor` and `output_path`, which is `null` here: the entry's own `output_path` names the log of the last run. `[]` when the command did not run |
 | each check entry of the envelope, so each line of `results.jsonl` | `not_repeated` | A text that says why a repeat that was due did not run, as `not repeated: <reason>`, which the `detail` says too: no time left, or what stopped it before its command, such as a failed pin or a shell that could not be started. The rest of the entry stays that of the last run. Else `null` |
 | the brief envelope | `classes` | An object from the name of each blocking check that is not green to its class |
 | each check of a line of the hook log | `class` | As in the envelope |
+| each check of a line of the hook log in which a limit ended one | `killed_by`, `survivor` | As in the envelope |
 | a line of the hook log with a verdict or `not_judged` | `left_out` | Each check the hook did not run, as `{name, reason}`, for whatever reason: another judging point, `reads`, another phase; `[]` when it ran them all |
-| a line of the hook log | `outcome` `not_judged` | A stop the hook let through without a verdict, with a `reason`: no red was the work's, the judge lock of the tree was still held on the retry, or nothing was left to judge, which the line says with `nothing_left` `true` and an empty `checks` |
+| a line of the hook log | `outcome` `busy` | No check ran, since the wait for a slot or for the judge lock of the tree ended. `waited_for` says which, `slot` or `tree`, and `error` how long it waited |
+| a line of the hook log | `outcome` `not_judged` | A stop the hook let through without a verdict, with a `reason`: no red was the work's; the wait for a slot or for the judge lock ended on the retry too, which the line says with `waited_for` and no `checks`; or nothing was left to judge, which it says with `nothing_left` `true` and an empty `checks` |
 
 A field or a class added later does not change the `schema_version` of `results.jsonl`: a reader
 takes a class it does not know for one that is not the implementer's.
@@ -1178,8 +1204,8 @@ red one also the `tree`, `definition` and `platform` an acceptance would need. A
 **What it does not notice.** An answer rests on the tree, the folder, the `definition` and the name of
 the platform. A verdict can depend on more, and none of this is noticed:
 
-- a changed time limit, `[governance] timeout_seconds` or a check's own, and a changed value of the
-  environment, the file's or the host's;
+- a changed limit, `[governance] timeout_seconds` or a check's own `timeout_seconds` or
+  `silence_seconds`, and a changed value of the environment, the file's or the host's;
 - a changed `reruns` of a check, or `[gate] repeat_after_kill`, which are outside the `definition` too:
   a green that took a repeat counts like one of the first run;
 - what a check reads from git and not from the files: the commit and its message, the history, a branch,
@@ -1232,21 +1258,27 @@ when), and when it ends. `convoy_gate` and the hook print nothing about it.
 
 ### The settings
 
-They are read from `machine.toml` in convoy's per-user directory (`CONVOY_HOME`, default
-`~/.convoy`), whichever way convoy was started, and from two variables of the environment it was
-started with, which win over the file. An empty variable counts as unset. A `CONVOY_HOME` inside the
-repository a gate judges has to be ignored by git, or the files of the queue make `clean` false.
+They are read from one `machine.toml`, whichever way convoy was started, and from two variables of
+the environment it was started with, which win over the file. An empty variable counts as unset. The
+file is that of the folder the accounts of the machine share ("The folder of the machine" below).
+Where there is none it is the account's own, in its per-user directory (`CONVOY_HOME`, default
+`~/.convoy`). The two are never mixed: with a folder of the machine the account's file is not read,
+also for a key the other does not set, and a wrong value there gives the default. A `CONVOY_HOME`
+inside the repository a gate judges has to be ignored by git, or the files of the queue make `clean`
+false.
 
 ```toml
 [gate]
 slots = 1
 wait_seconds = 600
+hook_waits_for_slot = true
 ```
 
 | Setting | What it decides | Default, and why | What another machine would set |
 |---|---|---|---|
 | `[gate] slots`, `CONVOY_GATE_SLOTS` | How many gates may run their checks at once. A whole number; `0` is no limit | `1`: how many suites a machine can run side by side is known to its owner alone, and a gate that waited says the same as one that ran alone | One with the memory and processors for several suites: that number. One whose gates are short and small: `0` |
-| `[gate] wait_seconds`, `CONVOY_GATE_WAIT_SECONDS` | How long a gate waits for a slot before it runs without one. A whole number; `0` is not at all | No limit: running anyway is what the slot is there to avoid, and whoever started `convoy gate` can see that it waits and interrupt it. The caller of `convoy_gate` sees a silent call until the answer, so a server may want a limit here | A server nobody watches, or one that runs many gates: the longest wait it can afford, such as `600`, so that a gate that hangs holds up the others for that long at most |
+| `[gate] wait_seconds`, `CONVOY_GATE_WAIT_SECONDS` | How long a gate waits for a slot. When that passes, `convoy gate` and `convoy_gate` run without one, and the hook ends `busy`. A whole number; `0` is not at all | No limit: running anyway is what the slot is there to avoid, and whoever started `convoy gate` can see that it waits and interrupt it. The caller of `convoy_gate` sees a silent call until the answer, so a server may want a limit here | A server nobody watches, or one that runs many gates: the longest wait it can afford, such as `600`, so that a gate that hangs holds up the others for that long at most |
+| `[gate] hook_waits_for_slot` | Whether a gate of the hook takes a slot. With `false` it runs at once beside whatever holds one, with `waited_s` `null` and an advisory of kind `slot` that says so | `true`: a gate of the hook loads the machine like any other, and its wait comes out of the one deadline of the hook | `false` where a subagent must be judged rather than wait: a machine whose gates are long, when the hook's own are short |
 
 - **Who sets it.** The machine's owner in the file, or whoever starts convoy in a variable. No key
   of a series file does, since two series of one machine could disagree, and a file's `[env]` has no
@@ -1263,24 +1295,58 @@ wait_seconds = 600
   kind `spec` that names the file. The file is read, and these are told, also when variables set
   both values. In the envelope they are the last of `advisories`; `convoy gate` prints them on
   stderr too, and the hook writes them to its log alone.
-- **When the wait ends without a slot,** the gate runs its checks beside the others: `waited_s` is
+- **When the wait ends without a slot,** `convoy gate` and `convoy_gate` run their checks beside the
+  others, and the hook runs none (below). For the two, `waited_s` is
   `null` and an advisory of kind `slot` says how long it waited. Only that gate is told. One that
   holds a slot then, or takes one after it, may run beside it, and `waited_s` `0` without an
   advisory does not prove that a gate ran alone. The gate repeats a killed check once by default, and
   a check that timed out every time is worth a second look
   there too. The hook always has a limit: the shorter of the setting and its part of what its own
-  timeout leaves ([03-serving.md](03-serving.md)). The clock of the wait goes on while a Windows
+  timeout leaves ([03-serving.md](03-serving.md)). When it passes the hook ends `busy`: no check
+  runs, `waited_s` is `null`, and its log line has `waited_for` `slot` and, in `error`, the seconds.
+  The first such stop of a subagent is refused with exit 2; at the next one the subagent may stop,
+  recorded as `not_judged`, and a messenger that finds that line exits 2. `convoy verify` counts the
+  checks of such a stop as never run, as it does every check with no envelope. The clock of the wait goes on while a Windows
   machine sleeps, and stands still while a Linux one does, so on Windows a limit may be over when
   the machine wakes.
-- **For whom it holds.** The queue is a folder of the per-user directory,
+- **For whom it holds.** For every account, when the machine has its folder: the queue is then the
+  `slots/` in it. Where it has none the queue is a folder of the per-user directory,
   `gate-slots/<machine>-<system>/`, so the limit is per user of a machine: gates of two users, or of
-  two `CONVOY_HOME`, do not wait for each other. On a home that several machines mount, each has its
-  own slots, and `machine.toml` holds for all of them; one that needs other values sets the
-  variables. A Linux that runs inside Windows counts as another machine. `<machine>` is the name the
+  two `CONVOY_HOME`, do not wait for each other, and each gate that asks for a slot says so in an
+  advisory of kind `slot`. On a home that several machines mount, each has its
+  own slots, and its `machine.toml` holds for all of them; one that needs other values sets the
+  variables or gets a folder of its own. A Linux that runs inside Windows counts as another machine. `<machine>` is the name the
   machine has on the network. A process reads it when it runs its first gate, and keeps it. So after
   that name has changed, the queue is split for as long as a server lives that had run a gate before:
   a new process reads the new name, and gates of both run side by side with `waited_s` `0` and no
   advisory. Restart those servers after the change.
+
+### The folder of the machine
+
+`convoy machine init` makes one folder for the gates of every account, and nothing else does: a gate
+that finds none makes none. An administrator runs it once, with `--json` for one JSON object
+(`outcome`, `folder`, `unread_file`, `ok`, `exit_code`). The folder is `%ProgramData%\convoy` on
+Windows, `/var/lib/convoy` on Linux and `/Library/Application Support/convoy` on macOS, or the one
+`CONVOY_MACHINE_DIR` names in the environment convoy is started with; a process that is given
+another one waits for none of the others.
+
+| Part | What it is | Who may do what |
+|---|---|---|
+| the folder | | every account reads it; only the account that made it writes in it, so nobody else replaces the file |
+| `machine.toml` | the settings of every gate of the machine | every account reads it; only the account that made it writes it |
+| `slots/` | the files of the queue | every account makes, opens and locks files in it. On Linux and macOS it is sticky, and a file gets its rights from convoy and not from the umask of the account that makes it, so each account can open those of the others |
+
+- **Outcome.** `created` when a part was missing and was made; `exists` when none was, and then
+  nothing is changed. Both exit 0. A folder that cannot be made, and one that lacks a part and
+  belongs to another account, which could replace what is made in it, are a usage refusal (exit 3).
+  When a part is made, the rights of all of them are set as above, also of one that was made by hand.
+- **From then on** the file is used in place of the `machine.toml` of every account, which the
+  command says on stderr. It names the one of the account that runs it, when there is one
+  (`unread_file`): move what it sets.
+- **A folder that lacks a part.** One with no `slots/` counts as none. One with no `machine.toml` has
+  the defaults.
+- On Windows another administrator takes the file over before changing it, since only its maker may
+  write it.
 
 ### The queue
 
@@ -1310,7 +1376,8 @@ wait_seconds = 600
   that a check of a run starts waits for a slot like any other, inside the limit of that check, and
   the wait can make the check red. `CONVOY_GATE_SLOTS = "0"` in the `env` of that check lets the
   gate run at once, and `CONVOY_GATE_WAIT_SECONDS` there bounds the wait.
-- **A fault of it decides no verdict.** When a folder or a file cannot be made, the file system has
+- **A fault of it decides no verdict.** It is not a wait that ended, and the hook's gate runs too.
+  When a folder or a file cannot be made, the file system has
   no locks or fails on the name of a file of the queue, or such a file cannot be opened because
   another program holds it, which is tried again for a few seconds, the gate runs without a slot and
   an advisory of kind `slot` says why. No exit code changes. The look a waiting gate takes at its own
@@ -1319,7 +1386,8 @@ wait_seconds = 600
   the default of `CONVOY_ORACLES` or for the list of trusted projects, as a project's own gate does
   as a rule, is refused and says to set `CONVOY_HOME`: usage, and under the hook exit 2 at the first
   stop.
-- **A firing of the hook has two waits,** the slot first and the judge lock of its tree after it,
+- **A firing of the hook has two waits,** the slot first, unless `hook_waits_for_slot` is `false`,
+  and the judge lock of its tree after it,
   and it keeps the slot while it waits for the lock, for at most 600 s. With two slots, two firings
   that gate one tree may hold both of them while one gate runs. `waited_s` counts the wait for the
   slot alone.

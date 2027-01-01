@@ -3,7 +3,7 @@
 The three lists of docs/design/02-formats.md (``### Settings``, ``### Declarations`` and
 ``### Structural keys``) name every key a loader accepts, with the values it may take and the
 default the loader applies. A key on one side alone is a red, and so is a value or a default
-that differs.
+that differs. ``### Settings of the machine`` does the same for ``machine.toml`` and what reads it.
 """
 
 import copy
@@ -17,6 +17,8 @@ import tomli_w
 
 from convoy.core import spec
 from convoy.core.spec import SpecError, load_gate_spec, load_series
+from convoy.interface import gate_slot
+from convoy.interface.gate_slot import SlotSettings, read_settings
 
 _DOCUMENT = Path(__file__).resolve().parents[1] / 'docs' / 'design' / '02-formats.md'
 _LISTS = ('Settings', 'Declarations', 'Structural keys')
@@ -26,11 +28,11 @@ _CHECKS = '[[checks]]'
 Key = tuple[str, str]
 
 
-def _documented() -> list[tuple[Key, str, str]]:
-    """``(key, values cell, default cell)`` for each row of the three lists."""
+def _documented(headings: tuple[str, ...] = _LISTS) -> list[tuple[Key, str, str]]:
+    """``(key, values cell, default cell)`` for each row of the lists under *headings*."""
     lines = _DOCUMENT.read_text(encoding='utf-8').splitlines()
     rows: list[tuple[Key, str, str]] = []
-    for heading in _LISTS:
+    for heading in headings:
         start = lines.index(f'### {heading}') + 1
         end = next((n for n in range(start, len(lines)) if lines[n].startswith('#')), len(lines))
         table = [
@@ -153,6 +155,7 @@ _SAMPLES: dict[Key, object] = {
     (_CHECKS, 'reruns'): 2,
     (_CHECKS, 'judged_at'): 'integration',
     (_CHECKS, 'reads'): ['base'],
+    (_CHECKS, 'silence_seconds'): 5,
     ('[gate]', 'repeat_after_kill'): 2,
     ('[[prs]]', 'id'): 'q',
     ('[[prs]]', 'branch'): 'q',
@@ -221,6 +224,7 @@ _DEFAULTS: dict[Key, Callable[[str], object]] = {
     (_CHECKS, 'reruns'): lambda text: _series(text).checks[0].reruns,
     (_CHECKS, 'judged_at'): lambda text: _series(text).checks[0].judged_at,
     (_CHECKS, 'reads'): lambda text: _series(text).checks[0].reads,
+    (_CHECKS, 'silence_seconds'): lambda text: _series(text).checks[0].silence_seconds,
     ('[[prs]]', 'ungated'): lambda text: _series(text).prs[0].ungated,
     ('[gate]', 'repeat_after_kill'): lambda text: _series(text).repeat_after_kill,
     ('[[prs]]', 'depends_on'): lambda text: _series(text).prs[0].depends_on,
@@ -253,7 +257,11 @@ _NUMBERS: set[Key] = {
     ('[gate]', 'repeat_after_kill'),
 }
 # The keys whose whole numbers have the limits of a time limit.
-_LIMITS: set[Key] = {('[governance]', 'timeout_seconds'), (_CHECKS, 'timeout_seconds')}
+_LIMITS: set[Key] = {
+    ('[governance]', 'timeout_seconds'),
+    (_CHECKS, 'timeout_seconds'),
+    (_CHECKS, 'silence_seconds'),
+}
 
 
 def test_the_lists_name_each_key_once() -> None:
@@ -428,3 +436,60 @@ def test_a_loader_looks_up_no_key_that_is_not_known(
     looked_up = {(table, name) for table, name in seen if table in spec._KNOWN_KEYS}
     unknown = {(table, name) for table, name in looked_up if name not in spec._KNOWN_KEYS[table]}
     assert sorted(unknown - _LOOKED_UP_AND_NOT_KNOWN.keys()) == []
+
+
+# --- the file of the machine ----------------------------------------------------------------
+
+_MACHINE = ('Settings of the machine',)
+# What reads each key of ``machine.toml``, from the settings a gate gets.
+_MACHINE_READS: dict[Key, Callable[[SlotSettings], object]] = {
+    ('[gate]', 'slots'): lambda settings: settings.slots,
+    ('[gate]', 'wait_seconds'): lambda settings: settings.wait_seconds,
+    ('[gate]', 'hook_waits_for_slot'): lambda settings: settings.hook_waits_for_slot,
+}
+# A value of each key that is not its default, and one it does not take.
+_MACHINE_SAMPLES: dict[Key, tuple[object, object]] = {
+    ('[gate]', 'slots'): (3, -1),
+    ('[gate]', 'wait_seconds'): (7, 'long'),
+    ('[gate]', 'hook_waits_for_slot'): (False, 0),
+}
+
+
+def _machine_settings(folder: Path, table: dict[str, object]) -> SlotSettings:
+    (folder / 'machine.toml').write_text(tomli_w.dumps({'gate': table}), encoding='utf-8')
+    return read_settings(folder, {})
+
+
+def test_the_keys_of_the_machines_file_are_those_that_are_read() -> None:
+    documented = sorted(key for key, _, _ in _documented(_MACHINE))
+    assert documented == sorted([('', 'convoy_schema'), *_MACHINE_READS])
+    assert {name for _, name in _MACHINE_READS} == set(gate_slot._KEYS)
+
+
+def test_no_key_of_the_machines_file_is_read_in_a_series_file() -> None:
+    for _, name in _MACHINE_READS:
+        assert name not in spec._KNOWN_KEYS['[gate]']
+        with pytest.raises(SpecError, match=name):
+            load_gate_spec(_with(('[gate]', name), 1), env={})
+
+
+@pytest.mark.parametrize('key', sorted(_MACHINE_READS), ids=' '.join)
+def test_each_key_of_the_machines_file_is_read_as_it_is_documented(
+    key: Key, tmp_path: Path
+) -> None:
+    """Its value, the default the document gives, and that default for a value it does not take."""
+    ((values, default),) = [(v, d) for k, v, d in _documented(_MACHINE) if k == key]
+    value, wrong = _MACHINE_SAMPLES[key]
+    read = _MACHINE_READS[key]
+    taken = _machine_settings(tmp_path, {key[1]: value})
+    assert (read(taken), taken.advisories) == (value, ())
+    written = re.match(r'(none|`([^`]*)`)', default)
+    assert written, default
+    expected = 'none' if written[2] is None else written[2]
+    assert _whole(read(_machine_settings(tmp_path, {}))) == expected
+    refused = _machine_settings(tmp_path, {key[1]: wrong})
+    assert _whole(read(refused)) == expected
+    [advisory] = refused.advisories
+    assert key[1] in advisory.message
+    closed = {'true', 'false'} if isinstance(value, bool) else set()
+    assert set(re.findall(r'`([^`]*)`', values)) == closed

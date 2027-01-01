@@ -179,13 +179,34 @@ line boundary and is marked `...`, because a tail that begins mid-word reads as 
 fragment were the failure — and `detail` is what the fix loop below re-briefs a paid spawn
 with, so a misleading one is expensive.
 
+### What ends a check at its limit
+
 A check that runs past its limit, its own `timeout_seconds` or else the file's, is killed with its
-whole process tree, and its `detail` is `timed out after <limit>s` (it may then be run again, as
-"Repeats" below says). A gate waits for other gates
-of the machine before its checks start, so that wait is not part of the limit
-([ADR-0016](../adr/0016-one-gate-at-a-time-on-a-machine.md)). The kill can miss a process: on
-Windows one whose parent has already exited, on POSIX one that left the check's process group. On
-Windows it is a command of the system. When that cannot start, the check's own process is ended
+whole process tree, and its `detail` is `timed out after <limit>s`. So is one that prints nothing for
+as long as its `silence_seconds`, when it states that: its `detail` is `printed nothing for
+<limit>s, the limit on its silence`. Either may then be run again, as
+"Repeats" below says. A gate waits for other gates
+of the machine before its checks start, so that wait is not part of a limit
+([ADR-0016](../adr/0016-one-gate-at-a-time-on-a-machine.md)). The time a machine sleeps during a
+check may count towards its limits, and is not made up for.
+
+What ends the tree depends on the system, and `killed_by` names it:
+
+| `killed_by` | Where | What it misses |
+|---|---|---|
+| `job object` | Windows | Nothing the check started: each process is in the job of the one that started it, for good. The system says when the job is empty, so `survivor` is `false` |
+| `control group` | Linux, where the account convoy runs as may make a control group (version 2) below its own, as in a systemd service or scope of that user | The same, also for a process that started a session of its own |
+| `process group` | Linux elsewhere, and macOS | A process that started a session or a group of its own |
+| `process tree` | Windows, where no job object can be made | A process whose parent has already exited |
+
+The first two hold what the check itself started. A process that another program starts because the
+check asked it to, as a service manager or a container engine does, is in none of them, and a
+process that moves itself to another control group leaves that one. In a job a program cannot start
+another one outside it, so a command that insists on that fails where it did not before.
+
+The last two can miss a process, and do not prove that nothing is left: `survivor` is then `true`
+when one was noticed and `null` otherwise. The kill of a `process tree` is a command of the system.
+When that cannot start, the check's own process is ended
 directly and what it had started is missed; when it starts and fails, that process may live on too,
 and is told as a survivor. A process that was missed may keep the check's output open for as long as
 it lives, so the gate does not wait for it. It gives the kill command 10 s and the output 5 s more to
@@ -196,9 +217,11 @@ takes the whole tree (`git add -A`), whatever a survivor wrote there included: a
 attempts left, that of a repair spawn; after a green gate (the check that timed out does not
 block), that of the next PR, which works in the same tree once the branch is integrated.
 
-Only the check's own process and one that holds the check's output are noticed: a
+Of what a `process group` or a `process tree` misses, only the check's own process and one that holds
+the check's output are noticed: a
 process that sent its output elsewhere can survive too, and the `detail` is then the plain one,
-so a plain timeout does not show that nothing is left. A command that exits while a process it
+so a plain timeout does not show that nothing is left, and `survivor` `null` says so. A command that
+ends by itself is not followed: a process it leaves running stays. A command that exits while a process it
 started holds its output open has not ended: it is waited for until the limit and then reported
 as timed out.
 
@@ -226,13 +249,13 @@ check. How the selections combine, and every refusal, is in [02-formats.md](02-f
 
 ## Repeats
 
-A check a limit killed (class `cap`) is run again by the gate itself, up to `[gate]
+A check a limit killed (class `cap` or `silent`) is run again by the gate itself, up to `[gate]
 repeat_after_kill` times (0 to 3, default 1), in the slot the gate already holds: a suite that was
 killed on a busy machine says nothing about the work. A check that states `reruns` (0 to 3, default
 0) is run again the same way after a `product` red, and one green run among them makes it green for
 that gate. The two counts are separate, a red of any other class is not repeated, and each run goes
 through the isolation guard, the pins and `requires` anew. The result of a check is that of its last
-run, so `cap` means a kill after the last repeat. A repeat that stops at one of these, or at a shell
+run, so `cap` and `silent` mean a kill after the last repeat. A repeat that stops at one of these, or at a shell
 that cannot be started, is no run: the result stays that of the run before it, whole, so a red is
 not lost to what kept the second run from happening, and it says `not repeated: <reason>`. The
 envelope and the line of `results.jsonl` list every run, and the run folder keeps the output of each.
@@ -287,6 +310,7 @@ else.
 | `seal` | a pinned file is missing, unreadable or differs from its pin, or the asset of a held-out check went away during the gate | check author |
 | `environment` | the shell could not be started; a command the check `requires` is not on the `PATH`; or the exit code is in its `environment_exit_codes` | operator |
 | `cap` | the check was killed by its time limit, on its last run | operator |
+| `silent` | the check was killed by the limit on its silence, on its last run | operator |
 
 A role names a part and not a person: where nobody has divided the parts, each is whoever runs the
 gate. A check that is itself wrong has no class a program can assign.

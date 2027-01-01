@@ -284,8 +284,10 @@ help in reading the verdict (`session_id`, `tool_name`, `tool_use_id`, `model`, 
 `advisories`, and `anchor`, `agent_tree` and `tree_mismatch`, which
 [Worktree-isolated agents](#worktree-isolated-agents) describes) are left out. Timestamps
 and ids are from the run that produced them. When a check timed out, look at two of them: `waited_s`
-`null` with an advisory of kind `slot` says that the gate may have run beside another one, so run it
-again before you raise a limit.
+`null` with an advisory of kind `slot` that says it ran without one: the gate may have run beside
+another, so run it again before you raise a limit. An advisory that the machine has no folder for
+its slots stands in every line until `convoy machine init` was run there, and says that gates of
+other accounts may have run beside it.
 
 **Pass.** `outcome` `completed`, no red, hook exit code 0:
 
@@ -323,8 +325,8 @@ Other `outcome` values on a judge line, all from `hook.py`:
 |---|---|---|
 | `skipped` | Read-only subagent; not gated. `reason` says so. | 0 |
 | `usage` | The gate could not run: an unknown phase tag, a phase no blocking check covers, an invalid spec, a dead workspace. `error` has the reason; on the retry the agent may stop. A workspace a `convoy run` is driving is also `usage`, but refused with exit 2 on every firing. | 2, then 0 on the retry |
-| `busy` | Another firing held `.convoy/judge.lock` past the wait bound. On the retry the agent stops ungated, and that line is `not_judged`. | 2 |
-| `not_judged` | The agent was let go without a verdict, on a retry: no red was the work's, or the judge lock was still held. `reason` says which. | 0 |
+| `busy` | No check ran: no slot of the machine came free, or another firing held `.convoy/judge.lock`, past the wait bound. `waited_for` says `slot` or `tree`. When the retry ends so too, the agent stops ungated, and that line is `not_judged`. | 2 |
+| `not_judged` | The agent was let go without a verdict: on a retry, because no red was the work's or the wait ended again (`waited_for`), or at any stop because nothing was left to judge (`nothing_left`). `reason` says which. | 0 |
 | `spec_changed` | The spec no longer matches the trusted hash. Re-run `convoy gate --trust`. | 2 |
 | `untrusted` | Written only for an agent in a worktree of a trusted project, when the worktree carries a spec nothing trusted vouches for and the project has no spec of its own (next section). Nothing ran. `reason` says so. | 0 |
 
@@ -336,7 +338,7 @@ script, with the hook installed, is most often one of: the project was never tru
 worktree's main checkout, the agent used only read-only tools, the spec changed after it was
 trusted or a worktree's spec differs from the trusted one, or a worktree's spec could not be
 vouched for (a `spec_changed` or `untrusted` line has no `phases`, so the script cannot attribute
-it to a task), or Claude Code killed a hook that outran its 1800 s timeout. A task that shows
+it to a task), no slot of the machine came free at either stop (a `not_judged` line), or Claude Code killed a hook that outran its 1800 s timeout. A task that shows
 `green in another tree` was judged in the project checkout while its agent worked in another
 tree, a separate repository nested in the project: a red only there was not seen (next
 section).
@@ -375,9 +377,13 @@ To use it:
 - Give each parallel writer its own worktree. Writers that share one checkout are not safe: the
   judge lock makes their gates take turns, but each gate judges whatever the others have half
   written. Worktrees judged by the project's spec each take a judge lock of their own, but all gates
-  of the machine share its slots, one by default. A gate that finds none waits for part of what the
-  hook timeout leaves and then runs beside the others. When the machine can carry several suites,
-  set `[gate] slots` ([02-formats.md](../design/02-formats.md), "One gate at a time").
+  of the machine share its slots, one by default. A gate of the hook that finds none waits for part
+  of what the hook timeout leaves and then ends `busy`, so agents that stop together may be let go
+  unjudged when a gate is long. When the machine can carry several suites, set `[gate] slots` in
+  `machine.toml`; when a verdict beside another suite is better than none, set
+  `hook_waits_for_slot = false` there ([02-formats.md](../design/02-formats.md), "One gate at a
+  time"). When the agents of several accounts share the machine, `convoy machine init` makes the
+  one file and the one queue for all of them.
 
 The cases in which the agent's work is not judged:
 

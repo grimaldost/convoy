@@ -133,6 +133,7 @@ convoy/
       fs_probe.py           # C2 shell: independence/isolation checks (filesystem)
       pin_probe.py          # C2 shell: hashes the files a check pins, just before it runs
       gate_slot.py          # the slots of the machine: how many gates run at once, in which order
+      machine.py            # the folder every account shares: its place, its rights, `machine init`
       file_lock.py          # a system lock on an open file, on Windows and on POSIX
       preflight_probe.py    # filesystem pre-flight (prompts, paths, isolation) over the pure checks
       git.py                # stage / branch / integrate (+ reset for --fresh re-runs)
@@ -202,7 +203,8 @@ safeguards — postdates this founding doc and has its own doc:
   (see §6 note): credential-only config isolation (with the instruction files above
   the spawn's working directory excluded through `--settings`), env-strip of billing/routing
   vars, **whole-process-tree kill** on timeout on both Windows (`taskkill /F /T`)
-  and POSIX (`killpg`) — using `Popen` not a naive `run`, whose timeout orphans
+  and POSIX (`killpg`; a gate check has more, [01-gate.md](01-gate.md), "What ends a check at its
+  limit") — using `Popen` not a naive `run`, whose timeout orphans
   the CLI's tool grandchildren into the scored tree — a limit on the wait
   after that kill, partial-stream economy recovery, and transient/auth/usage
   failure classification. A **fake** impl drives all tests without a real agent.

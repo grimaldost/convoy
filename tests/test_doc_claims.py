@@ -68,10 +68,17 @@ def _mcp_run_parameters() -> set[str]:
 
 
 def _cli_verbs() -> set[str]:
-    """Every verb ``convoy <verb>`` accepts, from the registered typer commands."""
+    """Every verb ``convoy <verb>`` accepts, from the registered typer commands.
+
+    One of a group is written with the group's name before it: ``machine init``.
+    """
+    groups = {'': cli.app.registered_commands}
+    for group in cli.app.registered_groups:
+        groups[f'{group.name} '] = group.typer_instance.registered_commands
     return {
-        (command.name or command.callback.__name__).replace('_', '-')
-        for command in cli.app.registered_commands
+        prefix + (command.name or command.callback.__name__).replace('_', '-')
+        for prefix, commands in groups.items()
+        for command in commands
         if command.callback is not None
     }
 
@@ -101,6 +108,7 @@ def test_the_names_being_pinned_are_actually_discovered() -> None:
     the MCP SDK renames ``list_tools`` — the assertions all pass while checking nothing.
     """
     assert _cli_verbs() >= {'run', 'validate', 'gate', 'verify', 'clean', 'status', 'init'}
+    assert 'machine init' in _cli_verbs()
     assert _mcp_tool_names() == {'convoy_run', 'convoy_gate', 'convoy_init', 'convoy_status'}
     assert {'resume', 'detach'} <= _mcp_run_parameters()
 
