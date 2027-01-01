@@ -287,7 +287,8 @@ and ids are from the run that produced them. When a check timed out, look at two
 `null` with an advisory of kind `slot` that says it ran without one: the gate may have run beside
 another, so run it again before you raise a limit. An advisory that the machine has no folder for
 its slots stands in every line until `convoy machine init` was run there, and says that gates of
-other accounts may have run beside it.
+other accounts may have run beside it. So does one that names a path and says why the folder is not
+used; an administrator removes that path and runs the command.
 
 **Pass.** `outcome` `completed`, no red, hook exit code 0:
 

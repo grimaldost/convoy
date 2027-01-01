@@ -152,7 +152,8 @@ the class `silent`. `killed_by` names what ended either with all its processes, 
 `false` when that proves that none is left, `true` when one is known to be, and `null` when nobody
 can say. With `waited_s`
 `null` the gate may have shared the machine, and so may any gate whose `slot` advisory says that the
-machine has no folder for its slots, with one of another account: run it again before an operator
+machine has no folder for its slots, or that it is not used (a part of it is a link, belongs to
+another account or cannot be examined), with one of another account: run it again before an operator
 raises that key. When it adds that a process survived and the command had already ended, a longer
 limit does not help: the command must end what it starts, or send that process's output elsewhere. A
 call may first wait for another gate of the machine: gates
@@ -373,9 +374,9 @@ changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL lau
 host's `PATH`, or by the one the file sets for the check) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
 the run has no folder or which of its files are missing; `slot` for a machine without the folder
-its accounts share, for a gate that asked for a slot of
-the machine and got none, for one that a gate started by its checks cannot recognise, and for a
-wrong value in the machine's settings), `waited_s` (the seconds it waited
+its accounts share, or with one the gate does not take, naming the path and why, for a gate that
+asked for a slot of the machine and got none, for one that a gate started by its checks cannot
+recognise, and for a wrong value in the machine's settings), `waited_s` (the seconds it waited
 for another gate, 0 when it did not, `null` when it ran without a slot),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution), `head`
 (the workspace's `HEAD` commit at gate time, not a claim that the working tree was clean), `tree`

@@ -1261,7 +1261,7 @@ when), and when it ends. `convoy_gate` and the hook print nothing about it.
 They are read from one `machine.toml`, whichever way convoy was started, and from two variables of
 the environment it was started with, which win over the file. An empty variable counts as unset. The
 file is that of the folder the accounts of the machine share ("The folder of the machine" below).
-Where there is none it is the account's own, in its per-user directory (`CONVOY_HOME`, default
+Where there is none, or none that a gate takes, it is the account's own, in its per-user directory (`CONVOY_HOME`, default
 `~/.convoy`). The two are never mixed: with a folder of the machine the account's file is not read,
 also for a key the other does not set, and a wrong value there gives the default. A `CONVOY_HOME`
 inside the repository a gate judges has to be ignored by git, or the files of the queue make `clean`
@@ -1310,7 +1310,7 @@ hook_waits_for_slot = true
   machine sleeps, and stands still while a Linux one does, so on Windows a limit may be over when
   the machine wakes.
 - **For whom it holds.** For every account, when the machine has its folder: the queue is then the
-  `slots/` in it. Where it has none the queue is a folder of the per-user directory,
+  `slots/` in it. Where it has none that a gate takes the queue is a folder of the per-user directory,
   `gate-slots/<machine>-<system>/`, so the limit is per user of a machine: gates of two users, or of
   two `CONVOY_HOME`, do not wait for each other, and each gate that asks for a slot says so in an
   advisory of kind `slot`. On a home that several machines mount, each has its
@@ -1324,9 +1324,9 @@ hook_waits_for_slot = true
 ### The folder of the machine
 
 `convoy machine init` makes one folder for the gates of every account, and nothing else does: a gate
-that finds none makes none. An administrator runs it once, with `--json` for one JSON object
-(`outcome`, `folder`, `unread_file`, `ok`, `exit_code`). The folder is `%ProgramData%\convoy` on
-Windows, `/var/lib/convoy` on Linux and `/Library/Application Support/convoy` on macOS, or the one
+that finds none makes none. An administrator runs it once (on Windows from a prompt with the
+administrator's rights), with `--json` for one JSON object (`outcome`, `folder`, `unread_file`, `ok`,
+`exit_code`). The folder is `%ProgramData%\convoy` on Windows, `/var/lib/convoy` on Linux and `/Library/Application Support/convoy` on macOS, or the one
 `CONVOY_MACHINE_DIR` names in the environment convoy is started with; a process that is given
 another one waits for none of the others.
 
@@ -1334,19 +1334,38 @@ another one waits for none of the others.
 |---|---|---|
 | the folder | | every account reads it; only the account that made it writes in it, so nobody else replaces the file |
 | `machine.toml` | the settings of every gate of the machine | every account reads it; only the account that made it writes it |
-| `slots/` | the files of the queue | every account makes, opens and locks files in it. On Linux and macOS it is sticky, and a file gets its rights from convoy and not from the umask of the account that makes it, so each account can open those of the others |
+| `slots/` | the files of the queue | every account makes, opens and locks files in it; only the account that made it renames, moves or deletes the folder itself. On Linux and macOS it is sticky, and a file gets its rights from convoy and not from the umask of the account that makes it, so each account can open those of the others |
 
 - **Outcome.** `created` when a part was missing and was made; `exists` when none was, and then
-  nothing is changed. Both exit 0. A folder that cannot be made, and one that lacks a part and
-  belongs to another account, which could replace what is made in it, are a usage refusal (exit 3).
-  When a part is made, the rights of all of them are set as above, also of one that was made by hand.
-- **From then on** the file is used in place of the `machine.toml` of every account, which the
-  command says on stderr. It names the one of the account that runs it, when there is one
-  (`unread_file`): move what it sets.
+  nothing is changed. Both exit 0. A folder that cannot be made is a usage refusal (exit 3).
+  When a part is made, the rights of all of them are set as above, also of one that was made by hand;
+  what such a file says is kept, so read it.
+- **What another account left.** On Windows any account may make a folder in `%ProgramData%`. So the
+  command first asks of the folder, of `machine.toml` and of `slots/`, each that is there, also when
+  nothing is missing, whether it is a link or a junction and whether it belongs to another account
+  than the one that runs it and the system's own (root; on Windows the system and the group of the
+  administrators). Either is a usage refusal (exit 3) that names the path and says which, and nothing
+  is changed. So is a `machine.toml` with a second name (a hard link) when a part is missing, since
+  its rights would be set.
+- **Which folder a gate takes.** One that `CONVOY_MACHINE_DIR` names is taken as it is: whoever runs
+  the gate chose it. One in the system's place is taken only when the same is true of it, asked by the
+  account that runs the gate: the folder, `slots/` and `machine.toml`, when there is one, belong to
+  that account or to the system's own, and none is a link. Otherwise, and when one of them cannot be
+  examined, it counts as no folder: the gate uses the slots and the file of its account, and the
+  advisory of kind `slot` names the path and the reason.
+- **Made by an account that is no administrator,** which Windows allows, the folder is taken by the
+  gates of that account alone, and the command says so on stderr. What an administrator makes there
+  is given to the group of the administrators, so the gates of every account take it.
+- **From then on** the file is used in place of the `machine.toml` of every account that takes the
+  folder, which the command says on stderr. It names the one of the account that runs it, when there
+  is one (`unread_file`): move what it sets.
 - **A folder that lacks a part.** One with no `slots/` counts as none. One with no `machine.toml` has
   the defaults.
 - On Windows another administrator takes the file over before changing it, since only its maker may
   write it.
+- **What it does not prevent.** An account that may take a slot may keep it. On Windows one may also
+  turn `slots/` into a junction while it is empty; in the system's place a gate then finds a link, and
+  takes turns with the gates of its own account alone until an administrator removes it and runs the command again.
 
 ### The queue
 

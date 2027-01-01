@@ -130,9 +130,19 @@ still wins. A gate that finds none makes none: what every account trusts should 
 whoever came first. It takes turns with the gates of its own account, as before, and each verdict
 says so, because a green that ran beside another suite looks like any other.
 
-Only the account that made the folder writes the file, and every account writes in `slots/`. That
-keeps the settings from being changed by an account they bind. It is no barrier against one that
-wants to stop the others: an account that may take a slot may keep it.
+Windows lets any account come first: each may make a folder where the system keeps such data. So a
+gate takes one there only when it, its file and its `slots/` belong to the account of the gate or to
+the system's own, and none is a link; any other counts as none, and the verdict says which path and
+why. `convoy machine init` refuses such a folder, also one that lacks nothing, and changes nothing in
+it: what it reported as ready would be settings that another account writes, and setting rights
+through a link would open whatever the link leads to. What an administrator makes on Windows is given
+to their group, by which the gates of the other accounts know it. A folder that `CONVOY_MACHINE_DIR`
+names is not asked about, since whoever starts a gate with it has chosen it.
+
+Only the account that made the folder writes the file, and every account writes in `slots/`, which
+only that account moves or deletes. That keeps the settings from being changed by an account they
+bind. It is no barrier against one that wants to stop the others: an account that may take a slot
+may keep it.
 
 **A hook whose wait for a slot ends runs no check.** It ran its gate beside the other one. The
 verdict then came from the busy machine the slot is there to avoid, and the agent was sent after

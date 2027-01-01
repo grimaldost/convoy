@@ -19,9 +19,14 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `convoy machine init`, run once by an administrator, makes one folder (`%ProgramData%\convoy`,
   `/var/lib/convoy` or `/Library/Application Support/convoy`; `CONVOY_MACHINE_DIR` moves it) with
   `machine.toml`, which every account reads and only the one that made it writes, and `slots/`, where
-  every account locks the files of the slots. It prints `created` or `exists`, also as `--json`. On a
-  machine without the folder the gates of one account take turns as before, and every verdict that
-  asked for a slot has an advisory of kind `slot` that says so, as a line of the hook log does.
+  every account locks the files of the slots, and only the one that made it moves or deletes it. It
+  prints `created` or `exists`, also as `--json`, and refuses with exit 3, changing nothing, a folder
+  of which a part is a link or belongs to another account. On a machine without the folder the gates
+  of one account take turns as before, and every verdict that asked for a slot has an advisory of
+  kind `slot` that says so, as a line of the hook log does. A folder in the system's place counts as
+  none when a part of it is a link, cannot be examined, or belongs neither to the account of the gate
+  nor to the system's own (root, or on Windows the system and the administrators): the advisory then
+  names the path and says why. One that `CONVOY_MACHINE_DIR` names is taken as it is.
 - **(consumer-affecting) `hook_waits_for_slot` in `machine.toml`**, true by default. With `false` a
   gate of the hook takes no slot and runs beside whatever holds one, and its log line says so.
 - **(consumer-affecting) A check may state `silence_seconds` (CONV-B107)**, 1 to 2592000: it is ended
@@ -122,8 +127,11 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   Blast radius. It happens when the slot stays taken for as long as the hook may wait: a short
   `wait_seconds` makes that frequent, and so does a file whose limits leave little of the hook's
   timeout. The checks of such a stop were never run, which is what `convoy verify` reports, so
-  nothing turns green by it. `hook_waits_for_slot = false` in `machine.toml` judges beside whatever
-  holds the slot, as such a hook did. And a machine-wide file, once made, is used in place of the
+  nothing turns green by it. A stop that ended `busy` is the first of the two, so a red found at the
+  second is not handed back to the subagent: the hook lets it stop, and the `reason` of that log line
+  says that there was no repair round and how the stop before it ended.
+  `hook_waits_for_slot = false` in `machine.toml` judges beside whatever holds the slot, as such a
+  hook did. And a machine-wide file, once made, is used in place of the
   `machine.toml` of every account, whole and not key by key: `convoy machine init` says so, and names
   the file of the account that runs it when there is one.
 - **(consumer-affecting) A killed check takes every process it started with it (CONV-B107).** On
