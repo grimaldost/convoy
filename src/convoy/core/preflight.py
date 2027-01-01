@@ -38,8 +38,9 @@ class Problem:
     """One reason a series is not runnable, located for a human to fix.
 
     ``kind`` is a coarse category (``governance`` | ``dag`` | ``prompt`` | ``paths`` |
-    ``isolation`` | ``pins`` | ``phases``); ``where`` names the offending section; ``message``
-    explains it.
+    ``isolation`` | ``pins`` | ``phases``, and from the run's own pre-flight ``workspace``,
+    ``resume``, ``run_id``, ``reads`` and ``seat``); ``where`` names the offending section;
+    ``message`` explains it.
     """
 
     kind: str
@@ -124,6 +125,8 @@ def check_phases(series: Series) -> list[Problem]:
 def ungated_prs(series: Series) -> list[Advisory]:
     """An Advisory per PR that no BLOCKING check gates, once phase scoping is applied.
 
+    Quiet for a PR that states ``ungated``: its author has said that none needs to.
+
     Phase-scoped checks make it possible for a PR to end up with no blocking check at all,
     which means it integrates unverified. That is a legitimate authoring choice (a
     docs-only PR), so it does not block the run — but it is silent and expensive to
@@ -132,7 +135,7 @@ def ungated_prs(series: Series) -> list[Advisory]:
     """
     advisories: list[Advisory] = []
     for pr in series.prs:
-        if any(check.blocking for check in checks_for(series.checks, pr)):
+        if pr.ungated or any(check.blocking for check in checks_for(series.checks, pr)):
             continue
         advisories.append(
             Advisory(
