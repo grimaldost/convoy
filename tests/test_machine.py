@@ -537,7 +537,7 @@ def test_the_system_says_whose_its_own_files_are(tmp_path: Path) -> None:
     assert link is not None and link.is_link
     if sys.platform == 'win32':
         # Windows itself belongs to the account that installs its updates.
-        system = machine._ask(Path(os.environ['SYSTEMROOT'], 'explorer.exe'))
+        system = machine._ask(Path(os.environ['SYSTEMROOT'], 'System32', 'kernel32.dll'))
         assert system is not None and system.owner.startswith('S-1-5-80-')
 
 
@@ -561,8 +561,12 @@ def test_the_command_says_when_the_gates_of_other_accounts_will_not_take_the_fol
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """As when it was made by an account that is no administrator, which Windows lets it."""
+    if machine._my_id() in machine._SYSTEM_OWNERS:
+        pytest.skip('what root makes is taken by every account')
     monkeypatch.delenv('CONVOY_MACHINE_DIR')
-    monkeypatch.setattr(machine, '_SYSTEM_OWNERS', frozenset())
+    parts = [_part(folder, name) for name in _PARTS]
+    # Not left to the system: what an administrator makes may belong to their group.
+    _belongs_to(monkeypatch, machine._my_id(), *parts)
     own = Path(os.environ['CONVOY_HOME']) / 'machine.toml'
     own.write_text('', encoding='utf-8')
     for outcome in ('created', 'exists'):
@@ -571,9 +575,7 @@ def test_the_command_says_when_the_gates_of_other_accounts_will_not_take_the_fol
         assert f'the gates of other accounts do not take {folder}' in err
         assert 'of every account' not in err
         assert f'{own} is no longer read' in err
-    parts = [_part(folder, name) for name in _PARTS]
-    monkeypatch.setattr(machine, '_SYSTEM_OWNERS', frozenset({_STRANGER}))
-    _belongs_to(monkeypatch, _STRANGER, *parts)
+    _belongs_to(monkeypatch, min(machine._SYSTEM_OWNERS), *parts)
     _, _, err = _init()
     assert 'is used in place of the machine.toml of every account' in err
     assert 'other accounts do not' not in err
