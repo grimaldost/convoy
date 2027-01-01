@@ -37,7 +37,7 @@ from pydantic import Field
 from convoy import __version__
 from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
-from convoy.core.spec import Series, SpecError, load_series
+from convoy.core.spec import ATTEMPT, Series, SpecError, load_series
 from convoy.interface.detached import launch_detached
 from convoy.interface.drivers.headless import make_run_id
 from convoy.interface.gate_record import GateRecorder
@@ -366,6 +366,11 @@ def _gate_impl(
     log_dir: str | None,
     checks: list[str],
     left: threading.Event | None = None,
+    *,
+    at: str | None = None,
+    task: str | None = None,
+    members: list[str] | None = None,
+    base: str | None = None,
 ) -> dict[str, Any]:
     """Resolve and load the gate spec, run the checks once, shape a result (sync).
 
@@ -409,6 +414,10 @@ def _gate_impl(
             tree,
             tuple(phases),
             names=tuple(checks),
+            at=ATTEMPT if at is None else at,
+            task=task,
+            members=members or None,
+            base=base,
             recorder=recorder,
             tree_facts=True,
             turn=machine_slots(os.environ, left=left).turn,
@@ -457,13 +466,14 @@ async def convoy_gate(
         list[str] | None,
         Field(
             description=(
-                'Optional phase tags. Empty, with no check named, runs the whole gate; '
+                'Optional phase tags. Empty, with no check named, runs every check of the '
+                'judging point, or of the tasks named; '
                 'tags run exactly the '
                 'checks a PR carrying them would be gated on (the unscoped checks plus '
                 'the ones scoped to a named tag). A tag that no check declares, nor '
                 '[[prs]] in a file with phases_from, is refused as a usage error, not '
                 'silently narrowed to a green. Beside covered ones too, a tag no '
-                'blocking check covers is refused.'
+                'blocking check covers is refused, at the judging point asked.'
             )
         ),
     ] = None,
@@ -502,8 +512,48 @@ async def convoy_gate(
             description=(
                 'Optional check names. Only the named checks run, in the order the file '
                 'declares them, each once, and the result says partial: true. Empty names '
-                'nothing. A name no check has, or names together with phases, is a usage '
-                'result.'
+                'nothing. A name no check has, names together with phases, or a name that '
+                'gates none of the tasks named, is a usage result.'
+            )
+        ),
+    ] = None,
+    at: Annotated[
+        str | None,
+        Field(
+            description=(
+                "The judging point: attempt (the default), a task's own tree, or integration, "
+                'the tree that results from joining the task to the base. A check whose '
+                'judged_at names the other point is not run and is listed in not_applicable.'
+            )
+        ),
+    ] = None,
+    task: Annotated[
+        str | None,
+        Field(
+            description=(
+                'At attempt: the [[prs]] id of the task judged. The checks that gate its phase '
+                'run, narrowed by phases or checks, and a task that no blocking check gates is '
+                'a usage result unless it states ungated.'
+            )
+        ),
+    ] = None,
+    members: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                'At integration: the [[prs]] ids of the tasks joined so far and the one being '
+                'joined. The checks that gate any of them run, and each is held to the rule of '
+                'task. Order and repetition change nothing.'
+            )
+        ),
+    ] = None,
+    base: Annotated[
+        str | None,
+        Field(
+            description=(
+                'The base commit, as git resolves it in the workspace. A check that declares '
+                'reads needs it, with task or members, and is given them as CONVOY_BASE, '
+                'CONVOY_TASK and CONVOY_MEMBER_TASKS.'
             )
         ),
     ] = None,
@@ -516,10 +566,16 @@ async def convoy_gate(
     governed run applies after every PR. No agent spawns, no git mutation, no telemetry,
     no spend beyond the check commands themselves.
 
+    A gate judges at one point (``at``). ``task`` and ``members`` name tasks of ``[[prs]]`` and
+    select the checks that gate them; ``phases`` or ``checks`` narrow that scope, and a check
+    named that gates none of the tasks is a usage result. A check that declares ``reads`` needs
+    ``base`` with ``task`` at attempt, or with ``members`` at integration.
+
     Returns the gate envelope: ``ok``, ``outcome`` (``completed`` | ``blocked`` |
     ``usage``), ``series_id``, ``workspace``, ``phases``, ``partial`` (true exactly when
     ``checks`` named what ran; ``outcome`` and ``exit_code`` then speak for those checks
-    alone), per-check verdicts with a
+    alone), ``at``, ``task``, ``members``, ``base`` (the full commit id; ``null`` and ``[]`` for
+    what the call did not give), per-check verdicts with a
     failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
     pins changed, so its command did not run), ``class`` (of a red, who acts on it: ``product``
     the implementer, ``seal`` the check author, ``environment`` or ``cap`` the operator; ``null``
@@ -553,8 +609,9 @@ async def convoy_gate(
     ``tree`` (its tree hash), ``path_in_tree`` (the workspace's folder in it, empty for the top)
     and ``clean`` (whether git
     reported no change before the first check and none after the last, with ``HEAD`` unmoved;
-    ``null`` when it could not say or was told not to look at some file), ``left_out`` (the
-    checks of the file this run did not select), the CLI-equivalent
+    ``null`` when it could not say or was told not to look at some file), ``not_applicable``
+    (the names of the checks judged at the other point), ``left_out`` (the checks of this
+    point that this run did not select), the CLI-equivalent
     ``exit_code`` (0 green — a non-blocking red advises without blocking — 1 blocking red), and
     ``convoy_version``.
     The CLI twin is ``convoy gate``; both emit this same envelope. With ``brief=true`` only
@@ -578,7 +635,18 @@ async def convoy_gate(
     left = threading.Event()
     try:
         return await asyncio.to_thread(
-            _gate_impl, workspace, series_file, phases or [], brief, log_dir, checks or [], left
+            _gate_impl,
+            workspace,
+            series_file,
+            phases or [],
+            brief,
+            log_dir,
+            checks or [],
+            left,
+            at=at,
+            task=task,
+            members=members,
+            base=base,
         )
     finally:
         # A cancelled call, or a server that is shutting down, ends the wait above and not the

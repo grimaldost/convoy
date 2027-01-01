@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from convoy.core.advisory import Advisory
-from convoy.core.spec import PR, Check
+from convoy.core.spec import BOTH, PR, Check
 
 # The class of a red (``CheckResult.outcome_class``).
 PRODUCT = 'product'
@@ -73,7 +73,8 @@ class UnknownCheckError(GateUsageError):
 
 
 class MixedSelectionError(GateUsageError):
-    """Checks were named together with a phase tag: two selections, and no rule between them."""
+    """Two selections and no rule between them: checks named together with a phase tag, or a
+    check named that gates none of the tasks named."""
 
 
 class AdvisoryOnlySelectionError(GateUsageError):
@@ -81,7 +82,9 @@ class AdvisoryOnlySelectionError(GateUsageError):
 
     Inside a series an ungated PR is the author's declared choice and pre-flight
     advises about it; a gate-only caller asked a question, and ``ok: true`` from a
-    selection that cannot say no is the vacuous assurance this surface refuses.
+    selection that cannot say no is the vacuous assurance this surface refuses. A task
+    that states ``ungated`` in its ``[[prs]]`` table is the author's choice said in the
+    file, which a gate asked about it takes.
     """
 
 
@@ -268,6 +271,14 @@ def _not_to_repair(failures: Sequence[CheckResult]) -> str:
     return '\n'.join(lines)
 
 
+def judged_there(check: Check, at: str) -> bool:
+    """Whether *check* is judged at the point *at*, ``attempt`` or ``integration``.
+
+    A gate-only invocation judges at one point. ``convoy run`` asks nothing of it.
+    """
+    return check.judged_at in (at, BOTH)
+
+
 def checks_for(checks: Sequence[Check], pr: PR) -> tuple[Check, ...]:
     """The checks that gate ``pr``, in declaration order.
 
@@ -281,7 +292,7 @@ def checks_for(checks: Sequence[Check], pr: PR) -> tuple[Check, ...]:
     is judged by :func:`decide` under the same rules — a blocking red still blocks.
     Selecting nothing is possible and is deliberately not an error: the series author may
     leave a PR ungated (a docs-only PR, say), and pre-flight reports that as a non-blocking
-    advisory rather than refusing to run.
+    advisory rather than refusing to run, unless the PR states ``ungated``.
     """
     return tuple(check for check in checks if not check.phases or pr.phase in check.phases)
 
@@ -296,7 +307,8 @@ def checks_for_phases(checks: Sequence[Check], phases: Sequence[str]) -> tuple[C
     for a span of phases at once (the gate-only service also judges each tag by itself,
     ``gate_service.select_checks``). Selecting nothing is possible here too; the *caller*
     decides what an empty selection means, and the gate-only service refuses it
-    (fail-closed) where the per-PR run deliberately does not.
+    (fail-closed) where the per-PR run deliberately does not, unless every task it was
+    asked about states ``ungated``.
     """
     if not phases:
         return tuple(checks)

@@ -151,6 +151,8 @@ _SAMPLES: dict[Key, object] = {
     (_CHECKS, 'requires'): ['git'],
     (_CHECKS, 'environment_exit_codes'): [9],
     (_CHECKS, 'reruns'): 2,
+    (_CHECKS, 'judged_at'): 'integration',
+    (_CHECKS, 'reads'): ['base'],
     ('[gate]', 'repeat_after_kill'): 2,
     ('[[prs]]', 'id'): 'q',
     ('[[prs]]', 'branch'): 'q',
@@ -160,6 +162,7 @@ _SAMPLES: dict[Key, object] = {
     ('[[prs]]', 'model'): 'a-model',
     ('[[prs]]', 'tier'): 'weak',
     ('[[prs]]', 'effort'): 'high',
+    ('[[prs]]', 'ungated'): True,
 }
 # The keys that are only read together with another.
 _TOGETHER: dict[Key, dict[str, object]] = {
@@ -216,6 +219,9 @@ _DEFAULTS: dict[Key, Callable[[str], object]] = {
         lambda text: _series(text).checks[0].environment_exit_codes
     ),
     (_CHECKS, 'reruns'): lambda text: _series(text).checks[0].reruns,
+    (_CHECKS, 'judged_at'): lambda text: _series(text).checks[0].judged_at,
+    (_CHECKS, 'reads'): lambda text: _series(text).checks[0].reads,
+    ('[[prs]]', 'ungated'): lambda text: _series(text).prs[0].ungated,
     ('[gate]', 'repeat_after_kill'): lambda text: _series(text).repeat_after_kill,
     ('[[prs]]', 'depends_on'): lambda text: _series(text).prs[0].depends_on,
     ('[[prs]]', 'model'): lambda text: _series(text).prs[0].model,
@@ -234,7 +240,12 @@ _CLOSED: dict[Key, set[str]] = {
     (_CHECKS, 'independent'): {'true', 'false'},
     (_CHECKS, 'reruns'): {'0', '1', '2', '3'},
     ('[gate]', 'repeat_after_kill'): {'0', '1', '2', '3'},
+    (_CHECKS, 'judged_at'): set(spec.JUDGED_AT),
+    (_CHECKS, 'reads'): set(spec.READS),
+    ('[[prs]]', 'ungated'): {'true', 'false'},
 }
+# The keys that take a list of the values of their closed set.
+_LISTS_OF: set[Key] = {(_CHECKS, 'reads')}
 # The closed sets whose values are numbers in the file.
 _NUMBERS: set[Key] = {
     ('', 'convoy_schema'),
@@ -303,7 +314,8 @@ def test_the_documented_values_are_the_loader_s(key: Key) -> None:
 def test_the_loader_takes_every_value_of_a_closed_set_and_no_other(key: Key) -> None:
     for value in _CLOSED[key]:
         parsed = {'true': True, 'false': False}.get(value, value)
-        _series(_with(key, int(value) if key in _NUMBERS else parsed))
+        given = int(value) if key in _NUMBERS else parsed
+        _series(_with(key, [given] if key in _LISTS_OF else given))
     with pytest.raises(SpecError):
         _series(_with(key, 99))
 

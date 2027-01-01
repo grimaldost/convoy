@@ -385,6 +385,8 @@ _BRIEF = {
         (_envelope(checks={'a': True}), 'checks'),
         (_envelope(left_out=None), 'left_out'),
         (_envelope(left_out=[{'blocking': True}]), 'left_out'),
+        (_envelope(not_applicable=None), 'not_applicable'),
+        (_envelope(not_applicable=[{'name': 'a'}]), 'not_applicable'),
         (_envelope('a'), 'checks'),
         (_envelope({}), 'checks'),
         (_envelope(_entry(_A, name=None)), 'checks'),
@@ -874,6 +876,12 @@ def test_a_check_a_cut_envelope_left_out_or_holds_in_its_lines_is_not_lost() -> 
     in_lines = with_lines(_cut(10), [_line(_B), _line(_A)])
     for gate in (out, in_lines):
         assert _only(cover([_A], [_gate(_entry(_A), at=9), gate], _TREE)).state == 'green'
+
+
+def test_a_check_of_another_judging_point_is_not_lost_from_a_cut_envelope() -> None:
+    """The gate did not run it, as it did not run one it left out."""
+    other = _cut(10, not_applicable=['a'])
+    assert _only(cover([_A], [_gate(_entry(_A), at=9), other], _TREE)).state == 'green'
 
 
 def test_whole_lines_without_a_check_say_that_it_was_not_there_and_not_that_it_is_lost() -> None:

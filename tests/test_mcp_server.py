@@ -1696,3 +1696,37 @@ def test_convoy_gate_refuses_a_top_level_check_table(tmp_path: Path) -> None:
 
     assert (result['outcome'], result['exit_code']) == ('usage', 3)
     assert '[[checks]]' in result['error']
+
+
+def test_convoy_gate_takes_the_judging_point_the_tasks_and_the_base(tmp_path: Path) -> None:
+    identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false')
+    for args in (('init', '-q'), ('commit', '-q', '--allow-empty', '-m', 'init')):
+        subprocess.run(['git', *identity, *args], cwd=tmp_path, check=True, capture_output=True)
+    series_file = tmp_path / 'gate.toml'
+    series_file.write_text(
+        'convoy_schema = 1\n[series]\nid = "mcp"\n\n'
+        '[[checks]]\nname = "scope"\nrun = "echo ${CONVOY_BASE}"\nblocking = true\n'
+        'reads = ["base"]\n\n[[prs]]\nid = "A"\nphase = "core"\n',
+        encoding='utf-8',
+    )
+    asked = (str(tmp_path), str(series_file))
+
+    joined = asyncio.run(srv.convoy_gate(*asked, at='integration', members=['A'], base='HEAD'))
+    attempt = asyncio.run(srv.convoy_gate(*asked, task='A', base='HEAD'))
+    unmet = asyncio.run(srv.convoy_gate(*asked, task='A'))
+    empty = asyncio.run(srv.convoy_gate(*asked, at='integration', members=[], base='HEAD'))
+
+    assert (joined['outcome'], joined['at'], joined['members']) == (
+        'completed',
+        'integration',
+        ['A'],
+    )
+    assert (attempt['outcome'], attempt['task'], attempt['base']) == (
+        'completed',
+        'A',
+        joined['base'],
+    )
+    assert attempt['checks'][0]['command'] == f'echo {joined["base"]}'
+    assert (unmet['outcome'], unmet['error_kind']) == ('usage', 'spec')
+    assert '--base' in unmet['error']
+    assert empty['outcome'] == 'usage' and '--members' in empty['error']

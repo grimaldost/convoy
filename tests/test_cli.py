@@ -3369,3 +3369,88 @@ def test_validate_advises_a_check_that_names_no_command_it_requires(
     assert len(advised) == 1 and "'bare-one'" in advised[0]
     told = runner.invoke(cli.app, ['gate', str(series_file), '-w', str(workspace), '--json'])
     assert 'requires' not in json.dumps(json.loads(told.stdout)['advisories'])
+
+
+# --- the judging point and the tasks, from the command line -------------------------------
+
+
+def _judged_file(tmp_path: Path) -> tuple[Path, Path]:
+    """A series file with a ``reads`` check and one task, and a workspace with one commit."""
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false')
+    for args in (('init', '-q'), ('commit', '-q', '--allow-empty', '-m', 'init')):
+        subprocess.run(['git', *identity, *args], cwd=workspace, check=True, capture_output=True)
+    series_file = tmp_path / 'gate.toml'
+    scope = _gate_check('scope', 'echo ${CONVOY_BASE}') + '\nreads = ["base"]'
+    joined = _gate_check('joined', _GATE_OK) + '\njudged_at = "integration"'
+    series_file.write_text(
+        'convoy_schema = 1\n'
+        + _gate_toml(scope, joined)
+        + '\n[[prs]]\nid = "A"\nphase = "core"\n\n[[prs]]\nid = "B"\nphase = "core"\n',
+        encoding='utf-8',
+    )
+    return series_file, workspace
+
+
+def _gate_json(series_file: Path, workspace: Path, *args: str) -> tuple[int, dict[str, Any]]:
+    command = ['gate', str(series_file), '-w', str(workspace), '--json', *args]
+    result = runner.invoke(cli.app, command)
+    return result.exit_code, json.loads(result.stdout)
+
+
+def test_gate_takes_the_judging_point_the_tasks_and_the_base(tmp_path: Path) -> None:
+    series_file, workspace = _judged_file(tmp_path)
+
+    code, attempt = _gate_json(series_file, workspace, '--task', 'A', '--base', 'HEAD')
+    assert (code, attempt['at'], attempt['task']) == (EXIT_OK, 'attempt', 'A')
+    assert attempt['not_applicable'] == ['joined']
+    assert attempt['base'] == attempt['head'] and len(attempt['base']) == 40
+
+    code, joined = _gate_json(
+        series_file, workspace, '--at', 'integration', '--members', 'B,A', '--members', 'B',
+        '--base', 'HEAD',
+    )  # fmt: skip
+    assert (code, joined['at'], joined['members']) == (EXIT_OK, 'integration', ['A', 'B'])
+    assert [check['name'] for check in joined['checks']] == ['scope', 'joined']
+
+
+@pytest.mark.parametrize(
+    ('args', 'named'),
+    [
+        (('--task', 'A'), '--base'),
+        (('--base', 'HEAD'), '--task'),
+        (('--at', 'landing'), 'landing'),
+        (('--at', ''), 'judging point'),
+        (('--task', 'A', '--base', 'nothing'), 'nothing'),
+        (('--at', 'integration', '--members', ' , ', '--base', 'HEAD'), '--members'),
+        (('--at', 'integration', '--members', '', '--base', 'HEAD'), '--members'),
+        (('--at', 'integration', '--task', 'A', '--base', 'HEAD'), '--task'),
+        (('--task', 'Z', '--base', 'HEAD'), "'Z'"),
+    ],
+)
+def test_gate_refuses_a_task_argument_with_the_usage_code(
+    tmp_path: Path, args: tuple[str, ...], named: str
+) -> None:
+    series_file, workspace = _judged_file(tmp_path)
+
+    code, envelope = _gate_json(series_file, workspace, *args)
+
+    assert (code, envelope['outcome'], envelope['exit_code']) == (EXIT_USAGE, 'usage', EXIT_USAGE)
+    assert envelope['error_kind'] == 'spec'
+    assert named in envelope['error']
+
+
+def test_validate_accepts_a_file_whose_checks_declare_reads(tmp_path: Path) -> None:
+    """The run refuses such a file in its own pre-flight, which ``validate`` does not share."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it', encoding='utf-8')
+    series_file = tmp_path / 'series.toml'
+    text = _series_toml(prompts, outputs).replace(
+        'run = "python -c pass"', 'run = "git log ${CONVOY_BASE}"\nreads = ["history"]'
+    )
+    series_file.write_text('convoy_schema = 1\n' + text, encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_OK, result.output

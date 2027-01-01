@@ -19,6 +19,7 @@ from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
+    ATTEMPT,
     Check,
     GateSpec,
     Series,
@@ -572,8 +573,9 @@ def gate(
             help=(
                 'Run the checks a PR carrying this phase tag would be gated on — the '
                 'unscoped checks plus the ones scoped to it. Repeatable: the tags union, '
-                'and a tag no blocking check covers is refused. '
-                'Without it and without --check, the whole gate runs. A tag that no check '
+                'and a tag no blocking check covers is refused, at the judging point asked. '
+                'Without it and without --check, every check of the judging point runs, or of '
+                'the tasks named. A tag that no check '
                 'declares, nor [[prs]] in a file with phases_from, is refused (usage), not '
                 'silently narrowed to a green.'
             ),
@@ -587,9 +589,60 @@ def gate(
             help=(
                 'Run only the check of this name. Repeatable; the named checks run in '
                 'the order the file declares them, each once, and the envelope says '
-                'partial. A name no check has, or --check with --phase, is refused '
-                '(usage).'
+                'partial. A name no check has, --check with --phase, or a check that gates '
+                'none of the tasks named, is refused (usage).'
             ),
+        ),
+    ] = None,
+    at: Annotated[
+        str,
+        typer.Option(
+            '--at',
+            metavar='attempt|integration',
+            help=(
+                "The judging point: attempt, a task's own tree, or integration, the tree that "
+                'results from joining the task to the base. A check whose judged_at names the '
+                'other point is not run, and the envelope lists it in not_applicable.'
+            ),
+        ),
+    ] = ATTEMPT,
+    task: Annotated[
+        str | None,
+        typer.Option(
+            '--task',
+            metavar='ID',
+            help=(
+                'At attempt: judge this [[prs]] table, by the checks that gate its phase, which '
+                '--phase or --check may narrow. One that no blocking check gates is refused '
+                '(usage), unless it states ungated.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    members: Annotated[
+        list[str] | None,
+        typer.Option(
+            '--members',
+            metavar='IDS',
+            help=(
+                'At integration: the [[prs]] ids of the tasks joined so far and the one being '
+                'joined, separated by commas. Repeatable. The checks that gate any of them run, '
+                'and each task is held to the rule --task has.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            '--base',
+            metavar='COMMIT',
+            help=(
+                'The base commit, as git resolves it. A check that declares reads is given it '
+                'as CONVOY_BASE, and the task or tasks as CONVOY_TASK or CONVOY_MEMBER_TASKS; '
+                'without what it needs the gate is refused (usage).'
+            ),
+            show_default=False,
         ),
     ] = None,
     json_summary: Annotated[
@@ -692,6 +745,14 @@ def gate(
     gate. The envelope then says ``partial: true``, and plain output says so on stderr:
     ``outcome`` and the exit code speak only for the checks that ran.
 
+    A gate judges at one point, ``--at attempt`` (the default) or ``--at integration``: a check
+    whose ``judged_at`` names the other one is not run and is listed in ``not_applicable``.
+    ``--task`` at attempt, or ``--members`` at integration, judges tasks of ``[[prs]]``: the
+    checks that gate their phases run, and a task that no blocking check of the point gates is
+    refused (usage) unless it states ``ungated``. ``--phase`` or ``--check`` narrow that scope;
+    a check named that gates none of the tasks is refused. A check that declares ``reads`` needs
+    ``--base`` and the task or tasks of the point.
+
     Per-check narration goes to stderr; stdout carries the outcome word (``completed`` /
     ``blocked``), or exactly one JSON object under ``--json`` — on the usage paths too,
     where the object is the same usage envelope the MCP tool returns. Exit codes are
@@ -783,6 +844,10 @@ def gate(
             target,
             phases,
             names=tuple(check or ()),
+            at=at,
+            task=task,
+            members=None if not members else _ids(members),
+            base=base,
             recorder=recorder,
             tree_facts=True,
             turn=slots.turn,
@@ -817,6 +882,11 @@ def gate(
     else:
         typer.echo('blocked' if outcome.verdict.blocking_red else 'completed')
     raise typer.Exit(outcome.exit_code)
+
+
+def _ids(values: Sequence[str]) -> tuple[str, ...]:
+    """The ids of each value of an option that takes a list separated by commas."""
+    return tuple(part for value in values for each in value.split(',') if (part := each.strip()))
 
 
 def _verify_usage_exit(exc: Exception, json_summary: bool, series_id: str | None) -> typer.Exit:
@@ -1395,7 +1465,10 @@ def hook() -> None:
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
     shown to the orchestrator, its cue to dispatch a fix subagent. When no blocking red is of
     class ``product``, neither leg asks for a fix: each names the reds, their classes and who
-    acts, and a stop that is let through so is logged ``not_judged``. Nothing happens
+    acts, and a stop that is let through so is logged ``not_judged``. The hook judges at
+    ``attempt`` and has no base or task to give, so it does not run a check judged at
+    ``integration`` or one that declares ``reads``; when that leaves no blocking check it logs
+    ``not_judged`` and exits 0. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
     upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
     ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this
