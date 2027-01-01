@@ -1881,6 +1881,22 @@ as `not_judged`. The verdict still blocks. [review: 2026-12 reading of CONV-B103
 
 **Effort** S · **Source** [review]
 
+### CONV-B106 — `convoy validate` judges a gate file that gains `[[prs]]` for `--task` as a broken series.
+
+**Cause / evidence.** A gate-only file that adds `[[prs]]` tables, so that `convoy gate --task` can
+name its tasks, is no longer gate-shaped to `validate`, which answers exit 3,
+`missing required section [branches]`, while `convoy gate` runs the file. A file whose check carries
+`phases_from` was already judged so. [review: 2026-12 reading of CONV-B104]
+
+**Change.** None yet. The question: what tells a series that lost a section from a gate file that
+has tasks?
+
+**Done when.** The question is answered, and `validate` and the serving document follow it.
+
+**Status.** Open question; nothing built.
+
+**Effort** S · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
