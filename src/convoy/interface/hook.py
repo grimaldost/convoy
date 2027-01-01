@@ -68,14 +68,16 @@ same stdin. Invoked directly, ``convoy hook`` still decides every case as descri
 
 Firings take turns, twice over. A firing that runs a gate first waits for a slot of the
 machine, where one gate runs at a time unless its settings say otherwise
-(``convoy.interface.gate_slot``); when that wait ends without one it runs its gate anyway.
+(``convoy.interface.gate_slot``), or takes none when its ``hook_waits_for_slot`` is false.
 Then it takes the judge lock of the tree, always in that order: several subagents stopping at
 once each fire the judge, and two suites running in one tree share its caches and build
 output. It holds ``.convoy/judge.lock`` from just before the gate until its log line is
-written; another waits up to :data:`JUDGE_WAIT_SECONDS`, then gives up loudly (exit 2,
-recorded as ``busy``). On the retry a lock still held lets the subagent stop, recorded as
+written; another waits up to :data:`JUDGE_WAIT_SECONDS`. A firing whose wait for either ends
+runs no check and gives up loudly (exit 2, recorded as ``busy``, with ``waited_for`` saying
+which). On the retry a wait that ends so again lets the subagent stop, recorded as
 ``not_judged``, as is a retry whose blocking reds are none of them ``product``: stops the
-judge lets through without a verdict, which the messenger tells the orchestrator of.
+judge lets through without a verdict, which the messenger tells the orchestrator of. A queue of
+slots that cannot be used is no wait that ended: the gate then runs without a slot.
 
 A hook judges at ``attempt`` and has no base and no task to give, so a check judged at
 ``integration`` and one that declares ``reads`` are outside its scope: it lists them in the
@@ -91,13 +93,12 @@ that the judge lock is left ``gate_service.JUDGE_MIN_WAIT_SECONDS``, or half whe
 twice as much, and the slot gets the rest. So a gate at the full budget
 (``gate_service.GATE_BUDGET_SECONDS``, which the scaffold fits and ``convoy validate`` warns past
 for a gate-only file) with five checks waits about a minute and a half for a slot, and one whose
-worst case fills the timeout does not wait at all. The checks and their repeats draw on the same
-deadline, the timeout less the margin
-counted from the start of the firing: a plan counts each check once, and a repeat starts only
-when it and the checks still to run fit before the deadline, with the time to end each of them.
-The judge lock orders judges. It does not make concurrent
-writers safe: subagents that edit one tree at the same time need a tree each (a worktree per
-agent), because each gate judges whatever the others have half-written.
+worst case fills the timeout takes only what is free at its first look. The checks and their repeats
+draw on the same deadline, the timeout less the margin counted from the start of the firing: a plan
+counts each check once, and a repeat starts only when it and the checks still to run fit before the
+deadline, with the time to end each of them. The judge lock orders judges. It does not make
+concurrent writers safe: subagents that edit one tree at the same time need a tree each (a worktree
+per agent), because each gate judges whatever the others have half-written.
 
 Attestation: one JSON line per firing is appended to ``.convoy/hook.log`` under the
 project root, or a worktree's anchor (the scaffold gitignores it): the leg, the event, the
@@ -124,7 +125,7 @@ from typing import Any, Protocol
 
 from convoy import __version__
 from convoy.core.advisory import Advisory
-from convoy.core.gate import PRODUCT, SEAL, GateUsageError, repair_brief, role_of
+from convoy.core.gate import CAP, PRODUCT, SEAL, SILENT, GateUsageError, repair_brief, role_of
 from convoy.core.spec import GateSpec, SpecError
 from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
@@ -148,7 +149,7 @@ from convoy.interface.gate_service import (
     trust_hint,
     working_tree_of,
 )
-from convoy.interface.gate_slot import Turn
+from convoy.interface.gate_slot import NoSlotError, Turn
 from convoy.interface.proc import (
     TEXT_ENCODING,
     TEXT_ERRORS,
@@ -478,7 +479,7 @@ class Waits(Protocol):
     """What a firing waits for just before its gate runs, in the order of the methods."""
 
     def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
-        """A slot of the machine, held while the gate runs."""
+        """A slot of the machine, held while the gate runs; ``NoSlotError`` when none came free."""
         ...
 
     def judge(self, spec: GateSpec, lock: Path) -> None:
@@ -524,7 +525,8 @@ class _FiringWaits:
 
     def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
         longest = slot_wait_seconds(self._spare(spec))
-        return machine_slots(self._env).turn(spec.id, workspace, longest=longest)
+        slots = machine_slots(self._env, hook=True)
+        return slots.turn(spec.id, workspace, longest=longest, only_with_a_slot=True)
 
     def judge(self, spec: GateSpec, lock: Path) -> None:
         self._held.enter_context(
@@ -591,9 +593,9 @@ def _gate(
 
     The waits come after every refusal of the gate. Its wall-clock begins once both are over, and
     is 0 for a gate that did not come that far.
-    A judge lock another firing still holds when the wait runs out is answered like a gate
-    that could not run, but recorded as ``busy``, not ``usage``: nothing is wrong with the
-    spec or the tree, another firing was gating it. A gate that a hook's scope leaves with no
+    A slot or a judge lock that another gate still holds when the wait runs out is answered like
+    a gate that could not run, but recorded as ``busy``, not ``usage``: nothing is wrong with the
+    spec or the tree (:func:`_busy`). A gate that a hook's scope leaves with no
     blocking check runs nothing and waits for nothing (:func:`_nothing_to_judge`).
     """
     spec_path, workspace = tree.spec, tree.workspace
@@ -621,17 +623,28 @@ def _gate(
         outcome = run_gate(spec, workspace, phases, hook=True, turn=turn, deadline=waits.deadline())
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError) as exc:
         return _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+    except NoSlotError as exc:
+        granted = Turn(advisories=exc.advisories)
+        answer = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+        return _busy(answer, spec, 'slot', 'no slot of the machine came free')
     except JudgeBusyError as exc:
-        # Another firing kept the tree for the whole wait: none of the checks ran.
-        result = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
-        if result.record is not None:
-            why = 'another firing held the judge lock of the tree'
-            result.record.update(
-                outcome='busy',
-                left_out=[{'name': check.name, 'reason': why} for check in spec.checks],
-            )
-        return result
+        answer = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+        return _busy(answer, spec, 'tree', 'another firing held the judge lock of the tree')
     return outcome, gate_ms(), spec
+
+
+def _busy(answer: HookResult, spec: GateSpec, waited_for: str, why: str) -> HookResult:
+    """*answer*, that of a firing whose wait ended, so that none of its checks ran.
+
+    *waited_for* is what it did not get, ``slot`` or ``tree``.
+    """
+    if answer.record is not None:
+        answer.record.update(
+            outcome='busy',
+            waited_for=waited_for,
+            left_out=[{'name': check.name, 'reason': why} for check in spec.checks],
+        )
+    return answer
 
 
 def _nothing_to_judge(
@@ -706,11 +719,12 @@ def _verdict_record(
     verdict = outcome.verdict
     results = verdict.results
     passed = sum(1 for result in results if result.passed)
-    # Each of the two keys is said of every check that ran or of none: a firing whose checks pin
-    # no file, or set no variable, keeps the line it always had. Of a variable the name alone,
-    # never the value.
+    # Each of these keys is said of every check that ran or of none: a firing whose checks pin
+    # no file, set no variable and pass no limit keeps the line it always had. Of a variable the
+    # name alone, never the value.
     pinned = any(result.check.pins for result in results)
     sets_env = any(result.check.env for result in results)
+    ended = any(result.outcome_class in (CAP, SILENT) for result in results)
     return _record(
         payload,
         outcome='blocked' if verdict.blocking_red else 'completed',
@@ -728,6 +742,7 @@ def _verdict_record(
                 'exit_code': result.exit_code,
                 'timed_out': result.timed_out,
                 'class': result.outcome_class,
+                **({'killed_by': result.killed_by, 'survivor': result.survivor} if ended else {}),
                 **({'pin_failed': result.pin_failed} if pinned else {}),
                 'detail': result.detail,
                 **({'env_names': sorted(result.check.env)} if sets_env else {}),
@@ -806,19 +821,22 @@ def _decide_stop(
             return gated
         if retry:
             # The gate could not run on the retry either; the subagent cannot act on
-            # that (it cannot edit its brief or the spec, or free another firing's lock),
-            # so it may stop. Recorded, and a busy tree as a stop that was not judged: it
+            # that (it cannot edit its brief or the spec, or free another gate's slot or lock),
+            # so it may stop. Recorded, and a wait that ended as a stop that was not judged: it
             # carries no verdict, and the messenger tells the orchestrator of it.
             record = dict(gated.record or {})
             if record.get('outcome') == 'busy':
                 record['outcome'] = 'not_judged'
-                record['reason'] = 'judge lock still held on the retry; the subagent stops ungated'
+                still = 'judge lock still held on the retry'
+                if record.get('waited_for') == 'slot':
+                    still = f'no slot of the machine on the retry either: {record.get("error")}'
+                record['reason'] = f'{still}; the subagent stops ungated'
             else:
                 record['reason'] = 'gate could not run on the retry; the subagent may stop'
             return HookResult(HOOK_EXIT_SILENT, '', record)
         if (gated.record or {}).get('outcome') == 'busy':
-            # Waiting is all the subagent can do about another firing's lock, and its next
-            # stop is the retry: it gates again, or stops ungated if the lock is still held.
+            # Waiting is all the subagent can do about another gate, and its next stop is the
+            # retry: it gates again, or stops ungated if what it waits for is still held.
             return replace(gated, stderr=gated.stderr.rstrip('\n') + '; stopping again retries\n')
         return gated
     outcome, gate_ms, spec = gated
@@ -916,6 +934,8 @@ def _decide_dispatch(
             return HookResult(HOOK_EXIT_SILENT, '', record)
         if judged['outcome'] == 'not_judged':
             record['reason'] = judged.get('reason')
+            if 'waited_for' in judged:
+                record['waited_for'] = judged['waited_for']
             who = f'subagent {agent_id}' if agent_id else 'the subagent'
             return HookResult(
                 HOOK_EXIT_FEEDBACK,
@@ -1210,9 +1230,9 @@ def run_hook(raw: bytes, env: Mapping[str, str]) -> int:
 
     A firing that runs a gate waits for a slot of the machine, holds it while the gate runs,
     and holds the tree's judge lock from just before the gate until its log line is written,
-    so two firings never gate one tree at once. One that waits out :func:`slot_wait_seconds`
-    runs its gate without a slot. One that waits out :func:`judge_wait_seconds` is answered as
-    a gate that could not run, recorded as ``busy`` (on the judge's retry, as ``not_judged``).
+    so two firings never gate one tree at once. One that waits out :func:`slot_wait_seconds`, or
+    then :func:`judge_wait_seconds`, is answered as a gate that could not run, recorded as
+    ``busy`` (on the judge's retry, as ``not_judged``).
     """
     payload = parse_event(raw)
     if isinstance(payload, str):

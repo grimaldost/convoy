@@ -29,7 +29,7 @@ import convoy.interface.cli as cli
 import convoy.interface.gate_scaffold as gate_scaffold
 import convoy.interface.hook as hook_module
 from convoy import __version__
-from convoy.core.spec import DEFAULT_GATE_TIMEOUT_SECONDS, Check
+from convoy.core.spec import DEFAULT_GATE_TIMEOUT_SECONDS, Check, load_gate_spec
 from convoy.interface import gate_slot
 from convoy.interface.gate_scaffold import Toolchain, scaffold_gate
 from convoy.interface.gate_service import (
@@ -1023,6 +1023,19 @@ def _another_gate(env: dict[str, str]) -> AbstractContextManager[Turn]:
     return machine_slots({'CONVOY_HOME': env['CONVOY_HOME']}).turn('another', Path('/another'))
 
 
+def _without_waiting_for_a_slot(env: dict[str, str]) -> None:
+    """Let the gates of the hook run beside the one that holds the slot."""
+    home = Path(env['CONVOY_HOME'])
+    home.mkdir(exist_ok=True)
+    (home / 'machine.toml').write_text('[gate]\nhook_waits_for_slot = false\n', encoding='utf-8')
+
+
+def _of_the_slots(line: dict[str, Any]) -> list[str]:
+    """What *line* says of the slots, but that this machine has no folder for them."""
+    told = [advisory['message'] for advisory in line['advisories']]
+    return [message for message in told if 'convoy machine init' not in message]
+
+
 def _probe_the_gate(monkeypatch: pytest.MonkeyPatch) -> _GateProbe:
     probe = _GateProbe()
     real_run_gate = hook_module.run_gate
@@ -1072,16 +1085,17 @@ def _fire_in_thread(
     return thread
 
 
-@pytest.mark.parametrize('slot_held', [False, True], ids=['two slots', 'no slot to have'])
+@pytest.mark.parametrize('slot_held', [False, True], ids=['two slots', 'no slot asked for'])
 def test_two_judges_in_one_tree_take_turns_and_the_log_stays_whole(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slot_held: bool
 ) -> None:
-    """The judge lock orders them where the slot does not, also when neither got a slot."""
+    """The judge lock orders them where the slot does not, also when neither takes a slot."""
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
     env = _two_slots(_env_trusting(tmp_path, root))
     if slot_held:
-        env |= {'CONVOY_GATE_SLOTS': '1', 'CONVOY_GATE_WAIT_SECONDS': '0'}
+        env |= {'CONVOY_GATE_SLOTS': '1'}
+        _without_waiting_for_a_slot(env)
     clock = script_the_lock_clock(monkeypatch)
     probe = _probe_the_gate(monkeypatch)
     # Whichever firing finds the lock taken lets the other one finish while it waits.
@@ -1276,6 +1290,7 @@ def test_two_hook_processes_in_one_tree_are_both_judged_while_another_gate_has_t
         runs = Path(env['CONVOY_HOME']).glob('gate-slots/*/run-*')
         return len(list(runs)) == 3 and inside.exists()
 
+    _without_waiting_for_a_slot(env)
     firings: list[subprocess.Popen[bytes]] = []
     with _another_gate(env):
         try:
@@ -1288,7 +1303,7 @@ def test_two_hook_processes_in_one_tree_are_both_judged_while_another_gate_has_t
                         stdin=stdin,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
-                        env={**os.environ, **env, 'CONVOY_GATE_WAIT_SECONDS': '1'},
+                        env={**os.environ, **env},
                     )
                 firings.append(firing)
             # So one is in its check, which stays, and the other has only the tree to wait for.
@@ -1518,7 +1533,7 @@ def test_a_firing_waits_for_the_slot_without_the_judge_lock_and_logs_the_wait(
     assert line['outcome'] == 'completed'
     assert line['waited_s'] == pytest.approx(clock.now)
     assert line['gate_ms'] == 0, 'the time of the gate has the wait in it'
-    assert line['advisories'] == []
+    assert _of_the_slots(line) == []
 
 
 # What the queue holds while a check runs, and what the check was told of its gate.
@@ -1548,20 +1563,168 @@ def test_a_firing_holds_its_slot_while_its_checks_run(tmp_path: Path) -> None:
     assert runs == [told], 'a gate the check starts could not know the one around it'
 
 
-def test_a_firing_whose_slot_wait_passes_is_judged_without_a_slot(
+def test_a_firing_whose_slot_wait_passes_ends_busy_and_runs_nothing(
+    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, ran = tmp_path / 'proj', tmp_path / 'ran'
+    _project(root, _check('marks', f'echo yes> "{ran}"'))
+    env = _env_trusting(tmp_path, root)
+    with _another_gate(env):
+        code = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+    assert code == HOOK_EXIT_FEEDBACK
+    longest = _plan([300])[0]
+    said = capsys.readouterr().err
+    assert f'waited {longest:.1f} s and no slot came free' in said
+    assert said.endswith('; stopping again retries\n')
+    assert clock.now == pytest.approx(longest)
+    (line,) = _log_lines(root)
+    assert (line['outcome'], line['waited_s'], line['gate_ms']) == ('busy', None, 0)
+    assert (line['waited_for'], line['exit_code']) == ('slot', HOOK_EXIT_FEEDBACK)
+    assert f'{longest:.1f} s' in line['error']
+    assert line['left_out'] == [{'name': 'marks', 'reason': 'no slot of the machine came free'}]
+    assert not ran.exists()
+
+
+def test_a_subagent_stopped_twice_while_another_project_holds_the_slot_is_not_judged(
+    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The second time it may stop, and the orchestrator is told that nobody judged it."""
+    root, other = tmp_path / 'proj', tmp_path / 'other'
+    _project(root, _check('ok', _OK))
+    other.mkdir()
+    env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_WAIT_SECONDS': '3'}
+    with machine_slots({'CONVOY_HOME': env['CONVOY_HOME']}).turn('of another project', other):
+        first = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+        retry = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
+    assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
+    busy, let_go = _log_lines(root)
+    assert (busy['outcome'], let_go['outcome']) == ('busy', 'not_judged')
+    assert let_go['reason'] == (
+        'no slot of the machine on the retry either: waited 3.0 s and no slot came free; '
+        'the subagent stops ungated'
+    )
+    # Told apart from a hook that had nothing to judge, and from one whose tree was held.
+    assert let_go['waited_for'] == 'slot' and 'nothing_left' not in let_go
+    assert let_go['left_out'] == [{'name': 'ok', 'reason': 'no slot of the machine came free'}]
+    assert 'checks' not in let_go
+
+    capsys.readouterr()
+    told = run_hook(
+        json.dumps(
+            _payload(
+                root,
+                session_id=let_go['session_id'],
+                tool_response={'agentId': 'agent-a'},
+            )
+        ).encode(),
+        env,
+    )
+    assert told == HOOK_EXIT_FEEDBACK
+    assert 'not judged' in (said := capsys.readouterr().err) and 'no slot' in said
+    message = _log_lines(root)[-1]
+    assert (message['leg'], message['outcome']) == ('messenger', 'not_judged')
+    assert message['waited_for'] == 'slot'
+
+
+def test_a_messenger_whose_own_gate_gets_no_slot_says_so(
     tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / 'proj'
     _project(root, _check('ok', _OK))
-    env = _env_trusting(tmp_path, root)
+    env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_WAIT_SECONDS': '0'}
     with _another_gate(env):
+        code = run_hook(json.dumps(_payload(root)).encode(), env)
+    assert code == HOOK_EXIT_FEEDBACK
+    assert 'no slot came free' in capsys.readouterr().err
+    assert _log_lines(root)[0]['outcome'] == 'busy'
+
+
+def test_a_firing_that_does_not_wait_for_the_slot_runs_beside_its_holder_and_says_so(
+    tmp_path: Path, clock: LockClock
+) -> None:
+    root, seen = tmp_path / 'proj', tmp_path / 'seen'
+    told = 'import os, sys; open(sys.argv[1], "w").write(os.environ["CONVOY_GATE_RUN"])'
+    script = tmp_path / 'told.py'
+    script.write_text(told, encoding='utf-8')
+    _project(root, _check('told', f'"{sys.executable}" "{script}" "{seen}"'))
+    env = _env_trusting(tmp_path, root)
+    _without_waiting_for_a_slot(env)
+    with _another_gate(env):
+        assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    assert clock.sleeps == []
+    (line,) = _log_lines(root)
+    assert (line['outcome'], line['waited_s']) == ('completed', None)
+    [message] = [advisory['message'] for advisory in line['advisories']]
+    assert 'hook_waits_for_slot' in message and 'without a slot' in message
+    assert Path(seen.read_text('utf-8')).name.startswith('run-'), 'it did not announce itself'
+
+
+def test_a_queue_that_cannot_be_used_does_not_stop_a_firing(tmp_path: Path) -> None:
+    """A fault of it is no wait that ended: the gate runs, and the log says that it had no slot."""
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    (Path(env['CONVOY_HOME']) / 'gate-slots').write_text('a file', encoding='utf-8')
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    (line,) = _log_lines(root)
+    assert (line['outcome'], line['waited_s']) == ('completed', None)
+    [message] = _of_the_slots(line)
+    assert 'no slot can be managed' in message
+
+
+def test_a_gate_at_the_budget_waits_for_a_slot_that_is_held_for_a_short_time(
+    tmp_path: Path, clock: LockClock
+) -> None:
+    root = tmp_path / 'proj'
+    checks = [_check(f'c{number}', _OK) for number in range(5)]
+    spec = _project(root, *checks)
+    assert load_gate_spec(spec.read_text('utf-8')).worst_case_seconds == GATE_BUDGET_SECONDS
+    env = _env_trusting(tmp_path, root)
+    with ExitStack() as other:
+        other.enter_context(_another_gate(env))
+
+        def release() -> None:
+            if clock.now >= 20:
+                other.close()
+            else:
+                clock.on_first_sleep = release
+
+        clock.on_first_sleep = release
         code = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
     assert code == HOOK_EXIT_SILENT
-    assert capsys.readouterr().err == ''
-    assert clock.now == pytest.approx(_plan([300])[0])
     (line,) = _log_lines(root)
-    assert (line['outcome'], line['waited_s'], line['gate_ms']) == ('completed', None, 0)
-    assert [advisory['kind'] for advisory in line['advisories']] == ['slot']
+    assert line['outcome'] == 'completed'
+    assert line['waited_s'] == pytest.approx(20, abs=1)
+
+
+def test_a_firing_with_no_time_to_wait_takes_a_slot_that_is_free(
+    tmp_path: Path, clock: LockClock
+) -> None:
+    root = tmp_path / 'proj'
+    limit = f'timeout_seconds = {hook_module.HOOK_TIMEOUT_SECONDS}\n'
+    _project(root, _check('long', _OK) + limit)
+    env = _env_trusting(tmp_path, root)
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    with _another_gate(env):
+        assert run_hook(_writer_stop(tmp_path, root, 'agent-b'), env) == HOOK_EXIT_FEEDBACK
+    free, held = _log_lines(root)
+    assert (free['outcome'], free['waited_s']) == ('completed', 0)
+    assert (held['outcome'], clock.sleeps) == ('busy', [])
+
+
+def test_the_log_says_what_ended_a_check_at_its_limit(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    hang = f'"{sys.executable}" -c "import time; time.sleep(120)"'
+    limits = '[gate]\nrepeat_after_kill = 0\n'
+    spec = _project(root, _check('hang', hang) + 'silence_seconds = 1\n', _check('ok', _OK))
+    spec.write_text('convoy_schema = 1\n' + spec.read_text('utf-8') + limits, encoding='utf-8')
+    env = _env_trusting(tmp_path, root)
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_FEEDBACK
+    hang_line, ok_line = _log_lines(root)[0]['checks']
+    assert (hang_line['class'], hang_line['timed_out']) == ('silent', False)
+    assert hang_line['killed_by'] in ('job object', 'control group', 'process group')
+    assert hang_line['survivor'] is not True
+    assert (ok_line['killed_by'], ok_line['survivor']) == (None, None)
 
 
 def test_the_plan_counts_every_check_of_the_file_also_those_a_marker_leaves_out(
@@ -1574,9 +1737,9 @@ def test_the_plan_counts_every_check_of_the_file_also_those_a_marker_leaves_out(
     transcript = _transcript(tmp_path / 'a.jsonl', 'Build it. [convoy-phase: core]', 'Edit')
     with _another_gate(env):
         code = run_hook(json.dumps(_stop_payload(root, transcript)).encode(), env)
-    assert code == HOOK_EXIT_SILENT
+    assert code == HOOK_EXIT_FEEDBACK
     (line,) = _log_lines(root)
-    assert line['counts']['selected'] == 1
+    assert line['phases'] == ['core']
     assert clock.now == pytest.approx(_plan([300] * 5)[0])
 
 
@@ -1585,24 +1748,34 @@ def test_a_firing_waits_no_longer_than_the_machine_says(tmp_path: Path, clock: L
     _project(root, _check('ok', _OK))
     env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_WAIT_SECONDS': '3'}
     with _another_gate(env):
-        assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+        assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_FEEDBACK
     assert clock.now == pytest.approx(3)
 
 
 def test_the_judge_lock_gets_what_the_slot_wait_left(tmp_path: Path, clock: LockClock) -> None:
-    """Both are held to the end: the two waits together stay inside the plan."""
+    """The slot comes free at the last moment: the two waits together stay inside the plan."""
     root = tmp_path / 'proj'
     checks = [_check(f'c{number}', _OK) for number in range(5)]
     _project(root, *checks)
     env = _env_trusting(tmp_path, root)
     lock = root / '.convoy' / hook_module.JUDGE_LOCK_NAME
-    with _another_gate(env), judge_lock(lock, wait_seconds=0, poll_seconds=0.01):
+    slot, judge = _plan([300] * 5)
+    with ExitStack() as other, judge_lock(lock, wait_seconds=0, poll_seconds=0.01):
+        other.enter_context(_another_gate(env))
+
+        def release() -> None:
+            if clock.now >= slot - 1:
+                other.close()
+            else:
+                clock.on_first_sleep = release
+
+        clock.on_first_sleep = release
         code = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
     assert code == HOOK_EXIT_FEEDBACK
-    slot, judge = _plan([300] * 5)
     assert clock.now == pytest.approx(slot + judge, abs=hook_module.JUDGE_POLL_SECONDS)
     (line,) = _log_lines(root)
-    assert (line['outcome'], line['waited_s']) == ('busy', None)
+    assert (line['outcome'], line['waited_for']) == ('busy', 'tree')
+    assert line['waited_s'] == pytest.approx(slot, abs=1)
     assert line['gate_ms'] == 0, 'no gate ran, so the wait for the tree is not its time'
     with _another_gate(env):
         pass  # and the firing that gave up left the queue
@@ -1643,8 +1816,8 @@ def test_a_wrong_machine_file_is_told_in_the_log_alone(
     assert capsys.readouterr().err == ''
     (line,) = _log_lines(root)
     assert line['waited_s'] == 0
-    [advisory] = line['advisories']
-    assert advisory['kind'] == 'slot' and 'slots' in advisory['message']
+    [message] = _of_the_slots(line)
+    assert 'slots = ' not in message and '[gate] slots' in message
 
 
 # --- a worktree-isolated subagent is judged in its own worktree (CONV-B75) -------------------
