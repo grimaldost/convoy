@@ -699,15 +699,16 @@ reads = ["base"]
 - With a `reads` check in scope, each task id given has to be made of ASCII letters, digits,
   `.`, `_`, `/` and `-`, not be empty and not start with `-` or `/`: it is written into a command
   that nothing quotes, where a space, a `^`, a `%`, a `#`, a leading `-` or a leading `/` would
-  change what the check is asked. Any other id is refused, naming the check and the id. A comma is
-  out too, since it separates the ids of `CONVOY_MEMBER_TASKS`. Without a `reads` check an id may
-  be any text.
+  change what the check is asked. A `/` further in, as in `core/api`, is allowed, and a command
+  built into `cmd.exe`, such as `dir`, reads that one as a switch too. Any other id is refused,
+  naming the check and the id. A comma is out too, since it separates the ids of
+  `CONVOY_MEMBER_TASKS`. Without a `reads` check an id may be any text.
 - A load leaves the three braced names in `run` as written, set or not. A `run` that names one of
   the three, in a check that declares no `reads`, is refused at load, in a file with the stamp or
-  without it; in `asset`, `env` or `pins` the braced names are refused. A name counts as
-  `${NAME}` or `$NAME`, in the case written here, and as `%NAME%`, `$env:NAME` or `${env:NAME}`,
-  in any case, since `cmd.exe` and PowerShell on Windows read it so. A variable of your own needs
-  another name.
+  without it; in `asset`, `env` or `pins` the braced names are refused. In a `run`, a name counts
+  as `${NAME}` or `$NAME`, in the case written here, and as `%NAME%`, `$env:NAME` or
+  `${env:NAME}`, in any case, since `cmd.exe` and PowerShell on Windows read it so. A variable of
+  your own needs another name.
 - A value of one of the three in the environment convoy is started with never reaches a check of a
   gate. A check that declares `reads` gets the gate's values over what its file sets; one that does
   not gets what its file sets, and nothing else.

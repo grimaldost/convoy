@@ -1161,7 +1161,8 @@ def _full_commit(workspace: Path, name: str) -> str:
 
 # What the id of a task may be when a command is given it: no shell reads any of these
 # characters as syntax. An id that starts with ``-`` would be read as an option, and one that
-# starts with ``/`` as a switch by a command built into ``cmd.exe``.
+# starts with ``/`` as a switch by a command built into ``cmd.exe``. A ``/`` further in is allowed,
+# for ids such as ``core/api``, though such a command reads that one as a switch too.
 _WRITABLE_ID = re.compile('[A-Za-z0-9._][A-Za-z0-9._/-]*')
 
 
