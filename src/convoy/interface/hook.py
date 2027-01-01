@@ -84,14 +84,15 @@ blocking check to run, it refuses nothing: it writes a ``not_judged`` line and l
 stop, and the messenger says nothing of it.
 
 Both waits come out of one time plan. A firing may wait only for what the hook timeout leaves
-after the margin, the sum of the limits of every check of the file, also when a marker scopes
-the gate, the time it takes to end each of them when it passes its limit, and the time already
-spent (:func:`time_to_spare`). Of that the judge lock is left
-``gate_service.JUDGE_MIN_WAIT_SECONDS``, or half when there is not twice as much, and the slot
-gets the rest. So a gate at the full budget (``gate_service.GATE_BUDGET_SECONDS``, which the
-scaffold fits and ``convoy validate`` warns past for a gate-only file) with five checks waits
-about a minute and a half for a slot, and one whose worst case fills the timeout does not wait
-at all. The checks and their repeats draw on the same deadline, the timeout less the margin
+after the margin, the sum of the limits of every check of the file that a hook may run (judged
+at ``attempt``, with no ``reads``), also when a marker scopes the gate, the time it takes to end
+each of them when it passes its limit, and the time already spent (:func:`time_to_spare`). Of
+that the judge lock is left ``gate_service.JUDGE_MIN_WAIT_SECONDS``, or half when there is not
+twice as much, and the slot gets the rest. So a gate at the full budget
+(``gate_service.GATE_BUDGET_SECONDS``, which the scaffold fits and ``convoy validate`` warns past
+for a gate-only file) with five checks waits about a minute and a half for a slot, and one whose
+worst case fills the timeout does not wait at all. The checks and their repeats draw on the same
+deadline, the timeout less the margin
 counted from the start of the firing: a plan counts each check once, and a repeat starts only
 when it and the checks still to run fit before the deadline, with the time to end each of them.
 The judge lock orders judges. It does not make concurrent
@@ -136,6 +137,7 @@ from convoy.interface.gate_service import (
     gated_tree,
     git_layout,
     has_own_entry,
+    hook_plan,
     hook_selection,
     judged_target,
     load_gate_spec_file,
@@ -442,7 +444,9 @@ def visiting_lock_path(log: Path, workspace: Path) -> Path:
 
 
 def time_to_spare(worst_case: float, checks: int, spent: float = 0.0) -> float:
-    """How long a firing may wait in all, given its file's worst case and number of *checks*.
+    """How long a firing may wait in all, given the *worst_case* and the number of *checks*.
+
+    Both are of the checks of its file that a hook may run (``gate_service.hook_plan``).
 
     The waits and the gate run one after the other under one hook timeout, and Claude Code
     kills a hook that outlasts it without a word. So this is what the timeout leaves after
@@ -515,7 +519,8 @@ class _FiringWaits:
 
     def _spare(self, spec: GateSpec) -> float:
         spent = time.monotonic() - self._began
-        return time_to_spare(spec.worst_case_seconds, len(spec.checks), spent)
+        planned = hook_plan(spec)
+        return time_to_spare(planned.worst_case_seconds, len(planned.checks), spent)
 
     def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
         longest = slot_wait_seconds(self._spare(spec))

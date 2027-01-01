@@ -121,9 +121,9 @@ TRUSTED_ROOTS_ENV = 'CONVOY_TRUSTED_ROOTS'
 
 # The timeout ``hooks/hooks.json`` declares for both hook events, in seconds. Claude Code kills a
 # hook that outlasts it without a word, and a gate runs its checks one after another, each
-# bounded by its own ``timeout_seconds`` or the spec's — so the sum of those limits must stay
-# under this. The JSON file sits outside the package, so the number lives here and
-# ``tests/test_manifest.py`` pins the two together.
+# bounded by its own ``timeout_seconds`` or the spec's — so the sum of the limits of the checks a
+# hook may run (:func:`hook_can_run`) must stay under this. The JSON file sits outside the
+# package, so the number lives here and ``tests/test_manifest.py`` pins the two together.
 HOOK_TIMEOUT_SECONDS = 1800
 
 # Held back from the hook timeout for the hook's own start-up and its log append, which are
@@ -133,7 +133,8 @@ HOOK_TIMEOUT_SECONDS = 1800
 # ``proc.DRAIN_LIMIT_SECONDS`` past its own limit, which the hook's plan counts for each check.
 HOOK_MARGIN_SECONDS = 30
 
-# How much of the hook timeout a gate's worst case (the sum of its checks' limits) may take:
+# How much of the hook timeout a gate's worst case (the sum of the limits of the checks a hook
+# may run) may take:
 # five checks at the default 300 s, what ``convoy gate --init`` scaffolds for a Python
 # project. The rest holds the margin, the time to end each check that passes its limit, and
 # what that leaves for the two waits of a firing: for a slot of the machine and for another
@@ -1039,6 +1040,20 @@ def select_checks(
     return selected
 
 
+def hook_can_run(check: Check) -> bool:
+    """Whether a hook may run *check*: it judges at ``attempt`` and has nothing to give a
+    ``reads`` check."""
+    return judged_there(check, ATTEMPT) and not check.reads
+
+
+def hook_plan(spec: GateSpec) -> GateSpec:
+    """*spec* with the checks a hook may run alone, which is what its time is planned for.
+
+    Whatever phase a marker names: the plan counts every one of them.
+    """
+    return replace(spec, checks=tuple(filter(hook_can_run, spec.checks)))
+
+
 def hook_selection(
     spec: GateSpec, phases: tuple[str, ...]
 ) -> tuple[tuple[Check, ...], tuple[tuple[str, str], ...]]:
@@ -1058,7 +1073,7 @@ def hook_selection(
             skipped[check.name] = 'declares reads, and a hook has no base or task to give it'
         elif check.name not in chosen:
             skipped[check.name] = f'not a check of phase {", ".join(phases)}'
-    selected = tuple(check for check in spec.checks if check.name not in skipped)
+    selected = tuple(check for check in spec.checks if hook_can_run(check) and check.name in chosen)
     if not any(check.blocking for check in selected):
         for check in selected:
             skipped[check.name] = 'no blocking check is left to judge, so the hook ran none'

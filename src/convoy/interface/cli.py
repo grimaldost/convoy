@@ -52,6 +52,7 @@ from convoy.interface.gate_service import (
     gate_spec_env,
     gate_usage_envelope,
     gated_tree,
+    hook_plan,
     judged_target,
     load_gate_spec_file,
     machine_slots,
@@ -312,7 +313,8 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     One threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into, not
     the bare hook timeout: a gate between the two fits the timeout but leaves a firing that
     finds another gate running little time to wait, or none. How much is the hook's own plan
-    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file. It keeps time to
+    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file that a hook may
+    run (``gate_service.hook_plan``). It keeps time to
     end each check, so many short ones may use it up inside the budget: the other threshold is
     ``_LEAST_WAIT_SECONDS`` of it. ``validate`` asks for a gate-only file alone: a full series gets
     no such warning, also when it is a project's spec.
@@ -321,13 +323,14 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
     argument, is bounded by its checks' own timeouts alone.
     """
-    worst_case = spec.worst_case_seconds
-    spare = time_to_spare(worst_case, len(spec.checks))
+    planned = hook_plan(spec)
+    worst_case, count = planned.worst_case_seconds, len(planned.checks)
+    spare = time_to_spare(worst_case, count)
     over = worst_case > GATE_BUDGET_SECONDS
     if not over and spare >= _LEAST_WAIT_SECONDS:
         return ''
     found = (
-        f'warning: the limits of the {len(spec.checks)} check(s) add up to {worst_case} s, '
+        f'warning: the limits of the {count} check(s) add up to {worst_case} s, '
         f'{"over" if over else "within"} the {GATE_BUDGET_SECONDS} s a gate may use of the '
         f'{HOOK_TIMEOUT_SECONDS} s hook timeout'
     )
@@ -337,7 +340,7 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     if worst_case > HOOK_TIMEOUT_SECONDS:
         consequence = killed
     else:
-        ending = kill_seconds(len(spec.checks))
+        ending = kill_seconds(count)
         consequence = (
             f'the hook needs {HOOK_MARGIN_SECONDS} s for itself and {ending:g} s to end checks '
             'that pass their limit, so '
@@ -1478,7 +1481,7 @@ def hook() -> None:
     the judged tree when it is not the one the agent worked in. A gate that cannot run is
     exit 2 with a one-line reason, and so is a firing that waits out its bound for
     another firing gating the same tree (``.convoy/judge.lock``): up to 600 s, less when
-    the limits of the file's checks need the time. Before that it waits for a slot of the
+    the limits of the checks a hook may run need the time. Before that it waits for a slot of the
     machine, as ``convoy gate`` does but for part of what its timeout leaves, and runs its gate
     without one when none came free. A ``[convoy-phase: <tag>]`` marker in the
     subagent's brief scopes the gate. Every firing appends one JSON line to

@@ -1385,6 +1385,28 @@ def test_a_gate_that_fills_the_hook_timeout_does_not_wait_for_the_lock(
     assert _log_lines(root)[0]['outcome'] == 'busy'
 
 
+@pytest.mark.parametrize(
+    'outside', ["judged_at = 'integration'\n", "reads = ['base']\n"], ids=['joined', 'reads']
+)
+def test_a_check_the_hook_cannot_run_takes_no_time_from_its_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: str
+) -> None:
+    root = tmp_path / 'proj'
+    short = _check('ok', _OK) + 'timeout_seconds = 5\n'
+    long = _check('long', _OK) + f'timeout_seconds = {hook_module.HOOK_TIMEOUT_SECONDS - 20}\n'
+    spec = _project(root, short, long + outside)
+    spec.write_text('convoy_schema = 1\n' + spec.read_text(encoding='utf-8'), encoding='utf-8')
+    env = _env_trusting(tmp_path, root)
+    clock = script_the_lock_clock(monkeypatch)
+
+    with judge_lock(
+        root / '.convoy' / hook_module.JUDGE_LOCK_NAME, wait_seconds=0, poll_seconds=0.01
+    ):
+        run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+
+    assert _judge_polls(clock) > 0, 'the firing did not wait for a gate it had the time for'
+
+
 # --- the gate budget: one threshold for the scaffold, validate and the wait (CONV-B61/B62) ----
 
 
