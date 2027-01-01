@@ -878,6 +878,24 @@ def test_a_check_a_cut_envelope_left_out_or_holds_in_its_lines_is_not_lost() -> 
         assert _only(cover([_A], [_gate(_entry(_A), at=9), gate], _TREE)).state == 'green'
 
 
+_NOT_COMPARED = 'the base and the tasks its results were given were not compared'
+
+
+def test_a_covered_check_that_declares_reads_says_that_its_base_was_not_compared() -> None:
+    reading = replace(_A, reads=('base',))
+    covered = _only(cover([reading], [_gate(_entry(reading))], _TREE))
+    assert covered.state == 'green'
+    assert _NOT_COMPARED in (covered.note or '')
+
+    accepted = cover([reading], [_gate(_entry(reading, False))], _TREE, [_accept(reading)])
+    assert _NOT_COMPARED in (_only(accepted).note or '')
+    assert accepted.outcome == 'accepted'
+
+    red = _only(cover([reading], [_gate(_entry(reading, False))], _TREE))
+    assert _NOT_COMPARED not in (red.note or '')
+    assert _only(cover([_A], [_gate(_entry(_A))], _TREE)).note is None
+
+
 def test_a_check_of_another_judging_point_is_not_lost_from_a_cut_envelope() -> None:
     """The gate did not run it, as it did not run one it left out."""
     other = _cut(10, not_applicable=['a'])

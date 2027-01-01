@@ -553,6 +553,8 @@ def _cover_one(
         notes += _told_contradictions(check.name, left_aside, platforms, decided)
     if state == NEVER_RUN and left_aside:
         notes.append(_told_aside(left_aside))
+    if check.reads and state in (GREEN, ACCEPTED):
+        notes.append('the base and the tasks its results were given were not compared')
     if check.asset and check.asset not in dict(check.pins):
         notes.append(
             f'a later change of the asset {_said(check.asset)} is not noticed, unless the tree '
