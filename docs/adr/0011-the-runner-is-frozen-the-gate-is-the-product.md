@@ -20,9 +20,9 @@ ended with that command's error, recorded no cost, and left the agent alive. The
 2026-12-27 that this defect is excepted too (backlog row CONV-B98), and nothing else.
 
 **Note (2027-01-01).** The owner accepted the wording of the fifth exception under Decision on
-2026-12-27. On 2027-01-01 the owner widened one item of it: the refusal of the three variables the
-gate fills holds, for the form `${NAME}`, in `asset`, `pins`, `env` and the `[env]` table as well
-as for the command, and nothing else.
+2026-12-27. On 2027-01-01 the owner widened one item of it, and nothing else: the refusal of the
+three variables the gate fills, which was for the command alone, holds also for the form `${NAME}`
+in `asset`, `pins`, `env` and the `[env]` table.
 
 ## Context
 

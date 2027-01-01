@@ -699,8 +699,8 @@ reads = ["base"]
 - With a `reads` check in scope, each task id given has to be made of ASCII letters, digits,
   `.`, `_`, `/` and `-`, not be empty and not start with `-` or `/`: it is written into a command
   that nothing quotes, where a space, a `^`, a `%`, a `#`, a leading `-` or a leading `/` would
-  change what the check is asked. A `/` further in, as in `core/api`, is allowed, and a command
-  built into `cmd.exe`, such as `dir`, reads that one as a switch too. Any other id is refused,
+  change what the check is asked. A `/` further in, as in `core/api`, is allowed, and some commands
+  built into `cmd.exe`, such as `dir`, read that one as a switch too. Any other id is refused,
   naming the check and the id. A comma is out too, since it separates the ids of
   `CONVOY_MEMBER_TASKS`. Without a `reads` check an id may be any text.
 - A load leaves the three braced names in `run` as written, set or not. A `run` that names one of
@@ -767,7 +767,8 @@ command, do it in `run`: `env -u NAME command` on POSIX, `set "NAME=" && command
   `set "PATH=C:\tools;%PATH%" && command` on Windows.
 - **Values** are TOML strings without a NUL character. `${CONVOY_*}` expands in them as it
   does in `run`, with the same refusals, an unset name and a variable that carries shell
-  syntax, except that `;`, which separates the folders of a list on Windows, is taken. It
+  syntax, except that `;`, which separates the folders of a list on Windows, is taken, and
+  that the three names the gate fills (see "What a check reads") are refused. It
   reads the environment convoy was started in, never a name that `[env]` sets; a project spec
   has `CONVOY_ORACLES` filled in by the gate, the hook, `verify` and, for a gate-only file,
   `validate` ([03-serving.md](03-serving.md)). `verify`, `status`, `clean`,
