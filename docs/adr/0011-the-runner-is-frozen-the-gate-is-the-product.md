@@ -19,6 +19,11 @@ naming a failure before the start is not.
 ended with that command's error, recorded no cost, and left the agent alive. The owner decided on
 2026-12-27 that this defect is excepted too (backlog row CONV-B98), and nothing else.
 
+**Note (2027-01-01).** The owner accepted the wording of the fifth exception under Decision on
+2026-12-27. On 2027-01-01 the owner widened one item of it: the refusal of the three variables the
+gate fills holds, for the form `${NAME}`, in `asset`, `pins`, `env` and the `[env]` table as well
+as for the command, and nothing else.
+
 ## Context
 
 **1. The gate's measured benefit is the per-PR gate, on one defect class.** CONV-B53 in
@@ -119,8 +124,10 @@ for good. No reason is given beyond the decision itself.
       caller that does; and the value the run writes as `independent_red` counts only the reds of a command that ran
       to its own exit and failed, with the telemetry `schema_version` raised.
     - *Through the gate modules the run shares:* a file that carries the schema stamp is refused for a key convoy does
-      not know; a check whose command names one of the three variables the gate now fills (the task, the tasks joined so
-      far and the base) is refused, since the run has none of them to give; a red carries a class, and the repair brief lists apart the reds that are not the implementer's; a
+      not know; a check that names one of the three variables the gate now fills (the task, the tasks joined so far and
+      the base) in its command, or writes one as `${NAME}` in its `asset`, a path of its `pins` or a value of its `env`,
+      is refused, as is a file that writes one so in a value of its `[env]` table, since the run has none of them to
+      give; a red carries a class, and the repair brief lists apart the reds that are not the implementer's; a
       killed check takes its process tree with it, by the means each system has; a check may state a limit on its
       silence; and a check whose required command is not on the path does not run.
 
