@@ -20,7 +20,8 @@ declares (`core.gate.known_phases`). With the key, a file is refused at load whe
 depends on one it reaches, and, by the gate, when a check lists a tag no `[[prs]]` declares.
 Scoping
 decides *which* checks run and nothing else; everything below applies unchanged to
-whatever is selected.
+whatever is selected. A gate run without a PR also judges at one point and may name its tasks
+("The judging point and the tasks of a gate" below).
 **A blocking check that is red blocks the merge — full stop, and fail-loud**
 (nonzero exit, the PR is not integrated). convoy never emits a green exit over a
 red. That is the whole safety contract, and it holds regardless of anything
@@ -100,6 +101,8 @@ class Check:
     independent: bool = False  # supplied by the author, unreachable by the implementer
     asset: str = ''  # out-of-tree oracle path; isolation verified fail-closed at gate time
     pins: tuple[tuple[str, str], ...] = ()  # (path, SHA-256) of each file the check runs
+    judged_at: str = 'both'  # attempt, integration or both; convoy run ignores it
+    reads: tuple[str, ...] = ()  # base, history, branch: the tree alone does not decide it
 ```
 
 ```python
@@ -198,6 +201,26 @@ process that sent its output elsewhere can survive too, and the `detail` is then
 so a plain timeout does not show that nothing is left. A command that exits while a process it
 started holds its output open has not ended: it is waited for until the limit and then reported
 as timed out.
+
+## The judging point and the tasks of a gate
+
+A gate-only invocation judges at `attempt`, a task's own tree, or at `integration`, the tree that
+results from joining the task to the base. A check says with `judged_at` where it is judged, and
+one of the other point is not applicable: it is named as such and not run. A caller may name the
+task it judges, or the tasks joined, and the gate then runs the checks that gate their phases. The
+rule that keeps a green from hiding a task is per task and per point: each named task needs a
+blocking check judged there, before any other selection narrows, unless its `[[prs]]` table says
+`ungated`, which is the author's statement that none needs to.
+
+A check whose result depends on the base, the history or the branch name says so with `reads`, and
+is handed the base commit and the task or tasks as `CONVOY_BASE`, `CONVOY_TASK` and
+`CONVOY_MEMBER_TASKS` rather than left to work them out from the repository. Those values come
+from the caller alone: one in the environment convoy is started with reaches no check of a gate.
+A hook has none to give, so it judges the other checks and lists this one as not run; when that
+leaves no blocking check, it writes a `not_judged` line and refuses nothing. `convoy run` judges
+on top of the joined state, ignores `judged_at`, and refuses in pre-flight a file with a `reads`
+check. How the selections combine, and every refusal, is in [02-formats.md](02-formats.md),
+"Choosing what a gate runs".
 
 ## Repeats
 
