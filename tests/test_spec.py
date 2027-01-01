@@ -2585,7 +2585,11 @@ def test_a_command_keeps_the_names_the_gate_fills() -> None:
 
 @pytest.mark.parametrize(
     'used',
-    ['${CONVOY_BASE}', '$CONVOY_TASK', '%CONVOY_MEMBER_TASKS%', '${CONVOY_BASE:-HEAD}'],
+    [
+        *('${CONVOY_BASE}', '$CONVOY_TASK', '%CONVOY_MEMBER_TASKS%', '${CONVOY_BASE:-HEAD}'),
+        *('$env:CONVOY_TASK', '${env:CONVOY_TASK}', '$Env:CONVOY_TASK', '$env:convoy_task'),
+        *('${ENV:Convoy_Base}', '%convoy_task%'),
+    ],
 )
 @pytest.mark.parametrize('stamp', [True, False], ids=['stamped', 'unstamped'])
 def test_a_command_that_names_one_of_them_must_declare_reads(used: str, stamp: bool) -> None:
@@ -2593,6 +2597,12 @@ def test_a_command_that_names_one_of_them_must_declare_reads(used: str, stamp: b
 
     with pytest.raises(SpecError, match=r"'c'.*CONVOY_.*reads"):
         load_gate_spec(text, env={'CONVOY_BASE': 'a', 'CONVOY_TASK': 'b'})
+
+
+def test_a_posix_name_in_another_case_is_any_other_variable() -> None:
+    run = 'echo $convoy_base ${env:CONVOY_TASKS}'
+
+    assert load_gate_spec(_judged_gate(run=run), env={}).checks[0].run == run
 
 
 def test_a_name_that_only_begins_like_one_of_them_is_any_other_variable() -> None:

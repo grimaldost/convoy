@@ -86,10 +86,12 @@ MEMBERS_VARIABLE = 'CONVOY_MEMBER_TASKS'
 BASE_VARIABLE = 'CONVOY_BASE'
 GATE_VARIABLES = (TASK_VARIABLE, MEMBERS_VARIABLE, BASE_VARIABLE)
 _GATE_NAME = '(CONVOY_(?:TASK|MEMBER_TASKS|BASE))'
-# One of them as a command names it, for a POSIX shell, PowerShell or ``cmd.exe``, which reads
-# a name in either case.
+# One of them as a command names it: for PowerShell (``$env:``, braced or not) and ``cmd.exe``,
+# which read a name in either case, or for a POSIX shell, which does not.
 _GATE_REFERENCE = re.compile(
-    rf'\$(?:\{{|env:)?{_GATE_NAME}(?![A-Za-z0-9_])|%(?i:{_GATE_NAME})(?=[%:])'
+    rf'(?i:\$\{{?env:{_GATE_NAME})(?![A-Za-z0-9_])'
+    rf'|\$\{{?{_GATE_NAME}(?![A-Za-z0-9_])'
+    rf'|%(?i:{_GATE_NAME})(?=[%:])'
 )
 
 # The newest schema stamp, the top-level ``convoy_schema``, that this engine reads.
@@ -1155,7 +1157,7 @@ def _written_pins(data: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
 
 def gate_variables_in(run: str) -> tuple[str, ...]:
     """The ``GATE_VARIABLES`` that the command *run* names, each once, in order."""
-    found = (match[1] or match[2].upper() for match in _GATE_REFERENCE.finditer(run))
+    found = (next(filter(None, match.groups())).upper() for match in _GATE_REFERENCE.finditer(run))
     return tuple(dict.fromkeys(found))
 
 

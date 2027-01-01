@@ -1909,6 +1909,8 @@ def test_a_reads_check_without_what_it_needs_is_refused(
         ('integration', {'members': ('A',)}, '${CONVOY_TASK}'),
         ('integration', {'members': ('A',)}, '$CONVOY_TASK'),
         ('integration', {'members': ('A',)}, '%CONVOY_TASK%'),
+        ('integration', {'members': ('A',)}, '${env:CONVOY_TASK}'),
+        ('integration', {'members': ('A',)}, '$Env:convoy_task'),
         ('attempt', {'task': 'A'}, '${CONVOY_MEMBER_TASKS}'),
     ],
 )
