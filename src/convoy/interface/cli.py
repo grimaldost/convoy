@@ -8,7 +8,7 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -20,6 +20,7 @@ from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
     ATTEMPT,
+    INTEGRATION,
     Check,
     GateSpec,
     Series,
@@ -751,7 +752,9 @@ def gate(
     ``outcome`` and the exit code speak only for the checks that ran.
 
     A gate judges at one point, ``--at attempt`` (the default) or ``--at integration``: a check
-    whose ``judged_at`` names the other one is not run and is listed in ``not_applicable``.
+    whose ``judged_at`` names the other one is not run and is listed in ``not_applicable``, and
+    one named with ``--check`` is refused (usage). Plain text, and ``--brief``, name on stderr the
+    checks a selection left out and those of the other point, and say when no check ran.
     ``--task`` at attempt, or ``--members`` at integration, judges tasks of ``[[prs]]``: the
     checks that gate their phases run, and a task that no blocking check of the point gates is
     refused (usage) unless it states ``ungated``. ``--phase`` or ``--check`` narrow that scope;
@@ -885,6 +888,9 @@ def gate(
             f"partial run: {len(outcome.selected)} of the file's {len(spec.checks)} check(s) "
             'ran, chosen by name'
         )
+    if brief or not json_summary:
+        for line in _not_run_lines(envelope, narrowed=bool(phases or check or task or members)):
+            say(line)
 
     if brief:
         typer.echo(json.dumps(gate_brief_envelope(outcome)))
@@ -893,6 +899,25 @@ def gate(
     else:
         typer.echo('blocked' if outcome.verdict.blocking_red else 'completed')
     raise typer.Exit(outcome.exit_code)
+
+
+def _not_run_lines(envelope: Mapping[str, Any], *, narrowed: bool) -> list[str]:
+    """What plain output says of the checks of the file that did not run.
+
+    Those a selection left out, when the caller *narrowed* the gate, those of the other judging
+    point, and that none ran at all, each only when there is something to say.
+    """
+    lines = []
+    if narrowed and envelope['left_out']:
+        named = ', '.join(repr(each['name']) for each in envelope['left_out'])
+        lines.append(f'not run, left out by the selection: {named}')
+    if envelope['not_applicable']:
+        other = INTEGRATION if envelope['at'] == ATTEMPT else ATTEMPT
+        named = ', '.join(map(repr, envelope['not_applicable']))
+        lines.append(f'not run, judged at {other}: {named}')
+    if not envelope['counts']['selected']:
+        lines.append('no check ran')
+    return lines
 
 
 def _ids(values: Sequence[str]) -> tuple[str, ...]:
