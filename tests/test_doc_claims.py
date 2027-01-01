@@ -1236,3 +1236,15 @@ def test_the_phases_argument_says_each_tag_is_judged() -> None:
     tools = {tool.name: tool for tool in asyncio.run(build_server().list_tools())}
     described = tools['convoy_gate'].input_schema['properties']['phases']['description']
     assert 'a tag no blocking check covers is refused' in described
+
+
+def test_the_texts_of_validate_say_when_the_values_of_prs_are_read() -> None:
+    command = typer.main.get_command(cli.app).commands['validate']
+    for text in (command.help, cli._validate_gate_only_or_exit.__doc__):
+        flat = ' '.join((text or '').split())
+        assert 'reads the values of ``[[prs]]`` only for ``phases_from`` and for a gate' in flat
+
+
+def test_the_skill_counts_no_firing_with_nothing_left_as_let_through() -> None:
+    flat = ' '.join(_text('skills', 'convoy', 'SKILL.md').split())
+    assert 'count those lines, leaving out the ones with `nothing_left`' in flat

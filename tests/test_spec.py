@@ -482,6 +482,8 @@ def _series(draw: st.DrawFn) -> Series:
             env=draw(_ENV),
             timeout_seconds=draw(st.none() | st.integers(min_value=1, max_value=86_400)),
             pins=draw(_PINS),
+            judged_at=draw(st.sampled_from(['attempt', 'integration', 'both'])),
+            reads=draw(st.just(()) | st.just(('base', 'branch'))),
         )
         for _ in draw(st.lists(st.booleans(), max_size=4))
     )
@@ -508,6 +510,7 @@ def _series(draw: st.DrawFn) -> Series:
                 model=draw(st.none() | _TEXT),
                 tier=draw(st.none() | _TEXT),
                 effort=draw(st.none() | st.sampled_from(sorted(EFFORT_LEVELS))),
+                ungated=draw(st.booleans()),
             )
         )
 
@@ -2499,3 +2502,146 @@ def test_a_gate_that_is_no_table_is_refused() -> None:
     text = 'convoy_schema = 1\ngate = 1\n' + _stamped_gate('').replace('convoy_schema = 1\n', '')
     with pytest.raises(SpecError, match='gate'):
         load_gate_spec(text, env={})
+
+
+# --- the judging point, what a check reads, and tasks no check gates ------------------------
+
+_NEW_CHECK_LINES = ["judged_at = 'integration'\n", "reads = ['base']\n"]
+_TASK_ROW = "[[prs]]\nid = 'A'\nphase = 'core'\n"
+
+
+def _judged_gate(*lines: str, run: str = 'exit 0', tail: str = '', stamp: bool = True) -> str:
+    head = 'convoy_schema = 1\n' if stamp else ''
+    return (
+        f"{head}[series]\nid = 's'\n[[checks]]\nname = 'c'\nrun = {json.dumps(run)}\n"
+        f'blocking = true\n{"".join(lines)}{tail}'
+    )
+
+
+def test_judged_at_and_reads_are_read_with_their_defaults() -> None:
+    plain = load_gate_spec(_judged_gate(), env={}).checks[0]
+    set_ = load_gate_spec(
+        _judged_gate("judged_at = 'attempt'\n", "reads = ['branch', 'base', 'branch']\n"), env={}
+    ).checks[0]
+
+    assert (plain.judged_at, plain.reads) == ('both', ())
+    assert (set_.judged_at, set_.reads) == ('attempt', ('branch', 'base'))
+
+
+@pytest.mark.parametrize(
+    ('line', 'key'),
+    [
+        ("judged_at = 'landing'\n", 'judged_at'),
+        ("judged_at = ''\n", 'judged_at'),
+        ('judged_at = 1\n', 'judged_at'),
+        ('judged_at = "attempt\\u0000"\n', 'judged_at'),
+        ("reads = ['tags']\n", 'reads'),
+        ('reads = []\n', 'reads'),
+        ("reads = 'base'\n", 'reads'),
+        ('reads = [1]\n', 'reads'),
+        ("reads = ['']\n", 'reads'),
+        ('reads = ["base\\u0000"]\n', 'reads'),
+    ],
+)
+def test_a_value_judged_at_or_reads_cannot_take_is_refused(line: str, key: str) -> None:
+    with pytest.raises(SpecError, match=rf'{key}.*(not in \{{|must )'):
+        load_gate_spec(_judged_gate(line), env={})
+
+
+@pytest.mark.parametrize(
+    ('lines', 'tail', 'key'),
+    [
+        (("judged_at = 'integration'\n",), '', 'judged_at'),
+        (("reads = ['base']\n",), '', 'reads'),
+        ((), _TASK_ROW + 'ungated = true\n', 'ungated'),
+    ],
+    ids=['judged_at', 'reads', 'ungated'],
+)
+def test_the_new_keys_are_refused_in_a_file_without_the_stamp(
+    lines: tuple[str, ...], tail: str, key: str
+) -> None:
+    with pytest.raises(SpecError, match=rf"'{key}'.*add the top-level key convoy_schema"):
+        load_gate_spec(_judged_gate(*lines, tail=tail, stamp=False), env={})
+
+
+@pytest.mark.parametrize('value', ["'yes'", '1', "''", '[]'])
+def test_ungated_is_a_boolean(value: str) -> None:
+    text = VALID_TOML.replace('[[prs]]\n', f'[[prs]]\nungated = {value}\n', 1)
+
+    with pytest.raises(SpecError, match='ungated'):
+        load_series('convoy_schema = 1\n' + text)
+
+
+def test_a_command_keeps_the_names_the_gate_fills() -> None:
+    run = 'diff ${CONVOY_BASE} ${CONVOY_TASK} ${CONVOY_MEMBER_TASKS}'
+    text = _judged_gate("reads = ['base']\n", run=run)
+
+    unset = load_gate_spec(text, env={}).checks[0]
+    host = load_gate_spec(text, env={'CONVOY_BASE': 'a', 'CONVOY_TASK': 'b'}).checks[0]
+
+    assert unset.run == run
+    assert host.run == run
+
+
+@pytest.mark.parametrize(
+    'used',
+    [
+        *('${CONVOY_BASE}', '$CONVOY_TASK', '%CONVOY_MEMBER_TASKS%', '${CONVOY_BASE:-HEAD}'),
+        *('$env:CONVOY_TASK', '${env:CONVOY_TASK}', '$Env:CONVOY_TASK', '$env:convoy_task'),
+        *('${ENV:Convoy_Base}', '%convoy_task%'),
+    ],
+)
+@pytest.mark.parametrize('stamp', [True, False], ids=['stamped', 'unstamped'])
+def test_a_command_that_names_one_of_them_must_declare_reads(used: str, stamp: bool) -> None:
+    text = _judged_gate(run=f'echo {used}', stamp=stamp)
+
+    with pytest.raises(SpecError, match=r"'c'.*CONVOY_.*reads"):
+        load_gate_spec(text, env={'CONVOY_BASE': 'a', 'CONVOY_TASK': 'b'})
+
+
+def test_a_posix_name_in_another_case_is_any_other_variable() -> None:
+    run = 'echo $convoy_base ${env:CONVOY_TASKS}'
+
+    assert load_gate_spec(_judged_gate(run=run), env={}).checks[0].run == run
+
+
+def test_a_name_that_only_begins_like_one_of_them_is_any_other_variable() -> None:
+    check = load_gate_spec(
+        _judged_gate(run='echo ${CONVOY_BASEDIR} $CONVOY_TASKS'), env={'CONVOY_BASEDIR': 'd'}
+    ).checks[0]
+
+    assert check.run == 'echo d $CONVOY_TASKS'
+
+
+@pytest.mark.parametrize(
+    'lines',
+    [
+        "asset = '${CONVOY_BASE}/x'\n",
+        "env = { X = '${CONVOY_TASK}' }\n",
+        "[checks.pins]\n'${CONVOY_MEMBER_TASKS}/x' = '" + 'ab' * 32 + "'\n",
+        "[env]\nX = '${CONVOY_BASE}'\n",
+        "env = { run = '${CONVOY_TASK}' }\n",
+        "[env]\nrun = '${CONVOY_BASE}'\n",
+    ],
+    ids=['asset', 'env', 'pins', 'file env', 'env named run', 'file env named run'],
+)
+def test_the_names_the_gate_fills_are_for_run_alone(lines: str) -> None:
+    text = _judged_gate("reads = ['base']\n", tail=lines)
+    host = {'CONVOY_BASE': 'a', 'CONVOY_TASK': 'b', 'CONVOY_MEMBER_TASKS': 'c'}
+
+    with pytest.raises(SpecError, match=r'CONVOY_.*only in run'):
+        load_gate_spec(text, env=host)
+
+
+def test_a_dumped_spec_keeps_the_new_keys() -> None:
+    text = _judged_gate(
+        "judged_at = 'integration'\n", "reads = ['history']\n", run='log ${CONVOY_BASE}'
+    )
+    spec = load_gate_spec(text, env={})
+
+    assert load_gate_spec(dump_gate_spec(spec), env={}) == spec
+    series = load_series(
+        'convoy_schema = 1\n' + VALID_TOML.replace('[[prs]]\n', '[[prs]]\nungated = true\n', 1)
+    )
+    assert series.prs[0].ungated
+    assert load_series(dump_series(series)) == series

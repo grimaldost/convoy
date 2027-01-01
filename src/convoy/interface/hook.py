@@ -74,18 +74,25 @@ once each fire the judge, and two suites running in one tree share its caches an
 output. It holds ``.convoy/judge.lock`` from just before the gate until its log line is
 written; another waits up to :data:`JUDGE_WAIT_SECONDS`, then gives up loudly (exit 2,
 recorded as ``busy``). On the retry a lock still held lets the subagent stop, recorded as
-``not_judged``, as is a retry whose blocking reds are none of them ``product``: the stops the
+``not_judged``, as is a retry whose blocking reds are none of them ``product``: stops the
 judge lets through without a verdict, which the messenger tells the orchestrator of.
 
+A hook judges at ``attempt`` and has no base and no task to give, so a check judged at
+``integration`` and one that declares ``reads`` are outside its scope: it lists them in the
+line's ``left_out`` and judges the others (``gate_service.hook_selection``). When that leaves no
+blocking check to run, it refuses nothing: it writes a ``not_judged`` line and lets the agent
+stop, and the messenger says nothing of it.
+
 Both waits come out of one time plan. A firing may wait only for what the hook timeout leaves
-after the margin, the sum of the limits of every check of the file, also when a marker scopes
-the gate, the time it takes to end each of them when it passes its limit, and the time already
-spent (:func:`time_to_spare`). Of that the judge lock is left
-``gate_service.JUDGE_MIN_WAIT_SECONDS``, or half when there is not twice as much, and the slot
-gets the rest. So a gate at the full budget (``gate_service.GATE_BUDGET_SECONDS``, which the
-scaffold fits and ``convoy validate`` warns past for a gate-only file) with five checks waits
-about a minute and a half for a slot, and one whose worst case fills the timeout does not wait
-at all. The checks and their repeats draw on the same deadline, the timeout less the margin
+after the margin, the sum of the limits of every check of the file that a hook may run (judged
+at ``attempt``, with no ``reads``), also when a marker scopes the gate, the time it takes to end
+each of them when it passes its limit, and the time already spent (:func:`time_to_spare`). Of
+that the judge lock is left ``gate_service.JUDGE_MIN_WAIT_SECONDS``, or half when there is not
+twice as much, and the slot gets the rest. So a gate at the full budget
+(``gate_service.GATE_BUDGET_SECONDS``, which the scaffold fits and ``convoy validate`` warns past
+for a gate-only file) with five checks waits about a minute and a half for a slot, and one whose
+worst case fills the timeout does not wait at all. The checks and their repeats draw on the same
+deadline, the timeout less the margin
 counted from the start of the firing: a plan counts each check once, and a repeat starts only
 when it and the checks still to run fit before the deadline, with the time to end each of them.
 The judge lock orders judges. It does not make concurrent
@@ -130,6 +137,8 @@ from convoy.interface.gate_service import (
     gated_tree,
     git_layout,
     has_own_entry,
+    hook_plan,
+    hook_selection,
     judged_target,
     load_gate_spec_file,
     machine_slots,
@@ -435,7 +444,9 @@ def visiting_lock_path(log: Path, workspace: Path) -> Path:
 
 
 def time_to_spare(worst_case: float, checks: int, spent: float = 0.0) -> float:
-    """How long a firing may wait in all, given its file's worst case and number of *checks*.
+    """How long a firing may wait in all, given the *worst_case* and the number of *checks*.
+
+    Both are of the checks of its file that a hook may run (``gate_service.hook_plan``).
 
     The waits and the gate run one after the other under one hook timeout, and Claude Code
     kills a hook that outlasts it without a word. So this is what the timeout leaves after
@@ -508,7 +519,8 @@ class _FiringWaits:
 
     def _spare(self, spec: GateSpec) -> float:
         spent = time.monotonic() - self._began
-        return time_to_spare(spec.worst_case_seconds, len(spec.checks), spent)
+        planned = hook_plan(spec)
+        return time_to_spare(planned.worst_case_seconds, len(planned.checks), spent)
 
     def slot(self, spec: GateSpec, workspace: Path) -> AbstractContextManager[Turn]:
         longest = slot_wait_seconds(self._spare(spec))
@@ -581,7 +593,8 @@ def _gate(
     is 0 for a gate that did not come that far.
     A judge lock another firing still holds when the wait runs out is answered like a gate
     that could not run, but recorded as ``busy``, not ``usage``: nothing is wrong with the
-    spec or the tree, another firing was gating it.
+    spec or the tree, another firing was gating it. A gate that a hook's scope leaves with no
+    blocking check runs nothing and waits for nothing (:func:`_nothing_to_judge`).
     """
     spec_path, workspace = tree.spec, tree.workspace
     started: float | None = None
@@ -593,6 +606,9 @@ def _gate(
     try:
         # Loaded before the waits: how long a firing may wait depends on the checks of the file.
         spec = load_gate_spec_file(spec_path, env, root=tree.oracles_root)
+        selected, left = hook_selection(spec, phases)
+        if not selected:
+            return _nothing_to_judge(payload, spec, phases, left)
 
         @contextmanager
         def turn(_series_id: str, judged: Path) -> Generator[Turn]:
@@ -602,7 +618,7 @@ def _gate(
                 started = time.monotonic()
                 yield granted
 
-        outcome = run_gate(spec, workspace, phases, turn=turn, deadline=waits.deadline())
+        outcome = run_gate(spec, workspace, phases, hook=True, turn=turn, deadline=waits.deadline())
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError) as exc:
         return _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
     except JudgeBusyError as exc:
@@ -616,6 +632,41 @@ def _gate(
             )
         return result
     return outcome, gate_ms(), spec
+
+
+def _nothing_to_judge(
+    payload: Mapping[str, Any],
+    spec: GateSpec,
+    phases: tuple[str, ...],
+    left: Sequence[tuple[str, str]],
+) -> HookResult:
+    """The answer of a firing that a hook's scope leaves with no blocking check.
+
+    Nothing is refused and the agent may stop: a ``not_judged`` line says which checks were left
+    out, and ``nothing_left`` tells it from a stop that was not judged for another reason.
+    """
+    return HookResult(
+        HOOK_EXIT_SILENT,
+        '',
+        _record(
+            payload,
+            outcome='not_judged',
+            reason='nothing was left to judge: a hook runs no blocking check of this gate',
+            nothing_left=True,
+            series_id=spec.id,
+            phases=list(phases),
+            counts={'selected': 0, 'passed': 0, 'failed': 0},
+            checks=[],
+            left_out=_left_out(left),
+            gate_ms=0,
+            **_slot_fields(None, ()),
+        ),
+    )
+
+
+def _left_out(left: Sequence[tuple[str, str]]) -> list[dict[str, str]]:
+    """What a log line says of each check the hook did not run."""
+    return [{'name': name, 'reason': reason} for name, reason in left]
 
 
 def _could_not_run(
@@ -683,12 +734,7 @@ def _verdict_record(
             }
             for result in results
         ],
-        # Only the phases of the brief leave a check out of the hook's gate.
-        left_out=[
-            {'name': check.name, 'reason': f'not a check of phase {", ".join(phases)}'}
-            for check in spec.checks
-            if check not in outcome.selected
-        ],
+        left_out=_left_out(hook_selection(spec, phases)[1]),
         repair_brief=repair_brief(verdict),
         gate_ms=gate_ms,
         **_slot_fields(outcome.waited_s, outcome.slot_advisories),
@@ -755,6 +801,9 @@ def _decide_stop(
     phases = parse_phase_markers(facts.brief)
     gated = _gate(payload, tree, phases, env, waits)
     if isinstance(gated, HookResult):
+        if gated.record is not None and gated.record.get('nothing_left'):
+            gated.record['model'] = gated.record['model'] or facts.model
+            return gated
         if retry:
             # The gate could not run on the retry either; the subagent cannot act on
             # that (it cannot edit its brief or the spec, or free another firing's lock),
@@ -858,7 +907,13 @@ def _decide_dispatch(
             judged_spec=judged.get('spec'),
             judged_tree_mismatch=judged.get('tree_mismatch'),
         )
+        if 'left_out' in judged:
+            record['left_out'] = judged['left_out']
         line = _judged_line(judged.get('spec'), judged.get('workspace'))
+        if judged['outcome'] == 'not_judged' and judged.get('nothing_left'):
+            # Nothing of the agent's work was due a verdict here, so there is nothing to tell.
+            record.update(reason=judged.get('reason'), nothing_left=True)
+            return HookResult(HOOK_EXIT_SILENT, '', record)
         if judged['outcome'] == 'not_judged':
             record['reason'] = judged.get('reason')
             who = f'subagent {agent_id}' if agent_id else 'the subagent'

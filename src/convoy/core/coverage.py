@@ -47,7 +47,8 @@ def definition(check: Check) -> str:
     definition. The values of the environment stay out, since a digest of a short secret can be
     guessed, and so do the time limits of the gate and of the check, which say how long to wait
     and not what is asked, and ``reruns`` and ``[gate] repeat_after_kill``, which say how often
-    a check is run: a change to any of these is not noticed.
+    a check is run: a change to any of these is not noticed. Nor is one to ``judged_at`` or
+    ``reads``, and the base and the tasks a ``reads`` check was given are not looked at.
     """
     written = check.written or CheckText(
         run=check.run, asset=check.asset, pins=check.pins, env_names=tuple(check.env)
@@ -311,7 +312,7 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
         clean=clean,
         blocked=blocked,
         results=results,
-        left_out=_left_out(data.get('left_out')),
+        left_out=_left_out(data.get('left_out')) | _not_applicable(data.get('not_applicable', [])),
         cut=cut,
         listed=tuple(data['checks']),
         selected=selected,
@@ -367,6 +368,16 @@ def _left_out(entries: Any) -> frozenset[str]:
         if not isinstance(name, str):
             raise NotCountedError("no list of named checks in 'left_out'")
         names.add(name)
+    return frozenset(names)
+
+
+def _not_applicable(names: Any) -> frozenset[str]:
+    """The checks a gate did not run for being judged at another point.
+
+    An envelope from before judging points has no such list.
+    """
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        raise NotCountedError("no list of names in 'not_applicable'")
     return frozenset(names)
 
 
@@ -542,6 +553,8 @@ def _cover_one(
         notes += _told_contradictions(check.name, left_aside, platforms, decided)
     if state == NEVER_RUN and left_aside:
         notes.append(_told_aside(left_aside))
+    if check.reads and state in (GREEN, ACCEPTED):
+        notes.append('the base and the tasks its results were given were not compared')
     if check.asset and check.asset not in dict(check.pins):
         notes.append(
             f'a later change of the asset {_said(check.asset)} is not noticed, unless the tree '

@@ -19,16 +19,17 @@ What a run leaves is a folder outside the workspace, and only for a caller that 
 :func:`run_gate` a recorder: ``convoy gate`` and ``convoy_gate`` do, the hook does not
 (``convoy.interface.gate_record``).
 
-Six invocations are refused before anything executes, all mapped to a ``usage``
-outcome rather than a verdict (:class:`~convoy.core.gate.GateUsageError` and its
-subclasses carry the reasons): an empty selection, a phase tag the gate does not know, a
-check name no check has, a check name together with a phase tag, a selection with no
-blocking check or a phase asked for that no blocking check covers, and a blocking
-independent check whose isolation cannot be backed. The common thread: a gate-only caller
-asked a question, and each of these is an invocation that cannot produce a meaningful
-answer — the run path handles the same conditions with pre-flight problems and
-author-declared advisories, which a standalone invocation does not have. One more concerns
-the record alone: a named folder that cannot be used.
+A gate-only invocation judges at one point, ``attempt`` or ``integration``, and may name the
+tasks it judges. An invocation that cannot produce a meaningful answer is refused before
+anything executes, and mapped to a ``usage`` outcome rather than a verdict
+(:class:`~convoy.core.gate.GateUsageError` and its subclasses carry the reasons; :func:`run_gate`
+lists them): an empty selection, a name the gate does not know, a mix of selections that has no
+one answer, a task or a phase that no blocking check covers, what a ``reads`` check needs and was
+not given or cannot be given, and a blocking independent check whose isolation cannot be backed.
+The common thread: a gate-only caller asked a question — the run path handles the same conditions
+with pre-flight problems and author-declared advisories, which a standalone invocation does not
+have. One more
+concerns the record alone: a named folder that cannot be used.
 """
 
 import hashlib
@@ -40,7 +41,7 @@ import threading
 import tomllib
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -54,6 +55,7 @@ from convoy.core.gate import (
     SEAL,
     AdvisoryOnlySelectionError,
     EmptySelectionError,
+    GateUsageError,
     GateVerdict,
     IsolationRefusedError,
     MixedSelectionError,
@@ -62,12 +64,28 @@ from convoy.core.gate import (
     checks_for_names,
     checks_for_phases,
     decide,
+    judged_there,
     known_phases,
     path_set_by_file,
     repair_brief,
     shell_advisories,
 )
-from convoy.core.spec import Check, GateSpec, SpecError, load_gate_spec, spelled
+from convoy.core.spec import (
+    ATTEMPT,
+    BASE_VARIABLE,
+    GATE_VARIABLES,
+    INTEGRATION,
+    MEMBERS_VARIABLE,
+    TASK_VARIABLE,
+    Check,
+    GateSpec,
+    SpecError,
+    Task,
+    expand_env,
+    gate_variables_in,
+    load_gate_spec,
+    spelled,
+)
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
@@ -104,9 +122,9 @@ TRUSTED_ROOTS_ENV = 'CONVOY_TRUSTED_ROOTS'
 
 # The timeout ``hooks/hooks.json`` declares for both hook events, in seconds. Claude Code kills a
 # hook that outlasts it without a word, and a gate runs its checks one after another, each
-# bounded by its own ``timeout_seconds`` or the spec's — so the sum of those limits must stay
-# under this. The JSON file sits outside the package, so the number lives here and
-# ``tests/test_manifest.py`` pins the two together.
+# bounded by its own ``timeout_seconds`` or the spec's — so the sum of the limits of the checks a
+# hook may run (:func:`hook_can_run`) must stay under this. The JSON file sits outside the
+# package, so the number lives here and ``tests/test_manifest.py`` pins the two together.
 HOOK_TIMEOUT_SECONDS = 1800
 
 # Held back from the hook timeout for the hook's own start-up and its log append, which are
@@ -116,7 +134,8 @@ HOOK_TIMEOUT_SECONDS = 1800
 # ``proc.DRAIN_LIMIT_SECONDS`` past its own limit, which the hook's plan counts for each check.
 HOOK_MARGIN_SECONDS = 30
 
-# How much of the hook timeout a gate's worst case (the sum of its checks' limits) may take:
+# How much of the hook timeout a gate's worst case (the sum of the limits of the checks a hook
+# may run) may take:
 # five checks at the default 300 s, what ``convoy gate --init`` scaffolds for a Python
 # project. The rest holds the margin, the time to end each check that passes its limit, and
 # what that leaves for the two waits of a firing: for a slot of the machine and for another
@@ -842,6 +861,12 @@ class GateOutcome:
     # taking one, and what there is to say about that or about the machine's settings.
     waited_s: float | None = None
     slot_advisories: tuple[Advisory, ...] = ()
+    # The judging point, the task or tasks the caller named and the full id of the base it
+    # gave; ``None`` and empty for what it did not give.
+    at: str = ATTEMPT
+    task: str | None = None
+    members: tuple[str, ...] = ()
+    base: str | None = None
 
     @property
     def partial(self) -> bool:
@@ -871,8 +896,10 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec='milliseconds')
 
 
-def _refuse_an_uncovered_phase(checks: Sequence[Check], phases: Sequence[str]) -> None:
-    """Refuse a selection by tags when no blocking check covers a tag asked for.
+def _refuse_an_uncovered_phase(
+    checks: Sequence[Check], phases: Sequence[str], note: str = ''
+) -> None:
+    """Refuse a selection by tags when no blocking check of *checks* covers a tag asked for.
 
     A check covers a tag when it lists it or is unscoped. Each tag is judged as if it were
     asked alone. What runs is the union of the tags' checks, and a green for the union would
@@ -897,17 +924,100 @@ def _refuse_an_uncovered_phase(checks: Sequence[Check], phases: Sequence[str]) -
     refusal = AdvisoryOnlySelectionError if advised else EmptySelectionError
     raise refusal(
         f'{", and ".join(said)}, so a green would say nothing of it: a blocking check with no '
-        f'phases, or one that lists it, would cover it'
+        f'phases, or one that lists it, would cover it{note}'
     )
 
 
+def _judged_elsewhere(checks: Sequence[Check], at: str | None) -> str:
+    """What a refusal adds about the blocking checks that another judging point has; ``''``."""
+    if at is None:
+        return ''
+    other = [check for check in checks if check.blocking and not judged_there(check, at)]
+    if not other:
+        return ''
+    named = ', '.join(repr(check.name) for check in other)
+    verb = 'is' if len(other) == 1 else 'are'
+    return f'; {named} {verb} judged at {other[0].judged_at}, and this gate judges at {at}'
+
+
+def _refuse_a_name_judged_elsewhere(
+    checks: Sequence[Check], names: Sequence[str], at: str | None
+) -> None:
+    """Refuse a check named that is not judged at the point asked for, whatever else is named.
+
+    A caller that names a check asks for its verdict, and a green without it would not be one.
+    """
+    if at is None:
+        return
+    elsewhere = [check for check in checks if check.name in names and not judged_there(check, at)]
+    if not elsewhere:
+        return
+    named = ', '.join(repr(check.name) for check in elsewhere)
+    verb, them = ('is', 'it') if len(elsewhere) == 1 else ('are', 'them')
+    other = elsewhere[0].judged_at
+    raise MixedSelectionError(
+        f'check {named} {verb} judged at {other}, and this gate judges at {at}: ask with --at '
+        f'{other}, or leave {them} out'
+    )
+
+
+def _scope_of(
+    checks: Sequence[Check],
+    here: Sequence[Check],
+    tasks: Sequence[Task],
+    names: Sequence[str],
+    at: str | None,
+) -> tuple[Check, ...]:
+    """The checks of *here*, those judged at the point asked for, that gate *tasks*.
+
+    Each task is judged by itself, before any other selection narrows: one that no blocking check
+    of *here* gates is refused by name, unless it states ``ungated``. A check named that gates
+    none of the tasks is refused too, since the two selections would not agree on what is asked.
+    """
+    gating = {task.id: checks_for_phases(here, (task.phase,)) for task in tasks}
+    bare = [
+        task.id
+        for task in tasks
+        if not task.ungated and not any(check.blocking for check in gating[task.id])
+    ]
+    if bare:
+        advised = any(gating[each] for each in bare)
+        refusal = AdvisoryOnlySelectionError if advised else EmptySelectionError
+        raise refusal(
+            f'no blocking check judged at {at} gates task {", ".join(map(repr, bare))}, so a '
+            'green would say nothing of it: a blocking check with no phases, or one that lists '
+            'its phase, would gate it, and ungated = true in its [[prs]] table says that none '
+            f'needs to{_judged_elsewhere(checks, at)}'
+        )
+    phases = [task.phase for task in tasks]
+    theirs = {check.name for check in checks_for_phases(checks, phases)}
+    outside = [name for name in dict.fromkeys(names) if name not in theirs]
+    if outside:
+        raise MixedSelectionError(
+            f'check {", ".join(map(repr, outside))} does not gate task '
+            f'{", ".join(repr(task.id) for task in tasks)}: the check named and the task named '
+            'would not say which one decided what ran'
+        )
+    return checks_for_phases(here, phases)
+
+
 def select_checks(
-    spec: GateSpec, phases: tuple[str, ...], names: tuple[str, ...] = ()
+    spec: GateSpec,
+    phases: tuple[str, ...],
+    names: tuple[str, ...] = (),
+    *,
+    at: str | None = None,
+    tasks: Sequence[Task] = (),
 ) -> tuple[Check, ...]:
     """The checks of *spec* a gate asked for by tags or by names has, blocking and advisory.
 
+    With *at*, those judged at that point alone; with *tasks*, those that gate one of them,
+    which *phases* and *names* then narrow. Where every task states ``ungated``, what is left
+    need hold no check.
+
     Raises the refusals of :func:`run_gate` that the file and the question decide alone.
-    ``convoy verify`` asks through it too, so a phase means the same to both.
+    ``convoy verify`` asks through it too, with no judging point and no task, so a phase means
+    the same to both.
     """
     if names and phases:
         raise MixedSelectionError(
@@ -933,18 +1043,176 @@ def select_checks(
             f'phase tag(s) {named} appear on no check (declared: {quoted}) — the gate you named '
             f'cannot run, and a green from the remaining checks would look gated while it never was'
         )
-    _refuse_an_uncovered_phase(spec.checks, phases)
-    selected = (
-        checks_for_names(spec.checks, names) if names else checks_for_phases(spec.checks, phases)
-    )
-    if not selected:
+    _refuse_a_name_judged_elsewhere(spec.checks, names, at)
+    here = spec.checks
+    if at is not None:
+        here = tuple(check for check in spec.checks if judged_there(check, at))
+    scope = _scope_of(spec.checks, here, tasks, names, at) if tasks else here
+    gated = not (tasks and all(task.ungated for task in tasks))
+    elsewhere = _judged_elsewhere(spec.checks, at)
+    if gated:
+        of_tasks = ''
+        if tasks:
+            named = ', '.join(repr(task.id) for task in tasks)
+            of_tasks = f'; only the checks that gate task {named} were counted'
+        _refuse_an_uncovered_phase(scope, phases, f'{of_tasks}{elsewhere}')
+    selected = checks_for_names(scope, names) if names else checks_for_phases(scope, phases)
+    if gated and not selected:
         raise EmptySelectionError(
             f'the selection is empty ({len(spec.checks)} check(s) in the spec) — a green '
-            f'verdict from zero checks would be vacuous, so it is refused'
+            f'verdict from zero checks would be vacuous, so it is refused{elsewhere}'
         )
-    if not any(check.blocking for check in selected):
-        raise AdvisoryOnlySelectionError(advisory_only_detail(selected))
+    if gated and not any(check.blocking for check in selected):
+        raise AdvisoryOnlySelectionError(f'{advisory_only_detail(selected)}{elsewhere}')
     return selected
+
+
+def hook_can_run(check: Check) -> bool:
+    """Whether a hook may run *check*: it judges at ``attempt`` and has nothing to give a
+    ``reads`` check."""
+    return judged_there(check, ATTEMPT) and not check.reads
+
+
+def hook_plan(spec: GateSpec) -> GateSpec:
+    """*spec* with the checks a hook may run alone, which is what its time is planned for.
+
+    Whatever phase a marker names: the plan counts every one of them.
+    """
+    return replace(spec, checks=tuple(filter(hook_can_run, spec.checks)))
+
+
+def hook_selection(
+    spec: GateSpec, phases: tuple[str, ...]
+) -> tuple[tuple[Check, ...], tuple[tuple[str, str], ...]]:
+    """The checks a hook runs for *phases*, and ``(name, why)`` for each it does not run.
+
+    A hook judges at ``attempt`` and has no base and no task to give, so a check of another
+    judging point and one that declares ``reads`` are outside its scope. When that leaves no
+    blocking check, it runs none: nothing is left to judge, which is no refusal. A file or a
+    phase with no blocking check at all is refused as any gate refuses it.
+    """
+    chosen = {check.name for check in select_checks(spec, phases)}
+    skipped: dict[str, str] = {}
+    for check in spec.checks:
+        if not judged_there(check, ATTEMPT):
+            skipped[check.name] = f'judged at {check.judged_at}, and a hook judges at attempt'
+        elif check.reads:
+            skipped[check.name] = 'declares reads, and a hook has no base or task to give it'
+        elif check.name not in chosen:
+            skipped[check.name] = f'not a check of phase {", ".join(phases)}'
+    selected = tuple(check for check in spec.checks if hook_can_run(check) and check.name in chosen)
+    if not any(check.blocking for check in selected):
+        for check in selected:
+            skipped[check.name] = 'no blocking check is left to judge, so the hook ran none'
+        selected = ()
+    left = tuple(
+        (check.name, skipped[check.name]) for check in spec.checks if check.name in skipped
+    )
+    return selected, left
+
+
+def _named_tasks(
+    spec: GateSpec, at: str, task: str | None, members: Sequence[str] | None
+) -> tuple[Task, ...]:
+    """The tasks a caller names, in file order, each once; ``()`` when it names none."""
+    if at not in (ATTEMPT, INTEGRATION):
+        raise GateUsageError(f'{at!r} is not a judging point: {ATTEMPT} or {INTEGRATION}')
+    if task is not None and at != ATTEMPT:
+        raise GateUsageError(
+            f'--task names {task!r}, but a gate at {at} takes the tasks joined, with --members'
+        )
+    if members is not None and at != INTEGRATION:
+        raise GateUsageError(
+            f'--members names {", ".join(map(repr, dict.fromkeys(members))) or "no task"}, but a '
+            f'gate at {at} takes the one task judged, with --task'
+        )
+    if task is None and members is None:
+        return ()
+    flag, wanted = ('--task', [task]) if task is not None else ('--members', list(members or ()))
+    if not wanted:
+        raise GateUsageError(f'{flag} names no task')
+    named = ', '.join(map(repr, dict.fromkeys(wanted)))
+    if spec.tasks_fault:
+        raise GateUsageError(
+            f'{flag} names {named}, and the [[prs]] tables cannot be read: {spec.tasks_fault}'
+        )
+    if not spec.tasks:
+        raise GateUsageError(f'{flag} names {named}, and the file has no [[prs]]')
+    declared = [each.id for each in spec.tasks]
+    unknown = [each for each in dict.fromkeys(wanted) if each not in declared]
+    if unknown:
+        raise GateUsageError(
+            f'{flag}: no [[prs]] table has the id {", ".join(map(repr, unknown))} (declared: '
+            f'{", ".join(map(repr, declared))})'
+        )
+    return tuple(each for each in spec.tasks if each.id in wanted)
+
+
+def _full_commit(workspace: Path, name: str) -> str:
+    """The id of the one commit *name* stands for in *workspace*."""
+    # By its own hash first, as ``verify`` resolves: a name such as `:/text` would swallow
+    # what is written after it.
+    found = resolve_object(workspace, name)
+    commit = None if found is None else resolve_object(workspace, f'{found}^{{commit}}')
+    if commit is None:
+        raise GateUsageError(f'--base {name!r}: git finds no such commit in {workspace}')
+    return commit
+
+
+# What the id of a task may be when a command is given it: no shell reads any of these
+# characters as syntax. An id that starts with ``-`` would be read as an option, and one that
+# starts with ``/`` as a switch by a command built into ``cmd.exe``. A ``/`` further in is allowed,
+# for ids such as ``core/api``, though some such commands read that one as a switch too.
+_WRITABLE_ID = re.compile('[A-Za-z0-9._][A-Za-z0-9._/-]*')
+
+
+def _filled(
+    selected: Sequence[Check], at: str, values: Mapping[str, str | None], ids: Sequence[str]
+) -> tuple[Check, ...]:
+    """*selected* with the ``GATE_VARIABLES`` of each ``reads`` check written into its command.
+
+    *ids* are those of the tasks the values hold. Refused, naming the check: a ``reads`` check
+    without the base, or without the task or the tasks of the point judged at; a command that
+    names a variable this point gives no value; and an id that is not made of ASCII letters,
+    digits, ``.``, ``_``, ``/`` and ``-``, is empty or starts with ``-`` or ``/``, since it is
+    written into a command that nothing quotes.
+    """
+    reading = [check for check in selected if check.reads]
+    if not reading:
+        return tuple(selected)
+    needed = {BASE_VARIABLE: '--base'}
+    if at == ATTEMPT:
+        needed[TASK_VARIABLE] = '--task'
+    else:
+        needed[MEMBERS_VARIABLE] = '--members'
+    missing = [flag for name, flag in needed.items() if values[name] is None]
+    if missing:
+        named = ', '.join(repr(check.name) for check in reading)
+        raise GateUsageError(
+            f'check {named} declares reads, so a gate at {at} needs {" and ".join(missing)}'
+        )
+    given = {name: value for name, value in values.items() if value is not None}
+    filled: list[Check] = []
+    for check in selected:
+        if not check.reads:
+            filled.append(check)
+            continue
+        where = f'[[checks]] {check.name!r}'
+        for name in gate_variables_in(check.run):
+            if name not in given:
+                raise GateUsageError(
+                    f'check {check.name!r} names {name}, which has no value at {at}'
+                )
+        for each in ids:
+            if not _WRITABLE_ID.fullmatch(each):
+                raise GateUsageError(
+                    f'check {check.name!r}: the task id {ascii(each)} cannot be written into a '
+                    'command: an id given to a reads check is ASCII letters, digits, ".", "_", '
+                    '"/" and "-", is not empty and does not start with "-" or "/"'
+                )
+        run = expand_env(check.run, given, where, 'run', at_gate=True)
+        filled.append(replace(check, run=run))
+    return tuple(filled)
 
 
 def run_gate(
@@ -953,6 +1221,11 @@ def run_gate(
     phases: tuple[str, ...] = (),
     *,
     names: tuple[str, ...] = (),
+    at: str = ATTEMPT,
+    task: str | None = None,
+    members: Sequence[str] | None = None,
+    base: str | None = None,
+    hook: bool = False,
     runner: GateRunner | None = None,
     recorder: GateRecorder | None = None,
     tree_facts: bool = False,
@@ -962,7 +1235,14 @@ def run_gate(
     """Select ``spec``'s checks for ``phases`` or ``names``, run them in ``workspace``, judge once.
 
     No tags and no names runs the whole gate; tags select what a PR carrying them would be
-    gated on; names select exactly the checks named, in declaration order, each once.
+    gated on; names select exactly the checks named, in declaration order, each once. All of it
+    at the judging point *at*, ``attempt`` or ``integration``: a check of the other point is not
+    selected. *task*, at ``attempt``, and *members*, at ``integration``, name ``[[prs]]`` tables,
+    and the gate is then of the checks that gate one of them, which *phases* or *names* narrow.
+    A check that declares ``reads`` is given *base*, a commit as git resolves it, and the task or
+    the tasks named, in its environment and where its command names them.
+
+    A *hook* has none of the three to give and runs what :func:`hook_selection` says.
     The exit code is the run's own vocabulary: ``EXIT_OK`` unless a blocking check
     failed, ``EXIT_BLOCKED`` when one did — a non-blocking red advises, exactly as in a
     series.
@@ -982,8 +1262,17 @@ def run_gate(
     - a selection with no blocking check
       (:class:`~convoy.core.gate.AdvisoryOnlySelectionError`) — nothing selected can
       say no, so ``completed`` would be vacuous;
-    - an empty selection (:class:`~convoy.core.gate.EmptySelectionError`) — a directly
-      constructed spec with no check at all;
+    - an empty selection (:class:`~convoy.core.gate.EmptySelectionError`), as where every
+      blocking check is judged at the other point;
+    - a judging point that is none; *task* at ``integration`` or *members* at ``attempt``; a task
+      the file has no ``[[prs]]`` table for; a *base* that names no commit;
+    - a task named that no blocking check of the point gates and that does not state
+      ``ungated``, and a check named that gates none of the tasks;
+    - a check named that is not judged at the point, whatever else is named and also where the
+      task states ``ungated``;
+    - a ``reads`` check in scope without *base*, or without the task or the tasks of the point,
+      one whose command names a variable the point has no value for, and one given the id of a
+      task that cannot be written into a command (:func:`_filled`);
     - a blocking independent check whose isolation is not backed
       (:class:`~convoy.core.gate.IsolationRefusedError`) — the run reports this
       identical defect as a pre-flight problem; classifying it as a red would point a
@@ -1012,9 +1301,28 @@ def run_gate(
     ``product`` red as often as the check's ``reruns``, all inside *turn*. With a *deadline*, a
     value of ``time.monotonic()``, a repeat starts only when it and the checks still to run fit
     before it (:class:`~convoy.interface.gate_runner.SubprocessGateRunner`).
-    A *runner* the caller brings repeats what the caller made it repeat.
+    A *runner* the caller brings repeats what the caller made it repeat, and gives its checks
+    what the caller made it give: the variables of a ``reads`` check reach it in the command alone.
     """
-    selected = select_checks(spec, phases, names)
+    tasks = _named_tasks(spec, at, task, members)
+    if hook:
+        selected, _ = hook_selection(spec, phases)
+    else:
+        selected = select_checks(spec, phases, names, at=at, tasks=tasks)
+    base_id = None if base is None else _full_commit(workspace, base)
+    joined = tuple(each.id for each in tasks) if at == INTEGRATION else ()
+    values = {
+        TASK_VARIABLE: task,
+        MEMBERS_VARIABLE: ','.join(joined) if joined else None,
+        BASE_VARIABLE: base_id,
+    }
+    if not hook:
+        selected = _filled(selected, at, values, [each.id for each in tasks])
+    told = {
+        check.name: {name: values[name] for name in GATE_VARIABLES}
+        for check in selected
+        if check.reads
+    }
     for check in selected:
         refused = isolation_result(workspace, check)
         if refused is not None:
@@ -1032,6 +1340,7 @@ def run_gate(
             repeat_after_kill=spec.repeat_after_kill,
             rerun_red=True,
             deadline=deadline,
+            judge_env=told,
         )
         head = head_commit(workspace)
         watch = TreeWatch(workspace, head) if tree_facts else None
@@ -1058,6 +1367,10 @@ def run_gate(
         clean=clean,
         waited_s=granted.waited_s,
         slot_advisories=granted.advisories,
+        at=at,
+        task=task,
+        members=joined,
+        base=base_id,
     )
 
 
@@ -1136,8 +1449,12 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     it was, before the first check and after the last, ``tree`` is the tree hash of ``head`` and
     ``path_in_tree`` the workspace's place in it; each is ``null`` when git could not say, and
     ``clean`` also when git was told not to look at some file.
-    ``left_out`` lists the checks of the file this run did not select, uncapped, and each check
-    entry has its :func:`~convoy.core.coverage.definition`: what ``convoy verify`` reads.
+    ``at`` is the judging point, ``task`` and ``members`` the tasks the caller named (``null``
+    and ``[]`` for none) and ``base`` the full id of the commit it gave, ``null`` without one.
+    ``not_applicable`` names the checks of the file that are judged at the other point, and
+    ``left_out`` lists those of this point that this run did not select, both uncapped. Each check
+    entry has its :func:`~convoy.core.coverage.definition`: what ``convoy verify`` reads, with
+    those two lists.
     ``workspace`` is
     resolved so the envelope means the same thing outside the invoking shell. ``environment`` is
     ``{shell, bash, lang, lc_all, lc_ctype, platform}``, the shell the checks ran under and the
@@ -1177,6 +1494,8 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     host = host_facts()
     # Only Windows has the trap, so elsewhere nothing is looked for.
     own_bash = bash_on_own_paths(outcome.selected) if host.windows else {}
+    # By name: a ``reads`` check of the selection has its command filled in.
+    ran = {check.name for check in outcome.selected}
     return {
         'ok': outcome.exit_code == EXIT_OK,
         'outcome': 'blocked' if outcome.verdict.blocking_red else 'completed',
@@ -1184,6 +1503,10 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'workspace': str(Path(workspace).resolve()),
         'phases': list(outcome.phases),
         'partial': outcome.partial,
+        'at': outcome.at,
+        'task': outcome.task,
+        'members': list(outcome.members),
+        'base': outcome.base,
         'checks': [check_entry(result) for result in listed],
         'blocking_red': outcome.verdict.blocking_red,
         'independent_red': outcome.verdict.independent_red,
@@ -1223,10 +1546,13 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
         'tree': outcome.tree,
         'path_in_tree': outcome.path_in_tree,
         'clean': outcome.clean,
+        'not_applicable': [
+            check.name for check in spec.checks if not judged_there(check, outcome.at)
+        ],
         'left_out': [
             {'name': check.name, 'blocking': check.blocking, 'phases': list(check.phases)}
             for check in spec.checks
-            if check not in outcome.selected
+            if judged_there(check, outcome.at) and check.name not in ran
         ],
         'log_dir': outcome.log_dir,
         'truncated': {

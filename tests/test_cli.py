@@ -3369,3 +3369,167 @@ def test_validate_advises_a_check_that_names_no_command_it_requires(
     assert len(advised) == 1 and "'bare-one'" in advised[0]
     told = runner.invoke(cli.app, ['gate', str(series_file), '-w', str(workspace), '--json'])
     assert 'requires' not in json.dumps(json.loads(told.stdout)['advisories'])
+
+
+# --- the judging point and the tasks, from the command line -------------------------------
+
+
+def _judged_file(tmp_path: Path) -> tuple[Path, Path]:
+    """A series file with a ``reads`` check and one task, and a workspace with one commit."""
+    workspace = tmp_path / 'ws'
+    workspace.mkdir()
+    identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false')
+    for args in (('init', '-q'), ('commit', '-q', '--allow-empty', '-m', 'init')):
+        subprocess.run(['git', *identity, *args], cwd=workspace, check=True, capture_output=True)
+    series_file = tmp_path / 'gate.toml'
+    scope = _gate_check('scope', 'echo ${CONVOY_BASE}') + '\nreads = ["base"]'
+    joined = _gate_check('joined', _GATE_OK) + '\njudged_at = "integration"'
+    series_file.write_text(
+        'convoy_schema = 1\n'
+        + _gate_toml(scope, joined)
+        + '\n[[prs]]\nid = "A"\nphase = "core"\n\n[[prs]]\nid = "B"\nphase = "core"\n',
+        encoding='utf-8',
+    )
+    return series_file, workspace
+
+
+def _gate_json(series_file: Path, workspace: Path, *args: str) -> tuple[int, dict[str, Any]]:
+    command = ['gate', str(series_file), '-w', str(workspace), '--json', *args]
+    result = runner.invoke(cli.app, command)
+    return result.exit_code, json.loads(result.stdout)
+
+
+def test_gate_takes_the_judging_point_the_tasks_and_the_base(tmp_path: Path) -> None:
+    series_file, workspace = _judged_file(tmp_path)
+
+    code, attempt = _gate_json(series_file, workspace, '--task', 'A', '--base', 'HEAD')
+    assert (code, attempt['at'], attempt['task']) == (EXIT_OK, 'attempt', 'A')
+    assert attempt['not_applicable'] == ['joined']
+    assert attempt['base'] == attempt['head'] and len(attempt['base']) == 40
+
+    code, joined = _gate_json(
+        series_file, workspace, '--at', 'integration', '--members', 'B,A', '--members', 'B',
+        '--base', 'HEAD',
+    )  # fmt: skip
+    assert (code, joined['at'], joined['members']) == (EXIT_OK, 'integration', ['A', 'B'])
+    assert [check['name'] for check in joined['checks']] == ['scope', 'joined']
+
+
+@pytest.mark.parametrize(
+    ('args', 'named'),
+    [
+        (('--task', 'A'), '--base'),
+        (('--base', 'HEAD'), '--task'),
+        (('--at', 'landing'), 'landing'),
+        (('--at', ''), 'judging point'),
+        (('--task', 'A', '--base', 'nothing'), 'nothing'),
+        (('--at', 'integration', '--members', ' , ', '--base', 'HEAD'), '--members'),
+        (('--at', 'integration', '--members', '', '--base', 'HEAD'), '--members'),
+        (('--at', 'integration', '--task', 'A', '--base', 'HEAD'), '--task'),
+        (('--task', 'Z', '--base', 'HEAD'), "'Z'"),
+        (('--task', 'A', '--task', 'B', '--base', 'HEAD'), "'B'"),
+    ],
+)
+def test_gate_refuses_a_task_argument_with_the_usage_code(
+    tmp_path: Path, args: tuple[str, ...], named: str
+) -> None:
+    series_file, workspace = _judged_file(tmp_path)
+
+    code, envelope = _gate_json(series_file, workspace, *args)
+
+    assert (code, envelope['outcome'], envelope['exit_code']) == (EXIT_USAGE, 'usage', EXIT_USAGE)
+    assert envelope['error_kind'] == 'spec'
+    assert named in envelope['error']
+
+
+def test_validate_accepts_a_file_whose_checks_declare_reads(tmp_path: Path) -> None:
+    """The run refuses such a file in its own pre-flight, which ``validate`` does not share."""
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it', encoding='utf-8')
+    series_file = tmp_path / 'series.toml'
+    text = _series_toml(prompts, outputs).replace(
+        'run = "python -c pass"', 'run = "git log ${CONVOY_BASE}"\nreads = ["history"]'
+    )
+    series_file.write_text('convoy_schema = 1\n' + text, encoding='utf-8')
+
+    result = runner.invoke(cli.app, ['validate', str(series_file), '-w', str(workspace)])
+
+    assert result.exit_code == EXIT_OK, result.output
+
+
+def test_validate_plans_the_hook_s_time_for_the_checks_a_hook_can_run() -> None:
+    check = '[[checks]]\nname = "{}"\nrun = "python -c pass"\nblocking = true\n'
+    text = (
+        'convoy_schema = 1\n[series]\nid = "gate-only"\n'
+        + check.format('unit')
+        + 'timeout_seconds = 300\n'
+        + check.format('joined')
+        + 'timeout_seconds = 1780\njudged_at = "integration"\n'
+        + check.format('scope')
+        + 'timeout_seconds = 1780\nreads = ["base"]\n'
+    )
+
+    assert cli._gate_budget_warning(load_gate_spec(text)) == ''
+
+
+# --- what did not run, in plain words -----------------------------------------------------
+
+
+def _scoped_file(tmp_path: Path) -> Path:
+    series_file = tmp_path / 'gate.toml'
+    core = _gate_check('core', _GATE_RED, phases='"core"')
+    joined = _gate_check('joined', _GATE_OK) + '\njudged_at = "integration"'
+    series_file.write_text(
+        'convoy_schema = 1\n'
+        + _gate_toml(_gate_check('unit', _GATE_OK), core, joined)
+        + '\n[[prs]]\nid = "A"\nphase = "core"\n'
+        + '\n[[prs]]\nid = "D"\nphase = "docs"\nungated = true\n',
+        encoding='utf-8',
+    )
+    return series_file
+
+
+def _said(series_file: Path, *args: str) -> list[str]:
+    result = runner.invoke(
+        cli.app, ['gate', str(series_file), '-w', str(series_file.parent), *args]
+    )
+    assert result.exit_code in (EXIT_OK, EXIT_BLOCKED), result.output
+    return [
+        line for line in result.stderr.splitlines() if line.startswith(('not run', 'no check ran'))
+    ]
+
+
+_LEFT = 'not run, left out by the selection: '
+_ELSEWHERE = 'not run, judged at integration: '
+
+
+@pytest.mark.parametrize('mode', [(), ('--brief',)], ids=['plain', 'brief'])
+def test_gate_says_which_checks_did_not_run(tmp_path: Path, mode: tuple[str, ...]) -> None:
+    series_file = _scoped_file(tmp_path)
+
+    assert _said(series_file, *mode) == [_ELSEWHERE + "'joined'"]
+    assert _said(series_file, '--check', 'unit', *mode) == [
+        _LEFT + "'core'",
+        _ELSEWHERE + "'joined'",
+    ]
+    for narrowed in (('--task', 'D', '--phase', 'core'), ('--task', 'D')):
+        assert _said(series_file, *narrowed, *mode) == [
+            _LEFT + "'core'",
+            _ELSEWHERE + "'joined'",
+        ]
+    assert _said(series_file, '--at', 'integration', *mode) == []
+
+
+def test_gate_says_when_no_check_ran(tmp_path: Path) -> None:
+    series_file = tmp_path / 'gate.toml'
+    core = _gate_check('core', _GATE_OK, phases='"core"')
+    series_file.write_text(
+        'convoy_schema = 1\n'
+        + _gate_toml(core)
+        + '\n[[prs]]\nid = "D"\nphase = "docs"\nungated = true\n',
+        encoding='utf-8',
+    )
+
+    assert _said(series_file, '--task', 'D') == [_LEFT + "'core'", 'no check ran']
+    assert _said(series_file, '--task', 'D', '--brief') == [_LEFT + "'core'", 'no check ran']
+    assert _said(series_file, '--task', 'D', '--json') == []

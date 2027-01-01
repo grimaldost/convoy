@@ -17,7 +17,9 @@ replace it.
 Checks run under a sanitized environment (:func:`gate_env`): the host env minus the
 variables that make a Python launcher print an environment-mismatch warning, which would
 otherwise add a launcher warning to the stderr tail in ``detail``, then the variables the
-series file sets for the check (``Check.env``), and last what a gate tells its checks itself.
+series file sets for the check (``Check.env``), and last what a gate tells its checks itself:
+among it, for a check that says what it reads, the base and the task or tasks judged, whose
+values from the host reach no check of a gate.
 """
 
 import os
@@ -30,7 +32,7 @@ from types import MappingProxyType
 from typing import Protocol
 
 from convoy.core.gate import CAP, ENVIRONMENT, PRODUCT, CheckResult, CheckRun
-from convoy.core.spec import Check
+from convoy.core.spec import GATE_VARIABLES, Check
 from convoy.interface.fs_probe import isolation_result
 from convoy.interface.pin_probe import pin_result
 from convoy.interface.proc import ProcResult, kill_seconds, run_with_timeout
@@ -187,6 +189,7 @@ class SubprocessGateRunner:
         repeat_after_kill: int = 0,
         rerun_red: bool = False,
         deadline: float | None = None,
+        judge_env: Mapping[str, Mapping[str, str | None]] | None = None,
     ) -> None:
         """*isolation_class* is the class of a red for an isolation that nothing backs.
 
@@ -198,6 +201,10 @@ class SubprocessGateRunner:
         ``convoy run`` passes neither, so it repeats nothing. A repeat of either kind starts only
         when the check's limit and those of the checks still to run fit before *deadline*, a value
         of ``time.monotonic()``, with the time a kill takes for each of them.
+
+        *judge_env* is the gate's, for the ``GATE_VARIABLES``: no value of the host reaches a
+        check, and a check named in it is given what it holds, over what the file sets, ``None``
+        taking the variable away. ``convoy run`` passes none and keeps the host's.
         """
         self._timeout_seconds = timeout_seconds
         self._recorder = recorder
@@ -206,6 +213,15 @@ class SubprocessGateRunner:
         self._repeat_after_kill = repeat_after_kill
         self._rerun_red = rerun_red
         self._deadline = deadline
+        self._judge_env = judge_env
+
+    def _env_of(self, check: Check) -> dict[str, str]:
+        """The environment *check* runs with."""
+        environ, last = None, self._last_env
+        if self._judge_env is not None:
+            environ = _without(os.environ, GATE_VARIABLES, windows=os.name == 'nt')
+            last = {**last, **self._judge_env.get(check.name, {})}
+        return gate_env(environ, set_by_file=dict(check.env), last=last)
 
     def run(self, workspace: Path, checks: Sequence[Check]) -> tuple[CheckResult, ...]:
         """Run each check's ``run`` command in ``workspace``, in order.
@@ -292,7 +308,7 @@ class SubprocessGateRunner:
         unsealed = pin_result(workspace, check)
         if unsealed is not None:
             return unsealed
-        env = gate_env(set_by_file=dict(check.env), last=self._last_env)
+        env = self._env_of(check)
         missing = _missing_commands(workspace, check.requires, env)
         if missing:
             named = ', '.join(map(repr, missing))

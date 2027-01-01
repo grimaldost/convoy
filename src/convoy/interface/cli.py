@@ -8,7 +8,7 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -19,6 +19,8 @@ from convoy.core.gate import GateUsageError
 from convoy.core.governance import GovernanceError
 from convoy.core.preflight import Problem, unlisted_phases
 from convoy.core.spec import (
+    ATTEMPT,
+    INTEGRATION,
     Check,
     GateSpec,
     Series,
@@ -51,6 +53,7 @@ from convoy.interface.gate_service import (
     gate_spec_env,
     gate_usage_envelope,
     gated_tree,
+    hook_plan,
     judged_target,
     load_gate_spec_file,
     machine_slots,
@@ -212,9 +215,8 @@ def _validate_gate_only_or_exit(
     """Validate ``text`` as a gate-only file, or report the series failure it really is.
 
     Reached only when :func:`load_series` has already refused ``text``. The gate loader
-    reads ``[series] id``, ``[[checks]]``, one ``[governance]`` field and, only for a check
-    carrying ``phases_from``, the ``id``, ``phase`` and ``depends_on`` of ``[[prs]]``, so it
-    accepts any
+    reads ``[series] id``, ``[[checks]]`` and one ``[governance]`` field, and reads the values of
+    ``[[prs]]`` only for ``phases_from`` and for a gate asked about a task, so it accepts any
     series whose defect lies in what it does not read — which would turn every such broken
     orchestration file into a passing gate. ``_is_gate_shaped`` is the guard: a
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is reported as
@@ -311,7 +313,8 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     One threshold is ``GATE_BUDGET_SECONDS``, the one the scaffold fits its checks into, not
     the bare hook timeout: a gate between the two fits the timeout but leaves a firing that
     finds another gate running little time to wait, or none. How much is the hook's own plan
-    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file. It keeps time to
+    (:func:`~convoy.interface.hook.time_to_spare`) for the checks of this file that a hook may
+    run (``gate_service.hook_plan``). It keeps time to
     end each check, so many short ones may use it up inside the budget: the other threshold is
     ``_LEAST_WAIT_SECONDS`` of it. ``validate`` asks for a gate-only file alone: a full series gets
     no such warning, also when it is a project's spec.
@@ -320,13 +323,14 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     under the hook, and a file given to ``convoy_gate``, or to ``convoy gate`` as an
     argument, is bounded by its checks' own timeouts alone.
     """
-    worst_case = spec.worst_case_seconds
-    spare = time_to_spare(worst_case, len(spec.checks))
+    planned = hook_plan(spec)
+    worst_case, count = planned.worst_case_seconds, len(planned.checks)
+    spare = time_to_spare(worst_case, count)
     over = worst_case > GATE_BUDGET_SECONDS
     if not over and spare >= _LEAST_WAIT_SECONDS:
         return ''
     found = (
-        f'warning: the limits of the {len(spec.checks)} check(s) add up to {worst_case} s, '
+        f'warning: the limits of the {count} check(s) add up to {worst_case} s, '
         f'{"over" if over else "within"} the {GATE_BUDGET_SECONDS} s a gate may use of the '
         f'{HOOK_TIMEOUT_SECONDS} s hook timeout'
     )
@@ -336,7 +340,7 @@ def _gate_budget_warning(spec: GateSpec) -> str:
     if worst_case > HOOK_TIMEOUT_SECONDS:
         consequence = killed
     else:
-        ending = kill_seconds(len(spec.checks))
+        ending = kill_seconds(count)
         consequence = (
             f'the hook needs {HOOK_MARGIN_SECONDS} s for itself and {ending:g} s to end checks '
             'that pass their limit, so '
@@ -444,9 +448,10 @@ def validate(
     exit ``3``, never a gate's pass, in the series loader's words, or in the gate loader's when
     that one refuses a file with ``[[checks]]`` and neither ``[branches]`` nor ``[[prs]]``.
     Without that guard the gate loader, which ignores ``[branches]``, ``[paths]`` and
-    ``[review]`` and reads the values of ``[[prs]]`` only for ``phases_from``, would validate any
-    series that had quietly lost one. So a checks-only file whose check carries ``phases_from``
-    needs ``[[prs]]`` and is judged here as a series, although ``convoy gate`` runs it.
+    ``[review]`` and reads the values of ``[[prs]]`` only for ``phases_from`` and for a gate
+    asked about a task, would validate any series that had quietly lost one. So a checks-only
+    file whose check carries ``phases_from`` needs ``[[prs]]`` and is judged here as a series,
+    although ``convoy gate`` runs it.
     """
     text = _read_or_exit(series_file)
     # Asked first: the run's loader says nothing of a check table in a file without the stamp,
@@ -572,8 +577,9 @@ def gate(
             help=(
                 'Run the checks a PR carrying this phase tag would be gated on — the '
                 'unscoped checks plus the ones scoped to it. Repeatable: the tags union, '
-                'and a tag no blocking check covers is refused. '
-                'Without it and without --check, the whole gate runs. A tag that no check '
+                'and a tag no blocking check covers is refused, at the judging point asked. '
+                'Without it and without --check, every check of the judging point runs, or of '
+                'the tasks named. A tag that no check '
                 'declares, nor [[prs]] in a file with phases_from, is refused (usage), not '
                 'silently narrowed to a green.'
             ),
@@ -587,9 +593,62 @@ def gate(
             help=(
                 'Run only the check of this name. Repeatable; the named checks run in '
                 'the order the file declares them, each once, and the envelope says '
-                'partial. A name no check has, or --check with --phase, is refused '
-                '(usage).'
+                'partial. A name no check has, --check with --phase, or a check that gates '
+                'none of the tasks named or is not judged at the point, is refused (usage).'
             ),
+        ),
+    ] = None,
+    at: Annotated[
+        str,
+        typer.Option(
+            '--at',
+            metavar='attempt|integration',
+            help=(
+                "The judging point: attempt, a task's own tree, or integration, the tree that "
+                'results from joining the task to the base. A check whose judged_at names the '
+                'other point is not run, and the envelope lists it in not_applicable; one named '
+                'with --check is refused (usage).'
+            ),
+        ),
+    ] = ATTEMPT,
+    task: Annotated[
+        list[str] | None,
+        typer.Option(
+            '--task',
+            metavar='ID',
+            help=(
+                'At attempt: judge this [[prs]] table, one only, by the checks that gate its '
+                'phase, which '
+                '--phase or --check may narrow. One that no blocking check gates is refused '
+                '(usage), unless it states ungated.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    members: Annotated[
+        list[str] | None,
+        typer.Option(
+            '--members',
+            metavar='IDS',
+            help=(
+                'At integration: the [[prs]] ids of the tasks joined so far and the one being '
+                'joined, separated by commas. Repeatable. The checks that gate any of them run, '
+                'and each task is held to the rule --task has.'
+            ),
+            show_default=False,
+        ),
+    ] = None,
+    base: Annotated[
+        str | None,
+        typer.Option(
+            '--base',
+            metavar='COMMIT',
+            help=(
+                'The base commit, as git resolves it. A check that declares reads is given it '
+                'as CONVOY_BASE, and the task or tasks as CONVOY_TASK or CONVOY_MEMBER_TASKS; '
+                'without what it needs the gate is refused (usage).'
+            ),
+            show_default=False,
         ),
     ] = None,
     json_summary: Annotated[
@@ -692,6 +751,16 @@ def gate(
     gate. The envelope then says ``partial: true``, and plain output says so on stderr:
     ``outcome`` and the exit code speak only for the checks that ran.
 
+    A gate judges at one point, ``--at attempt`` (the default) or ``--at integration``: a check
+    whose ``judged_at`` names the other one is not run and is listed in ``not_applicable``, and
+    one named with ``--check`` is refused (usage). Plain text, and ``--brief``, name on stderr the
+    checks a selection left out and those of the other point, and say when no check ran.
+    ``--task`` at attempt, or ``--members`` at integration, judges tasks of ``[[prs]]``: the
+    checks that gate their phases run, and a task that no blocking check of the point gates is
+    refused (usage) unless it states ``ungated``. ``--phase`` or ``--check`` narrow that scope;
+    a check named that gates none of the tasks is refused. A check that declares ``reads`` needs
+    ``--base`` and the task or tasks of the point.
+
     Per-check narration goes to stderr; stdout carries the outcome word (``completed`` /
     ``blocked``), or exactly one JSON object under ``--json`` — on the usage paths too,
     where the object is the same usage envelope the MCP tool returns. Exit codes are
@@ -777,12 +846,22 @@ def gate(
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir, tell=say)
     try:
+        # A list so that a second --task is seen: the last one would otherwise win in silence.
+        if task and len(set(task)) > 1:
+            raise GateUsageError(
+                f'--task names one task, and got {", ".join(map(repr, task))}; the tasks joined '
+                'are named at integration, with --members'
+            )
         slots = machine_slots(os.environ, tell=say)
         outcome = run_gate(
             spec,
             target,
             phases,
             names=tuple(check or ()),
+            at=at,
+            task=task[0] if task else None,
+            members=None if not members else _ids(members),
+            base=base,
             recorder=recorder,
             tree_facts=True,
             turn=slots.turn,
@@ -809,6 +888,9 @@ def gate(
             f"partial run: {len(outcome.selected)} of the file's {len(spec.checks)} check(s) "
             'ran, chosen by name'
         )
+    if brief or not json_summary:
+        for line in _not_run_lines(envelope, narrowed=bool(phases or check or task or members)):
+            say(line)
 
     if brief:
         typer.echo(json.dumps(gate_brief_envelope(outcome)))
@@ -817,6 +899,30 @@ def gate(
     else:
         typer.echo('blocked' if outcome.verdict.blocking_red else 'completed')
     raise typer.Exit(outcome.exit_code)
+
+
+def _not_run_lines(envelope: Mapping[str, Any], *, narrowed: bool) -> list[str]:
+    """What plain output says of the checks of the file that did not run.
+
+    Those a selection left out, when the caller *narrowed* the gate, those of the other judging
+    point, and that none ran at all, each only when there is something to say.
+    """
+    lines = []
+    if narrowed and envelope['left_out']:
+        named = ', '.join(repr(each['name']) for each in envelope['left_out'])
+        lines.append(f'not run, left out by the selection: {named}')
+    if envelope['not_applicable']:
+        other = INTEGRATION if envelope['at'] == ATTEMPT else ATTEMPT
+        named = ', '.join(map(repr, envelope['not_applicable']))
+        lines.append(f'not run, judged at {other}: {named}')
+    if not envelope['counts']['selected']:
+        lines.append('no check ran')
+    return lines
+
+
+def _ids(values: Sequence[str]) -> tuple[str, ...]:
+    """The ids of each value of an option that takes a list separated by commas."""
+    return tuple(part for value in values for each in value.split(',') if (part := each.strip()))
 
 
 def _verify_usage_exit(exc: Exception, json_summary: bool, series_id: str | None) -> typer.Exit:
@@ -1395,7 +1501,10 @@ def hook() -> None:
     dispatch) the judge's verdict is reused and a residual red is exit 2 with the brief
     shown to the orchestrator, its cue to dispatch a fix subagent. When no blocking red is of
     class ``product``, neither leg asks for a fix: each names the reds, their classes and who
-    acts, and a stop that is let through so is logged ``not_judged``. Nothing happens
+    acts, and a stop that is let through so is logged ``not_judged``. The hook judges at
+    ``attempt`` and has no base or task to give, so it does not run a check judged at
+    ``integration`` or one that declares ``reads``; when that leaves no blocking check it logs
+    ``not_judged`` and exits 0. Nothing happens
     unless the project has a gate spec — ``.convoy/gate.toml`` from the event's ``cwd``
     upward, nearest first, then the session project's (``$CONVOY_PROJECT_DIR``, else
     ``$CLAUDE_PROJECT_DIR``), then a linked worktree's main checkout's — and this
@@ -1405,7 +1514,7 @@ def hook() -> None:
     the judged tree when it is not the one the agent worked in. A gate that cannot run is
     exit 2 with a one-line reason, and so is a firing that waits out its bound for
     another firing gating the same tree (``.convoy/judge.lock``): up to 600 s, less when
-    the limits of the file's checks need the time. Before that it waits for a slot of the
+    the limits of the checks a hook may run need the time. Before that it waits for a slot of the
     machine, as ``convoy gate`` does but for part of what its timeout leaves, and runs its gate
     without one when none came free. A ``[convoy-phase: <tag>]`` marker in the
     subagent's brief scopes the gate. Every firing appends one JSON line to

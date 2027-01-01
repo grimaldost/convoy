@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -760,3 +761,24 @@ def test_a_workspace_that_is_not_a_repository_has_no_tree_problem(tmp_path: Path
     (ws / 'anything.txt').write_text('not under git\n', encoding='utf-8')
 
     assert _tree_problems(run_service.start_report(series, ws, run_id='r').problems) == []
+
+
+def test_preflight_refuses_a_check_that_declares_reads_and_names_convoy_gate(
+    tmp_path: Path,
+) -> None:
+    ws, series, outputs = _clean(tmp_path)
+    scope = Check(name='scope', run='git diff ${CONVOY_BASE}', blocking=True, reads=('base',))
+    advice = Check(name='names', run='exit 0', blocking=False, reads=('branch',))
+    joined = Check(name='joined', run='exit 0', blocking=True, judged_at='integration')
+    series = replace(series, checks=(joined, scope, advice))
+
+    report = run_service.start_report(series, ws, run_id='r')
+
+    assert [(p.kind, p.where) for p in report.problems] == [
+        ('reads', "[[checks]] 'scope'"),
+        ('reads', "[[checks]] 'names'"),
+    ]
+    assert all('`convoy gate`' in p.message for p in report.problems)
+    with pytest.raises(PreflightError):
+        run_series_headless(series, ws, run_id='r')
+    assert not outputs.exists()

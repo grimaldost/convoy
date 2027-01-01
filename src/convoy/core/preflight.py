@@ -38,8 +38,9 @@ class Problem:
     """One reason a series is not runnable, located for a human to fix.
 
     ``kind`` is a coarse category (``governance`` | ``dag`` | ``prompt`` | ``paths`` |
-    ``isolation`` | ``pins`` | ``phases``); ``where`` names the offending section; ``message``
-    explains it.
+    ``isolation`` | ``pins`` | ``phases``, and from the run's own pre-flight ``workspace``,
+    ``resume``, ``run_id``, ``reads`` and ``seat``); ``where`` names the offending section;
+    ``message`` explains it.
     """
 
     kind: str

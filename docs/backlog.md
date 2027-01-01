@@ -1854,6 +1854,49 @@ killed or unsteady one. The exit codes move to `core/exit_codes.py`.
 
 **Effort** M · **Source** [review]
 
+### CONV-B104 — The judging point, and which checks a task has. (consumer-affecting)
+
+**Change.** A check says where it is judged (`judged_at`) and what it reads besides the tree
+(`reads`); a gate may judge tasks (`--task`, `--members`, `--base`), each held to a blocking check
+unless its table says `ungated`. A hook leaves out what it cannot judge, and `convoy run` refuses
+`reads`.
+
+**Status.** Built; unreleased.
+
+**Effort** M · **Source** [review]
+
+### CONV-B105 — A `product` red is lost from the class when the limit kills its repeat.
+
+**Cause / evidence.** A check with `reruns` that fails (`product`) and whose repeat is then killed
+by its time limit ends with the class `cap`, since the class is that of the last run. The first
+failure is then only in `runs`: the repair brief does not list it, and the hook lets the agent stop
+as `not_judged`. The verdict still blocks. [review: 2026-12 reading of CONV-B103]
+
+**Change.** None yet. The question for when the section on outcome classes is revised: should a
+`product` red already seen outweigh the kill of its repeat?
+
+**Done when.** The question is answered, and the formats and gate documents say the answer.
+
+**Status.** Open question; nothing built.
+
+**Effort** S · **Source** [review]
+
+### CONV-B106 — `convoy validate` judges a gate file that gains `[[prs]]` for `--task` as a broken series.
+
+**Cause / evidence.** A gate-only file that adds `[[prs]]` tables, so that `convoy gate --task` can
+name its tasks, is no longer gate-shaped to `validate`, which answers exit 3,
+`missing required section [branches]`, while `convoy gate` runs the file. A file whose check carries
+`phases_from` was already judged so. [review: 2026-12 reading of CONV-B104]
+
+**Change.** None yet. The question: what tells a series that lost a section from a gate file that
+has tasks?
+
+**Done when.** The question is answered, and `validate` and the serving document follow it.
+
+**Status.** Open question; nothing built.
+
+**Effort** S · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2455,6 +2498,7 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 |---|---|---|
 | CONV-B102 (T64b) | A series file says which schema it is written for. Cause: nothing stamped the schema of a file, so an engine older than a key could drop it in silence. Change: the top-level `convoy_schema`, not a key of `[series]` as the watch row had it; in a file with it a name no loader reads is refused and `[extra]` is reserved, and a top-level `check` table is refused with or without it. | unreleased |
 | CONV-B103 | A red says who acts on it. Cause: a missing program, a killed check or a changed oracle was handed to the implementer to repair and counted as a trustworthy red. Change: a class on every red, by rule, with `blocking_red` unchanged; `requires`, `environment_exit_codes`, `[gate] repeat_after_kill` and `reruns`; the exit codes in `core/exit_codes.py`, so no module of the gate loads the run driver. | unreleased |
+| CONV-B104 | A check is judged where its file says, and a gate can judge named tasks. Cause: a scope check could not pass on a joined commit, and nothing told a check which base or task it judged. Change: `judged_at`, `reads`, `[[prs]] ungated`, `--at`, `--task`, `--members` and `--base`, with a named task that no blocking check gates refused. | unreleased |
 
 ### Built in the 2026-12-25 round (served by 0.21.0)
 

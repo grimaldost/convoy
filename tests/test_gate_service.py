@@ -29,6 +29,7 @@ from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK
 from convoy.core.gate import (
     AdvisoryOnlySelectionError,
     EmptySelectionError,
+    GateUsageError,
     IsolationRefusedError,
     MixedSelectionError,
     UnknownCheckError,
@@ -264,6 +265,10 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'workspace': str(tmp_path.resolve()),
         'phases': ['core'],
         'partial': False,
+        'at': 'attempt',
+        'task': None,
+        'members': [],
+        'base': None,
         'checks': [
             {
                 'name': 'a',
@@ -326,6 +331,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'tree': None,
         'path_in_tree': None,
         'clean': None,
+        'not_applicable': [],
         'left_out': [{'name': 'later-only', 'blocking': True, 'phases': ['later']}],
         'log_dir': None,
         'exit_code': EXIT_BLOCKED,
@@ -1752,3 +1758,452 @@ def test_a_deadline_that_leaves_less_than_a_second_run_records_no_repeat(
     (entry,) = gate_envelope(spec, tmp_path, outcome)['checks']
     assert (entry['class'], len(entry['runs'])) == ('cap', 1)
     assert entry['not_repeated'] == 'not repeated: no time left'
+
+
+# --- the judging point, the tasks named and what a check reads -----------------------------
+
+_SAYS_THE_VARIABLES = (
+    f'"{_PY}" -c "import os; print([os.environ.get(n) for n in '
+    "('CONVOY_TASK', 'CONVOY_MEMBER_TASKS', 'CONVOY_BASE')])\""
+)
+_TASKS = (('A', 'core'), ('B', 'api'), ('C', 'docs'))
+
+
+def _judged(name: str, *lines: str, run: str = _OK, blocking: bool = True) -> str:
+    """One ``[[checks]]`` table of a file with the stamp."""
+    head = f"[[checks]]\nname = '{name}'\nrun = {json.dumps(run)}\n"
+    return head + f'blocking = {str(blocking).lower()}\n' + ''.join(f'{line}\n' for line in lines)
+
+
+def _with_tasks(
+    *checks: str, tasks: tuple[tuple[str, str], ...] = _TASKS, ungated: tuple[str, ...] = ()
+) -> GateSpec:
+    rows = ''.join(
+        f"[[prs]]\nid = {json.dumps(task)}\nphase = '{phase}'\n"
+        + ('ungated = true\n' if task in ungated else '')
+        for task, phase in tasks
+    )
+    return load_gate_spec(
+        "convoy_schema = 1\n[series]\nid = 's'\n" + ''.join(checks) + rows, env={}
+    )
+
+
+def _names(checks: Any) -> list[str]:
+    return [check['name'] for check in checks]
+
+
+def test_a_check_of_the_other_judging_point_is_not_applicable(tmp_path: Path) -> None:
+    spec = _with_tasks(
+        _judged('own'),
+        _judged('joined', "judged_at = 'integration'", run=_RED),
+        _judged('both', "judged_at = 'both'"),
+        _judged('early', "judged_at = 'attempt'"),
+    )
+
+    attempt = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path))
+    joined = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path, at='integration'))
+
+    assert (attempt['at'], attempt['outcome']) == ('attempt', 'completed')
+    assert _names(attempt['checks']) == ['own', 'both', 'early']
+    assert attempt['not_applicable'] == ['joined']
+    assert attempt['left_out'] == []
+    assert (joined['at'], joined['outcome']) == ('integration', 'blocked')
+    assert _names(joined['checks']) == ['own', 'joined', 'both']
+    assert joined['not_applicable'] == ['early']
+    assert (attempt['task'], attempt['members'], attempt['base']) == (None, [], None)
+
+
+def test_a_judging_point_that_is_not_one_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(GateUsageError, match="'landing'"):
+        run_gate(_with_tasks(_judged('a')), tmp_path, at='landing')
+
+
+def test_a_scope_with_no_blocking_check_at_the_point_is_refused(tmp_path: Path) -> None:
+    spec = _with_tasks(_judged('joined', "judged_at = 'integration'"))
+
+    with pytest.raises(EmptySelectionError, match="'joined' is judged at integration"):
+        run_gate(spec, tmp_path)
+
+
+def _joined_repository(tmp_path: Path) -> tuple[Path, str, str]:
+    """A fresh clone detached on a joined commit, with the base it was joined to."""
+    origin = tmp_path / 'origin'
+    origin.mkdir()
+    _git(origin, 'init', '-b', 'main')
+    _git(origin, 'config', 'user.email', 't@example.com')
+    _git(origin, 'config', 'user.name', 't')
+    (origin / 'src').mkdir()
+    (origin / 'src' / 'a.txt').write_text('a\n', encoding='utf-8')
+    _git(origin, 'add', '-A')
+    _git(origin, 'commit', '-m', 'seed')
+    base = _rev_parse_head(origin)
+    _git(origin, 'checkout', '-b', 'task')
+    (origin / 'src' / 'b.txt').write_text('b\n', encoding='utf-8')
+    _git(origin, 'add', '-A')
+    _git(origin, 'commit', '-m', 'the task')
+    _git(origin, 'checkout', 'main')
+    _git(origin, 'merge', '--no-ff', '--no-edit', 'task')
+    joined = _rev_parse_head(origin)
+    _git(tmp_path, 'clone', '--quiet', str(origin), 'clone')
+    clone = tmp_path / 'clone'
+    _git(clone, 'checkout', '--quiet', '--detach', joined)
+    return clone, base, joined
+
+
+def test_a_scope_check_that_reads_the_base_is_green_on_a_joined_commit(tmp_path: Path) -> None:
+    clone, base, joined = _joined_repository(tmp_path)
+    script = tmp_path / 'scope.py'
+    script.write_text(
+        'import os, subprocess, sys\n'
+        'base = os.environ["CONVOY_BASE"]\n'
+        'changed = subprocess.run(["git", "diff", "--name-only", base, "HEAD"],\n'
+        '    capture_output=True, text=True, check=True).stdout.split()\n'
+        'sys.exit(0 if sys.argv[1] == base and changed == ["src/b.txt"] else 1)\n',
+        encoding='utf-8',
+    )
+    run = f'"{_PY}" "{script}" ${{CONVOY_BASE}}'
+    spec = _with_tasks(_judged('scope', "reads = ['base']", run=run), _judged('other'))
+
+    outcome = run_gate(spec, clone, at='integration', members=('A',), base='HEAD^1')
+    envelope = gate_envelope(spec, clone, outcome)
+
+    assert envelope['outcome'] == 'completed', envelope['checks'][0]['detail']
+    assert (envelope['base'], envelope['head'], envelope['members']) == (base, joined, ['A'])
+    assert envelope['checks'][0]['command'] == f'"{_PY}" "{script}" {base}'
+    assert envelope['checks'][0]['definition'] == definition(spec.checks[0])
+    # The command was filled in, so a check is told apart by its name.
+    assert envelope['left_out'] == [] and envelope['not_applicable'] == []
+
+    with pytest.raises(GateUsageError) as refused:
+        run_gate(spec, clone, at='integration', members=('A',))
+    assert "'scope'" in str(refused.value) and '--base' in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ('at', 'given', 'missing'),
+    [
+        ('attempt', {'base': 'HEAD'}, '--task'),
+        ('attempt', {'task': 'A'}, '--base'),
+        ('integration', {'base': 'HEAD'}, '--members'),
+        ('integration', {'members': ('A',)}, '--base'),
+    ],
+)
+def test_a_reads_check_without_what_it_needs_is_refused(
+    tmp_path: Path, at: str, given: dict[str, Any], missing: str
+) -> None:
+    _commit_one_file(tmp_path)
+    ran = tmp_path / 'ran'
+    run = f'"{_PY}" -c "open(r\'{ran}\', \'w\')"'
+    spec = _with_tasks(_judged('history', "reads = ['history']", run=run))
+
+    with pytest.raises(GateUsageError) as refused:
+        run_gate(spec, tmp_path, at=at, **given)
+
+    assert "'history'" in str(refused.value) and missing in str(refused.value)
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize(
+    ('at', 'given', 'used'),
+    [
+        ('integration', {'members': ('A',)}, '${CONVOY_TASK}'),
+        ('integration', {'members': ('A',)}, '$CONVOY_TASK'),
+        ('integration', {'members': ('A',)}, '%CONVOY_TASK%'),
+        ('integration', {'members': ('A',)}, '${env:CONVOY_TASK}'),
+        ('integration', {'members': ('A',)}, '$Env:convoy_task'),
+        ('attempt', {'task': 'A'}, '${CONVOY_MEMBER_TASKS}'),
+    ],
+)
+def test_a_name_with_no_value_at_the_point_is_refused(
+    tmp_path: Path, at: str, given: dict[str, Any], used: str
+) -> None:
+    _commit_one_file(tmp_path)
+    spec = _with_tasks(_judged('named', "reads = ['branch']", run=f'echo {used}'))
+
+    with pytest.raises(GateUsageError) as refused:
+        run_gate(spec, tmp_path, at=at, base='HEAD', **given)
+
+    assert "'named'" in str(refused.value) and 'CONVOY_' in str(refused.value)
+    assert at in str(refused.value)
+
+
+def test_the_gate_gives_a_reads_check_its_variables_and_no_other_value_reaches_a_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ('CONVOY_TASK', 'CONVOY_MEMBER_TASKS', 'CONVOY_BASE'):
+        monkeypatch.setenv(name, 'from-the-host')
+    _commit_one_file(tmp_path)
+    head = _rev_parse_head(tmp_path)
+    set_by_file = "env = { CONVOY_TASK = 'from-the-file', CONVOY_MEMBER_TASKS = 'x' }"
+    spec = _with_tasks(
+        _judged('reads', "reads = ['base']", set_by_file, run=_SAYS_THE_VARIABLES),
+        _judged('plain', run=_SAYS_THE_VARIABLES),
+        _judged('own', set_by_file, run=_SAYS_THE_VARIABLES),
+    )
+
+    def said(**given: Any) -> list[str]:
+        results = run_gate(spec, tmp_path, base='HEAD', **given).verdict.results
+        return [result.output_tail.split('\n', 1)[1] for result in results]
+
+    assert said(task='B') == [
+        f"['B', None, '{head}']",
+        '[None, None, None]',
+        "['from-the-file', 'x', None]",
+    ]
+    assert said(at='integration', members=('C', 'A', 'C'))[0] == f"[None, 'A,C', '{head}']"
+
+
+_UNWRITABLE_IDS = [
+    *('a;b', 'a$b', 'a&b', 'a\x00b', 'api v2', 'api^', 'x%OS%', '--help', '-x', '#2', '/q'),
+    *('', ' ', 'a,b', 'caf\u00e9', 'a\n'),
+]
+
+
+@pytest.mark.parametrize('name', _UNWRITABLE_IDS)
+@pytest.mark.parametrize('flag', ['task', 'members'])
+def test_a_task_id_with_shell_syntax_fills_no_command(tmp_path: Path, flag: str, name: str) -> None:
+    _commit_one_file(tmp_path)
+    ran = tmp_path / 'ran'
+    variable = 'CONVOY_TASK' if flag == 'task' else 'CONVOY_MEMBER_TASKS'
+    run = f'"{_PY}" -c "open(r\'{ran}\', \'w\')" ${{{variable}}}'
+    spec = _with_tasks(_judged('named', "reads = ['branch']", run=run), tasks=((name, 'core'),))
+    given: dict[str, Any] = (
+        {'task': name} if flag == 'task' else {'at': 'integration', 'members': (name,)}
+    )
+
+    with pytest.raises(GateUsageError) as refused:
+        run_gate(spec, tmp_path, base='HEAD', **given)
+
+    assert "'named'" in str(refused.value) and ascii(name) in str(refused.value)
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize('name', ['api', 'A-03', 'v1.2', 'core/api_x', '.hidden', '9'])
+def test_a_task_id_of_the_characters_allowed_is_written_into_the_command(
+    tmp_path: Path, name: str
+) -> None:
+    _commit_one_file(tmp_path)
+    spec = _with_tasks(
+        _judged('named', "reads = ['branch']", run='echo ${CONVOY_TASK}'),
+        tasks=((name, 'core'),),
+    )
+
+    outcome = run_gate(spec, tmp_path, task=name, base='HEAD')
+
+    assert outcome.exit_code == EXIT_OK
+    assert outcome.selected[0].run == f'echo {name}'
+
+
+def test_an_id_is_refused_only_where_a_reads_check_is_selected(tmp_path: Path) -> None:
+    spec = _with_tasks(_judged('plain'), tasks=(('api v2', 'core'),))
+
+    assert run_gate(spec, tmp_path, task='api v2').exit_code == EXIT_OK
+
+
+@pytest.mark.parametrize(
+    ('names', 'ungated', 'given'),
+    [
+        (('unit', 'joined'), (), {}),
+        (('joined',), (), {}),
+        (('joined',), ('D',), {'task': 'D'}),
+        (('unit', 'joined'), (), {'task': 'A'}),
+    ],
+    ids=['company', 'alone', 'ungated task', 'task'],
+)
+def test_a_check_named_that_is_not_judged_at_the_point_is_refused_by_name(
+    tmp_path: Path, names: tuple[str, ...], ungated: tuple[str, ...], given: dict[str, Any]
+) -> None:
+    ran = tmp_path / 'ran'
+    spec = _with_tasks(
+        _judged('unit', run=f'"{_PY}" -c "open(r\'{ran}\', \'w\')"'),
+        _judged('joined', "judged_at = 'integration'", run=_RED),
+        tasks=(('A', 'core'), ('D', 'docs')),
+        ungated=ungated,
+    )
+
+    with pytest.raises(MixedSelectionError) as refused:
+        run_gate(spec, tmp_path, names=names, **given)
+
+    assert "'joined' is judged at integration" in str(refused.value)
+    assert "'unit'" not in str(refused.value)
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize('base', ['', 'nothing', 'HEAD..HEAD', '--all', 'a\x00b'])
+def test_a_base_that_names_no_commit_is_refused(tmp_path: Path, base: str) -> None:
+    _commit_one_file(tmp_path)
+
+    with pytest.raises(GateUsageError, match='--base'):
+        run_gate(_with_tasks(_judged('a')), tmp_path, base=base)
+
+
+@pytest.mark.parametrize(
+    ('given', 'named'),
+    [
+        ({'at': 'integration', 'task': 'A'}, "--task names 'A'"),
+        ({'members': ('A', 'B')}, "--members names 'A', 'B'"),
+        ({'members': ()}, '--members names no task'),
+        ({'task': 'A', 'members': ('B',)}, "--members names 'B'"),
+        ({'task': 'Z'}, "'Z'"),
+        ({'task': ''}, "''"),
+        ({'at': 'integration', 'members': ('A', 'Z')}, "'Z'"),
+        ({'at': 'integration', 'members': ()}, '--members'),
+    ],
+)
+def test_a_task_argument_that_has_no_answer_is_refused(
+    tmp_path: Path, given: dict[str, Any], named: str
+) -> None:
+    with pytest.raises(GateUsageError) as refused:
+        run_gate(_with_tasks(_judged('a')), tmp_path, **given)
+
+    assert named in str(refused.value)
+
+
+# The ids are in no file these are used with, so only the question can put them in a refusal.
+_ASKED = [
+    ({'task': 'X'}, "--task names 'X'"),
+    ({'at': 'integration', 'members': ('Y', 'X', 'Y')}, "--members names 'Y', 'X',"),
+]
+
+
+@pytest.mark.parametrize(('given', 'named'), _ASKED, ids=['task', 'members'])
+def test_a_task_argument_against_a_file_with_no_tasks_is_refused(
+    tmp_path: Path, given: dict[str, Any], named: str
+) -> None:
+    spec = _with_tasks(_judged('a'), tasks=())
+
+    with pytest.raises(GateUsageError, match=r'no \[\[prs\]\]') as refused:
+        run_gate(spec, tmp_path, **given)
+
+    assert named in str(refused.value)
+
+
+@pytest.mark.parametrize(('given', 'named'), _ASKED, ids=['task', 'members'])
+@pytest.mark.parametrize(
+    ('prs', 'fault'),
+    [
+        ("[[prs]]\nid = 'A'\n", "'phase'"),
+        ("[[prs]]\nid = 'A'\nphase = 'p'\nungated = 'yes'\n", "'ungated'"),
+        ("[[prs]]\nid = 'A'\nphase = 'p'\n[[prs]]\nid = 'A'\nphase = 'q'\n", 'duplicate'),
+    ],
+)
+def test_the_task_tables_are_read_only_when_a_task_is_named(
+    tmp_path: Path, prs: str, fault: str, given: dict[str, Any], named: str
+) -> None:
+    text = "convoy_schema = 1\n[series]\nid = 's'\n" + _judged('a') + prs
+    spec = load_gate_spec(text, env={})
+
+    assert run_gate(spec, tmp_path).exit_code == EXIT_OK
+    with pytest.raises(GateUsageError, match=fault) as refused:
+        run_gate(spec, tmp_path, **given)
+    assert named in str(refused.value)
+
+
+def test_a_task_is_judged_by_the_phase_its_table_gives(tmp_path: Path) -> None:
+    """No check lists the phase ``docs``, and the checks with no ``phases`` gate its task."""
+    spec = _with_tasks(
+        _judged('all'), _judged('core', "phases = ['core']"), _judged('api', "phases = ['api']")
+    )
+
+    def ran(**given: Any) -> tuple[list[str], list[str]]:
+        envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path, **given))
+        return _names(envelope['checks']), _names(envelope['left_out'])
+
+    assert ran(task='C') == (['all'], ['core', 'api'])
+    assert ran(task='A') == (['all', 'core'], ['api'])
+    assert ran(at='integration', members=('A', 'B')) == (['all', 'core', 'api'], [])
+    envelope = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path, task='C'))
+    assert envelope['task'] == 'C'
+
+
+@pytest.mark.parametrize(
+    ('given', 'named'),
+    [
+        ({'task': 'B'}, "'B'"),
+        ({'at': 'integration', 'members': ('A', 'B')}, "'B'"),
+        ({'task': 'B', 'names': ('advice',)}, "'B'"),
+    ],
+)
+def test_a_task_no_blocking_check_gates_is_refused_by_name(
+    tmp_path: Path, given: dict[str, Any], named: str
+) -> None:
+    """The check of the other judging point does not help it, nor does what gates another."""
+    spec = _with_tasks(
+        _judged('core', "phases = ['core']"),
+        _judged('advice', "phases = ['api']", blocking=False),
+        _judged('later', "phases = ['api']", "judged_at = 'integration'"),
+    )
+    if given.get('at') == 'integration':
+        spec = replace(spec, checks=spec.checks[:2])
+
+    with pytest.raises(AdvisoryOnlySelectionError) as refused:
+        run_gate(spec, tmp_path, **given)
+
+    assert f'task {named}' in str(refused.value) and "'A'" not in str(refused.value)
+
+
+def test_a_task_that_states_ungated_needs_no_blocking_check(tmp_path: Path) -> None:
+    spec = _with_tasks(
+        _judged('core', "phases = ['core']"),
+        _judged('advice', "phases = ['api']", blocking=False),
+        ungated=('B', 'C'),
+    )
+
+    nothing = gate_envelope(spec, tmp_path, run_gate(spec, tmp_path, task='C'))
+    advised = run_gate(spec, tmp_path, task='B')
+    joined = run_gate(spec, tmp_path, at='integration', members=('B', 'C'))
+
+    assert (nothing['outcome'], nothing['ok'], nothing['checks']) == ('completed', True, [])
+    assert _names(nothing['left_out']) == ['core', 'advice']
+    assert [check.name for check in advised.selected] == ['advice']
+    assert [check.name for check in joined.selected] == ['advice']
+    # With a task beside it that is not ungated, what is left still needs a blocking check.
+    with pytest.raises(AdvisoryOnlySelectionError):
+        run_gate(spec, tmp_path, at='integration', members=('A', 'B'), names=('advice',))
+
+
+@pytest.mark.parametrize(
+    ('given', 'named'),
+    [
+        ({'task': 'B'}, "task 'B'"),
+        ({'at': 'integration', 'members': ('C', 'B')}, "task 'B', 'C'"),
+    ],
+    ids=['task', 'members'],
+)
+def test_a_phase_that_no_check_of_the_tasks_covers_is_refused_with_the_tasks(
+    tmp_path: Path, given: dict[str, Any], named: str
+) -> None:
+    """A check of the file covers the phase, so the phase alone would not say what is wrong."""
+    spec = _with_tasks(
+        _judged('core', "phases = ['core']"),
+        _judged('api', "phases = ['api']"),
+        _judged('docs', "phases = ['docs']"),
+    )
+
+    with pytest.raises(EmptySelectionError) as refused:
+        run_gate(spec, tmp_path, ('core',), **given)
+
+    assert "phase 'core'" in str(refused.value) and named in str(refused.value)
+
+
+def test_the_other_selections_narrow_the_scope_of_the_tasks(tmp_path: Path) -> None:
+    spec = _with_tasks(
+        _judged('all'), _judged('core', "phases = ['core']"), _judged('api', "phases = ['api']")
+    )
+
+    assert _ran(run_gate(spec, tmp_path, task='A', names=('core',))) == ['core']
+    assert _ran(run_gate(spec, tmp_path, ('api',), task='A')) == ['all']
+    with pytest.raises(MixedSelectionError) as refused:
+        run_gate(spec, tmp_path, task='A', names=('core', 'api'))
+    assert "'api'" in str(refused.value) and "'A'" in str(refused.value)
+
+
+def test_a_phase_is_judged_at_the_point_asked_for(tmp_path: Path) -> None:
+    spec = _with_tasks(
+        _judged('core', "phases = ['core']"),
+        _judged('api', "phases = ['api']", "judged_at = 'integration'"),
+    )
+
+    with pytest.raises(EmptySelectionError, match="phase 'api'"):
+        run_gate(spec, tmp_path, ('core', 'api'))
+    assert _ran(run_gate(spec, tmp_path, ('core', 'api'), at='integration')) == ['core', 'api']

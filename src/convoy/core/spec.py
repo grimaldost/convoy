@@ -71,6 +71,29 @@ _KNOWN_GOVERNANCE_KEYS = frozenset(
     }
 )
 
+# The points a tree is judged at: a task's own tree, and the tree that results from joining the
+# task to the base. A check says with ``judged_at`` where it is judged, at one or at both.
+ATTEMPT = 'attempt'
+INTEGRATION = 'integration'
+BOTH = 'both'
+JUDGED_AT = frozenset({ATTEMPT, INTEGRATION, BOTH})
+# What besides the tree a check may say it ``reads``.
+READS = frozenset({'base', 'history', 'branch'})
+# The variables a gate fills for a check that says what it reads. Their braced form in ``run``
+# is left as written at load.
+TASK_VARIABLE = 'CONVOY_TASK'
+MEMBERS_VARIABLE = 'CONVOY_MEMBER_TASKS'
+BASE_VARIABLE = 'CONVOY_BASE'
+GATE_VARIABLES = (TASK_VARIABLE, MEMBERS_VARIABLE, BASE_VARIABLE)
+_GATE_NAME = '(CONVOY_(?:TASK|MEMBER_TASKS|BASE))'
+# One of them as a command names it: for PowerShell (``$env:``, braced or not) and ``cmd.exe``,
+# which on Windows read a name in either case, or for a POSIX shell, which does not.
+_GATE_REFERENCE = re.compile(
+    rf'(?i:\$\{{?env:{_GATE_NAME})(?![A-Za-z0-9_])'
+    rf'|\$\{{?{_GATE_NAME}(?![A-Za-z0-9_])'
+    rf'|%(?i:{_GATE_NAME})(?=[%:])'
+)
+
 # The newest schema stamp, the top-level ``convoy_schema``, that this engine reads.
 CONVOY_SCHEMA = 1
 # What a stamp written under [series] is told: there it reads as one and is none.
@@ -114,6 +137,8 @@ _KNOWN_CHECK_KEYS = frozenset(
         'requires',
         'environment_exit_codes',
         'reruns',
+        'judged_at',
+        'reads',
     }
 )
 _KNOWN_ROLE_KEYS = frozenset({'implementation', 'review', 'fix'})
@@ -139,7 +164,7 @@ _KNOWN_KEYS: Mapping[str, frozenset[str]] = MappingProxyType(
         '[gate]': frozenset({'repeat_after_kill'}),
         '[[checks]]': _KNOWN_CHECK_KEYS,
         '[[prs]]': frozenset(
-            {'id', 'branch', 'prompt', 'phase', 'depends_on', 'model', 'tier', 'effort'}
+            {'id', 'branch', 'prompt', 'phase', 'depends_on', 'model', 'tier', 'effort', 'ungated'}
         ),
     }
 )
@@ -155,6 +180,9 @@ _STAMPED_KEYS: frozenset[tuple[str, str]] = frozenset(
         ('[[checks]]', 'requires'),
         ('[[checks]]', 'environment_exit_codes'),
         ('[[checks]]', 'reruns'),
+        ('[[checks]]', 'judged_at'),
+        ('[[checks]]', 'reads'),
+        ('[[prs]]', 'ungated'),
     }
 )
 # The most repeats a file may ask for, of either kind.
@@ -326,6 +354,12 @@ class Check:
     # How often a ``product`` red of this check is repeated by the gate, where one green run
     # makes it green. ``convoy run`` repeats nothing.
     reruns: int = 0
+    # The judging point of the check: ``ATTEMPT``, ``INTEGRATION`` or ``BOTH``. ``convoy run``
+    # ignores it.
+    judged_at: str = BOTH
+    # What besides the tree decides its result, among ``READS``. Such a check is given the
+    # ``GATE_VARIABLES``; a hook does not run it, and ``convoy run`` refuses its file.
+    reads: tuple[str, ...] = ()
     # The text of the file this check was loaded from; ``None`` for one built without a file.
     # Two checks that run alike are equal, so it takes no part in that. It is what
     # ``core.coverage.definition`` reads, so a field added there is added here.
@@ -340,6 +374,17 @@ class Check:
 # ``SubprocessGateRunner``'s own default, restated as data so the subset loader and the
 # runner cannot drift apart silently (test-pinned against the runner's signature).
 DEFAULT_GATE_TIMEOUT_SECONDS = 300
+
+
+@dataclass(frozen=True)
+class Task:
+    """One ``[[prs]]`` table as a gate asked about tasks reads it."""
+
+    id: str
+    phase: str
+    depends_on: tuple[str, ...] = ()
+    # That no blocking check need gate the task.
+    ungated: bool = False
 
 
 @dataclass(frozen=True)
@@ -364,6 +409,10 @@ class GateSpec:
     pr_phases: tuple[str, ...] = field(default=(), compare=False)
     # ``[gate] repeat_after_kill``: how often the gate repeats a check a limit killed.
     repeat_after_kill: int = DEFAULT_REPEAT_AFTER_KILL
+    # The ``[[prs]]`` tables, for a gate asked about tasks. ``tasks_fault`` says why they cannot
+    # be read, and is told to such a gate alone.
+    tasks: tuple[Task, ...] = field(default=(), compare=False)
+    tasks_fault: str = field(default='', compare=False)
 
     @property
     def worst_case_seconds(self) -> int:
@@ -401,6 +450,9 @@ class PR:
     model: str | None = None
     tier: str | None = None
     effort: str | None = None
+    # That no blocking check need gate it, which a gate asked about it takes. Pre-flight does
+    # not read it.
+    ungated: bool = False
 
 
 @dataclass(frozen=True)
@@ -902,6 +954,8 @@ def expand_env(
     key: str,
     *,
     refused: re.Pattern[str] = _SHELL_SYNTAX,
+    at_gate: bool = False,
+    leave_gate_names: bool = False,
 ) -> str:
     """Expand ``${CONVOY_*}`` in a check's ``run`` or ``asset``, an ``env`` value or a pinned path.
 
@@ -915,6 +969,11 @@ def expand_env(
     the variable, and so is a value carrying shell syntax (quotes, ``$``, ``;`` and the
     like): the expansion is textual, into a string a shell reads or may read, so the value must
     be a path and nothing more. *refused* is that syntax; a value of ``env`` takes ``;``.
+
+    The ``GATE_VARIABLES`` are no part of the environment. A load leaves them as written in
+    ``run``, and says so with *leave_gate_names*, and refuses them anywhere else; the gate
+    fills them just before the check runs, and says so with *at_gate*, which expands them
+    from *env* like any other.
     """
 
     def _resolve(match: re.Match[str]) -> str:
@@ -922,6 +981,12 @@ def expand_env(
         if not name.startswith('CONVOY_'):
             raise SpecError(
                 f'{where}: {key!r} references ${{{name}}}; only CONVOY_* variables expand'
+            )
+        if name in GATE_VARIABLES and not at_gate:
+            if leave_gate_names:
+                return match.group(0)
+            raise SpecError(
+                f'{where}: {key!r} references ${{{name}}}, which the gate fills only in run'
             )
         if name not in env:
             raise SpecError(
@@ -1092,6 +1157,25 @@ def _written_pins(data: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     return tuple(sorted((path, digest.lower()) for path, digest in table.items()))
 
 
+def gate_variables_in(run: str) -> tuple[str, ...]:
+    """The ``GATE_VARIABLES`` that the command *run* names, each once, in order."""
+    found = (next(filter(None, match.groups())).upper() for match in _GATE_REFERENCE.finditer(run))
+    return tuple(dict.fromkeys(found))
+
+
+def _parse_reads(data: Mapping[str, Any], where: str) -> tuple[str, ...]:
+    if 'reads' not in data:
+        return ()
+    reads = _optional_str_tuple(data, 'reads', where)
+    if not reads:
+        raise SpecError(
+            f'{where}: {"reads"!r} must name at least one of {", ".join(sorted(READS))}'
+        )
+    for each in reads:
+        _in_choices(each, 'reads', where, READS)
+    return tuple(dict.fromkeys(reads))
+
+
 def _parse_check(
     data: Mapping[str, Any], index: int, env: Mapping[str, str], shared: Mapping[str, str]
 ) -> Check:
@@ -1112,7 +1196,15 @@ def _parse_check(
         if not phase.strip():
             raise SpecError(f'{where}: {"phases"!r} entries must be non-empty')
     name = _require_str(data, 'name', where)
-    run = expand_env(written.run, env, where, 'run')
+    judged_at = _optional_choice(data, 'judged_at', where, JUDGED_AT) or BOTH
+    reads = _parse_reads(data, where)
+    if not reads and (named := gate_variables_in(written.run)):
+        raise SpecError(
+            f'[[checks]] {name!r}: run names {named[0]}, which the gate fills only for a check '
+            f'that declares reads; declare reads, in a file with convoy_schema = {CONVOY_SCHEMA}, '
+            'or give a variable of your own another name'
+        )
+    run = expand_env(written.run, env, where, 'run', leave_gate_names=True)
     asset = expand_env(written.asset, env, where, 'asset')
     own = _parse_env(data, env, where, f'{where}.env', check=name)
     check = Check(
@@ -1131,6 +1223,8 @@ def _parse_check(
         requires=_optional_commands(data, 'requires', where),
         environment_exit_codes=_environment_exit_codes(data, where),
         reruns=_optional_repeats(data, 'reruns', where, default=0),
+        judged_at=judged_at,
+        reads=reads,
     )
     # The names as the file writes them, not the merged ones: whether a pair in two cases is
     # kept or one of it dropped depends on the expanded values, which differ by machine.
@@ -1159,6 +1253,7 @@ def _parse_pr(data: Mapping[str, Any], index: int) -> PR:
         model=_optional_nonempty_str(data, 'model', where),
         tier=_optional_nonempty_str(data, 'tier', where),
         effort=_optional_choice(data, 'effort', where, EFFORT_LEVELS),
+        ungated=_optional_bool(data, 'ungated', where, default=False),
     )
 
 
@@ -1178,6 +1273,24 @@ def _pr_rows(data: Mapping[str, Any]) -> list[_PRRow]:
         )
         for index, table in enumerate(_require_table_array(data, 'prs', 'series.toml'))
     ]
+
+
+def _read_tasks(data: Mapping[str, Any]) -> tuple[tuple[Task, ...], str]:
+    """The tasks of the ``[[prs]]`` tables of *data*, or why they cannot be read.
+
+    Not raised: a gate asked about no task does not read them, and loads the file all the same.
+    """
+    try:
+        rows = _pr_rows(data)
+        _dependency_ordered(rows)
+        tables = data.get('prs', [])
+        tasks = tuple(
+            Task(*row, _optional_bool(table, 'ungated', f'[[prs]][{index}]', default=False))
+            for index, (row, table) in enumerate(zip(rows, tables, strict=True))
+        )
+    except SpecError as exc:
+        return (), str(exc)
+    return tasks, ''
 
 
 def _pr_tags(prs: Sequence[_PRRow]) -> tuple[str, ...]:
@@ -1537,8 +1650,10 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     check carries ``phases_from``, the ``id``, ``phase`` and ``depends_on`` of each
     ``[[prs]]`` table are read to resolve it, and the phases are kept as
     ``GateSpec.pr_phases``. A fault of that graph is then refused here, and so is a check
-    that lists a tag no ``[[prs]]`` declares. Without the key, the values of ``[[prs]]`` are not
-    read; the names of its keys are checked all the same.
+    that lists a tag no ``[[prs]]`` declares. Without the key, a fault in the values of
+    ``[[prs]]`` refuses no load: the tables are kept as ``GateSpec.tasks``, and why they cannot
+    be read as ``GateSpec.tasks_fault``, for a gate asked about a task. The names of their keys
+    are checked all the same.
 
     The check tables go through the same parser as :func:`load_series`, so a check means
     exactly the same thing to ``gate`` as to ``run``. Raises ``SpecError`` on any invalid input,
@@ -1593,7 +1708,10 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
         if 'timeout_seconds' in governance:
             timeout = _require_timeout_seconds(governance, '[governance]')
 
+    tasks, tasks_fault = _read_tasks(data)
     return GateSpec(
+        tasks=tasks,
+        tasks_fault=tasks_fault,
         id=_require_str(series_table, 'id', '[series]'),
         checks=checks,
         timeout_seconds=timeout,
@@ -1606,12 +1724,12 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
 def _check_table(check: Check) -> dict[str, Any]:
     """One ``[[checks]]`` table for ``dump_series``.
 
-    ``asset``, ``repair_hint``, ``phases``, ``env``, ``pins``, ``requires`` and
-    ``environment_exit_codes`` are omitted when empty, ``reruns`` when 0, and
-    ``timeout_seconds`` when unset (each re-parses as its own default), so a check that never
-    used them round-trips to the same minimal table. ``phases`` is the resolved list, so no
-    ``phases_from`` is written. ``env`` is the merged one, values included, so no ``[env]`` is
-    written: the dump is a series file, not a record.
+    ``asset``, ``repair_hint``, ``phases``, ``env``, ``pins``, ``requires``, ``reads`` and
+    ``environment_exit_codes`` are omitted when empty, ``reruns`` when 0, ``judged_at`` when
+    ``both``, and ``timeout_seconds`` when unset (each re-parses as its own default), so a check
+    that never used them round-trips to the same minimal table. ``phases`` is the resolved list,
+    so no ``phases_from`` is written. ``env`` is the merged one, values included, so no ``[env]``
+    is written: the dump is a series file, not a record.
     """
     table: dict[str, Any] = {
         'name': check.name,
@@ -1637,6 +1755,10 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['environment_exit_codes'] = list(check.environment_exit_codes)
     if check.reruns:
         table['reruns'] = check.reruns
+    if check.judged_at != BOTH:
+        table['judged_at'] = check.judged_at
+    if check.reads:
+        table['reads'] = list(check.reads)
     return table
 
 
@@ -1662,8 +1784,8 @@ def _pr_table(pr: PR) -> dict[str, Any]:
     """One ``[[prs]]`` table for ``dump_series``.
 
     ``model``, ``tier`` and ``effort`` are omitted when unset (each re-parses as its
-    ``None`` default), so a PR that inherits ``[governance]`` round-trips to the same
-    minimal table.
+    ``None`` default), and ``ungated`` when false, so a PR that inherits ``[governance]``
+    round-trips to the same minimal table.
     """
     table: dict[str, Any] = {
         'id': pr.id,
@@ -1678,6 +1800,8 @@ def _pr_table(pr: PR) -> dict[str, Any]:
         table['tier'] = pr.tier
     if pr.effort is not None:
         table['effort'] = pr.effort
+    if pr.ungated:
+        table['ungated'] = True
     return table
 
 

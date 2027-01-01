@@ -173,6 +173,29 @@ def _run_id_problems(series: Series, run_id: str) -> list[Problem]:
     ]
 
 
+def _unhonoured_problems(series: Series) -> list[Problem]:
+    """Refuse what the file asks of a check that ``convoy run`` cannot give it.
+
+    A check that declares ``reads`` needs a base and the task or tasks judged, which the run
+    does not pass to it; ``convoy gate`` does. Only the run refuses: ``convoy validate``, which
+    shares the rest of pre-flight, takes such a file. ``judged_at`` is not here, since a run
+    judges each task on top of the joined state and so runs every check its phases select.
+    """
+    return [
+        Problem(
+            kind='reads',
+            where=f'[[checks]] {check.name!r}',
+            message=(
+                'declares reads, which convoy run does not honour: it gives a check no base and '
+                'no task. Judge the tree with `convoy gate`, which takes --base, --task and '
+                '--members'
+            ),
+        )
+        for check in series.checks
+        if check.reads
+    ]
+
+
 def abandon_orphaned_run(series: Series, *, reason: str = ABANDONED_BY_CLEAN_REASON) -> str | None:
     """Close a killed run's ledger entry with a terminal ``run_abandoned`` line.
 
@@ -220,6 +243,7 @@ def start_report(
     report = preflight(series, workspace)
     problems = [
         *report.problems,
+        *_unhonoured_problems(series),
         *_resume_problems(series, workspace, fresh=fresh, resume=resume),
         *_tree_problems(workspace, fresh=fresh, resume=resume),
         *_run_id_problems(series, run_id),

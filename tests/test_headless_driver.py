@@ -2367,3 +2367,18 @@ def test_a_run_repeats_no_check(harness: Harness) -> None:
 
     assert outcome.outcome == 'blocked'
     assert runs.read_text(encoding='utf-8') == 'x'
+
+
+def test_the_run_runs_a_check_judged_at_integration(harness: Harness) -> None:
+    """A run judges a task on top of the joined state, so ``judged_at`` leaves it nothing out."""
+    checks = (
+        Check(name='joined', run=_PASS_CMD, blocking=True, judged_at='integration'),
+        Check(name='early', run=_PASS_CMD, blocking=True, judged_at='attempt'),
+    )
+    series = replace(_one_pr_series(harness.series), checks=checks)
+
+    outcome = _run(harness, series, FakeSpawn([ok_result()]), 'run-judged')
+
+    assert outcome.exit_code == EXIT_OK
+    (gate,) = _events_of(_read_events(harness.outputs), 'gate_complete')
+    assert [check['name'] for check in _checks_of(gate)] == ['joined', 'early']
