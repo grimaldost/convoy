@@ -3427,6 +3427,7 @@ def test_gate_takes_the_judging_point_the_tasks_and_the_base(tmp_path: Path) -> 
         (('--at', 'integration', '--members', '', '--base', 'HEAD'), '--members'),
         (('--at', 'integration', '--task', 'A', '--base', 'HEAD'), '--task'),
         (('--task', 'Z', '--base', 'HEAD'), "'Z'"),
+        (('--task', 'A', '--task', 'B', '--base', 'HEAD'), "'B'"),
     ],
 )
 def test_gate_refuses_a_task_argument_with_the_usage_code(

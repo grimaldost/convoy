@@ -593,7 +593,7 @@ def gate(
                 'Run only the check of this name. Repeatable; the named checks run in '
                 'the order the file declares them, each once, and the envelope says '
                 'partial. A name no check has, --check with --phase, or a check that gates '
-                'none of the tasks named, is refused (usage).'
+                'none of the tasks named or is not judged at the point, is refused (usage).'
             ),
         ),
     ] = None,
@@ -605,17 +605,19 @@ def gate(
             help=(
                 "The judging point: attempt, a task's own tree, or integration, the tree that "
                 'results from joining the task to the base. A check whose judged_at names the '
-                'other point is not run, and the envelope lists it in not_applicable.'
+                'other point is not run, and the envelope lists it in not_applicable; one named '
+                'with --check is refused (usage).'
             ),
         ),
     ] = ATTEMPT,
     task: Annotated[
-        str | None,
+        list[str] | None,
         typer.Option(
             '--task',
             metavar='ID',
             help=(
-                'At attempt: judge this [[prs]] table, by the checks that gate its phase, which '
+                'At attempt: judge this [[prs]] table, one only, by the checks that gate its '
+                'phase, which '
                 '--phase or --check may narrow. One that no blocking check gates is refused '
                 '(usage), unless it states ungated.'
             ),
@@ -841,6 +843,12 @@ def gate(
     phases = tuple(phase or ())
     recorder = GateRecorder(log_dir, tell=say)
     try:
+        # A list so that a second --task is seen: the last one would otherwise win in silence.
+        if task and len(set(task)) > 1:
+            raise GateUsageError(
+                f'--task names one task, and got {", ".join(map(repr, task))}; the tasks joined '
+                'are named at integration, with --members'
+            )
         slots = machine_slots(os.environ, tell=say)
         outcome = run_gate(
             spec,
@@ -848,7 +856,7 @@ def gate(
             phases,
             names=tuple(check or ()),
             at=at,
-            task=task,
+            task=task[0] if task else None,
             members=None if not members else _ids(members),
             base=base,
             recorder=recorder,

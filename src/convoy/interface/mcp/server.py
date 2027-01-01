@@ -513,7 +513,7 @@ async def convoy_gate(
                 'Optional check names. Only the named checks run, in the order the file '
                 'declares them, each once, and the result says partial: true. Empty names '
                 'nothing. A name no check has, names together with phases, or a name that '
-                'gates none of the tasks named, is a usage result.'
+                'gates none of the tasks named or is not judged at the point, is a usage result.'
             )
         ),
     ] = None,
@@ -523,7 +523,8 @@ async def convoy_gate(
             description=(
                 "The judging point: attempt (the default), a task's own tree, or integration, "
                 'the tree that results from joining the task to the base. A check whose '
-                'judged_at names the other point is not run and is listed in not_applicable.'
+                'judged_at names the other point is not run and is listed in not_applicable; one '
+                'named in checks is a usage result.'
             )
         ),
     ] = None,
@@ -568,8 +569,9 @@ async def convoy_gate(
 
     A gate judges at one point (``at``). ``task`` and ``members`` name tasks of ``[[prs]]`` and
     select the checks that gate them; ``phases`` or ``checks`` narrow that scope, and a check
-    named that gates none of the tasks is a usage result. A check that declares ``reads`` needs
-    ``base`` with ``task`` at attempt, or with ``members`` at integration.
+    named that gates none of the tasks, or is not judged at the point, is a usage result. A
+    check that declares ``reads`` needs ``base`` with ``task`` at attempt, or with ``members`` at
+    integration.
 
     Returns the gate envelope: ``ok``, ``outcome`` (``completed`` | ``blocked`` |
     ``usage``), ``series_id``, ``workspace``, ``phases``, ``partial`` (true exactly when

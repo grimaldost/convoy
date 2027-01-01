@@ -25,9 +25,10 @@ anything executes, and mapped to a ``usage`` outcome rather than a verdict
 (:class:`~convoy.core.gate.GateUsageError` and its subclasses carry the reasons; :func:`run_gate`
 lists them): an empty selection, a name the gate does not know, a mix of selections that has no
 one answer, a task or a phase that no blocking check covers, what a ``reads`` check needs and was
-not given, and a blocking independent check whose isolation cannot be backed. The common thread:
-a gate-only caller asked a question — the run path handles the same conditions with pre-flight
-problems and author-declared advisories, which a standalone invocation does not have. One more
+not given or cannot be given, and a blocking independent check whose isolation cannot be backed.
+The common thread: a gate-only caller asked a question — the run path handles the same conditions
+with pre-flight problems and author-declared advisories, which a standalone invocation does not
+have. One more
 concerns the record alone: a named folder that cannot be used.
 """
 
@@ -939,6 +940,27 @@ def _judged_elsewhere(checks: Sequence[Check], at: str | None) -> str:
     return f'; {named} {verb} judged at {other[0].judged_at}, and this gate judges at {at}'
 
 
+def _refuse_a_name_judged_elsewhere(
+    checks: Sequence[Check], names: Sequence[str], at: str | None
+) -> None:
+    """Refuse a check named that is not judged at the point asked for, whatever else is named.
+
+    A caller that names a check asks for its verdict, and a green without it would not be one.
+    """
+    if at is None:
+        return
+    elsewhere = [check for check in checks if check.name in names and not judged_there(check, at)]
+    if not elsewhere:
+        return
+    named = ', '.join(repr(check.name) for check in elsewhere)
+    verb, them = ('is', 'it') if len(elsewhere) == 1 else ('are', 'them')
+    other = elsewhere[0].judged_at
+    raise MixedSelectionError(
+        f'check {named} {verb} judged at {other}, and this gate judges at {at}: ask with --at '
+        f'{other}, or leave {them} out'
+    )
+
+
 def _scope_of(
     checks: Sequence[Check],
     here: Sequence[Check],
@@ -1021,6 +1043,7 @@ def select_checks(
             f'phase tag(s) {named} appear on no check (declared: {quoted}) — the gate you named '
             f'cannot run, and a green from the remaining checks would look gated while it never was'
         )
+    _refuse_a_name_judged_elsewhere(spec.checks, names, at)
     here = spec.checks
     if at is not None:
         here = tuple(check for check in spec.checks if judged_there(check, at))
@@ -1131,14 +1154,21 @@ def _full_commit(workspace: Path, name: str) -> str:
     return commit
 
 
+# What the id of a task may be when a command is given it: no shell reads any of these
+# characters as syntax, and an id that starts with ``-`` would be read as an option.
+_WRITABLE_ID = re.compile('[A-Za-z0-9._/][A-Za-z0-9._/-]*')
+
+
 def _filled(
-    selected: Sequence[Check], at: str, values: Mapping[str, str | None]
+    selected: Sequence[Check], at: str, values: Mapping[str, str | None], ids: Sequence[str]
 ) -> tuple[Check, ...]:
     """*selected* with the ``GATE_VARIABLES`` of each ``reads`` check written into its command.
 
-    Refused, naming the check: a ``reads`` check without the base, or without the task or the
-    tasks of the point judged at; a command that names a variable this point gives no value; and
-    a value that a shell would read as syntax.
+    *ids* are those of the tasks the values hold. Refused, naming the check: a ``reads`` check
+    without the base, or without the task or the tasks of the point judged at; a command that
+    names a variable this point gives no value; and an id that is not made of ASCII letters,
+    digits, ``.``, ``_``, ``/`` and ``-``, is empty or starts with ``-``, since it is written
+    into a command that nothing quotes.
     """
     reading = [check for check in selected if check.reads]
     if not reading:
@@ -1166,14 +1196,13 @@ def _filled(
                 raise GateUsageError(
                     f'check {check.name!r} names {name}, which has no value at {at}'
                 )
-        for name, value in given.items():
-            try:
-                expand_env(f'${{{name}}}', given, where, 'run', at_gate=True)
-            except SpecError as exc:
+        for each in ids:
+            if not _WRITABLE_ID.fullmatch(each):
                 raise GateUsageError(
-                    f'check {check.name!r}: {name} would be {ascii(value)}, which carries shell '
-                    'syntax, which no command may hold'
-                ) from exc
+                    f'check {check.name!r}: the task id {ascii(each)} cannot be written into a '
+                    'command: an id given to a reads check is ASCII letters, digits, ".", "_", '
+                    '"/" and "-", is not empty and does not start with "-"'
+                )
         run = expand_env(check.run, given, where, 'run', at_gate=True)
         filled.append(replace(check, run=run))
     return tuple(filled)
@@ -1232,9 +1261,11 @@ def run_gate(
       the file has no ``[[prs]]`` table for; a *base* that names no commit;
     - a task named that no blocking check of the point gates and that does not state
       ``ungated``, and a check named that gates none of the tasks;
+    - a check named that is not judged at the point, whatever else is named and also where the
+      task states ``ungated``;
     - a ``reads`` check in scope without *base*, or without the task or the tasks of the point,
-      one whose command names a variable the point has no value for, and one a value of which
-      carries shell syntax;
+      one whose command names a variable the point has no value for, and one given the id of a
+      task that cannot be written into a command (:func:`_filled`);
     - a blocking independent check whose isolation is not backed
       (:class:`~convoy.core.gate.IsolationRefusedError`) — the run reports this
       identical defect as a pre-flight problem; classifying it as a red would point a
@@ -1279,7 +1310,7 @@ def run_gate(
         BASE_VARIABLE: base_id,
     }
     if not hook:
-        selected = _filled(selected, at, values)
+        selected = _filled(selected, at, values, [each.id for each in tasks])
     told = {
         check.name: {name: values[name] for name in GATE_VARIABLES}
         for check in selected

@@ -1953,18 +1953,80 @@ def test_the_gate_gives_a_reads_check_its_variables_and_no_other_value_reaches_a
     assert said(at='integration', members=('C', 'A', 'C'))[0] == f"[None, 'A,C', '{head}']"
 
 
-@pytest.mark.parametrize('name', ['a;b', 'a$b', 'a&b', 'a\x00b'])
-def test_a_task_id_with_shell_syntax_fills_no_command(tmp_path: Path, name: str) -> None:
+_UNWRITABLE_IDS = [
+    *('a;b', 'a$b', 'a&b', 'a\x00b', 'api v2', 'api^', 'x%OS%', '--help', '-x', '#2'),
+    *('', ' ', 'a,b', 'caf\u00e9', 'a\n'),
+]
+
+
+@pytest.mark.parametrize('name', _UNWRITABLE_IDS)
+@pytest.mark.parametrize('flag', ['task', 'members'])
+def test_a_task_id_with_shell_syntax_fills_no_command(tmp_path: Path, flag: str, name: str) -> None:
+    _commit_one_file(tmp_path)
+    ran = tmp_path / 'ran'
+    variable = 'CONVOY_TASK' if flag == 'task' else 'CONVOY_MEMBER_TASKS'
+    run = f'"{_PY}" -c "open(r\'{ran}\', \'w\')" ${{{variable}}}'
+    spec = _with_tasks(_judged('named', "reads = ['branch']", run=run), tasks=((name, 'core'),))
+    given: dict[str, Any] = (
+        {'task': name} if flag == 'task' else {'at': 'integration', 'members': (name,)}
+    )
+
+    with pytest.raises(GateUsageError) as refused:
+        run_gate(spec, tmp_path, base='HEAD', **given)
+
+    assert "'named'" in str(refused.value) and ascii(name) in str(refused.value)
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize('name', ['api', 'A-03', 'v1.2', 'core/api_x', '.hidden', '9'])
+def test_a_task_id_of_the_characters_allowed_is_written_into_the_command(
+    tmp_path: Path, name: str
+) -> None:
     _commit_one_file(tmp_path)
     spec = _with_tasks(
         _judged('named', "reads = ['branch']", run='echo ${CONVOY_TASK}'),
         tasks=((name, 'core'),),
     )
 
-    with pytest.raises(GateUsageError, match='shell syntax') as refused:
-        run_gate(spec, tmp_path, task=name, base='HEAD')
+    outcome = run_gate(spec, tmp_path, task=name, base='HEAD')
 
-    assert "'named'" in str(refused.value) and ascii(name) in str(refused.value)
+    assert outcome.exit_code == EXIT_OK
+    assert outcome.selected[0].run == f'echo {name}'
+
+
+def test_an_id_is_refused_only_where_a_reads_check_is_selected(tmp_path: Path) -> None:
+    spec = _with_tasks(_judged('plain'), tasks=(('api v2', 'core'),))
+
+    assert run_gate(spec, tmp_path, task='api v2').exit_code == EXIT_OK
+
+
+@pytest.mark.parametrize(
+    ('names', 'ungated', 'given'),
+    [
+        (('unit', 'joined'), (), {}),
+        (('joined',), (), {}),
+        (('joined',), ('D',), {'task': 'D'}),
+        (('unit', 'joined'), (), {'task': 'A'}),
+    ],
+    ids=['company', 'alone', 'ungated task', 'task'],
+)
+def test_a_check_named_that_is_not_judged_at_the_point_is_refused_by_name(
+    tmp_path: Path, names: tuple[str, ...], ungated: tuple[str, ...], given: dict[str, Any]
+) -> None:
+    ran = tmp_path / 'ran'
+    spec = _with_tasks(
+        _judged('unit', run=f'"{_PY}" -c "open(r\'{ran}\', \'w\')"'),
+        _judged('joined', "judged_at = 'integration'", run=_RED),
+        tasks=(('A', 'core'), ('D', 'docs')),
+        ungated=ungated,
+    )
+
+    with pytest.raises(MixedSelectionError) as refused:
+        run_gate(spec, tmp_path, names=names, **given)
+
+    assert "'joined' is judged at integration" in str(refused.value)
+    assert "'unit'" not in str(refused.value)
+    assert not ran.exists()
 
 
 @pytest.mark.parametrize('base', ['', 'nothing', 'HEAD..HEAD', '--all', 'a\x00b'])

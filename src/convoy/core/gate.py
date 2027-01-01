@@ -73,8 +73,8 @@ class UnknownCheckError(GateUsageError):
 
 
 class MixedSelectionError(GateUsageError):
-    """Two selections and no rule between them: checks named together with a phase tag, or a
-    check named that gates none of the tasks named."""
+    """Two parts of the question that do not agree: checks named together with a phase tag, or a
+    check named that gates none of the tasks named or is not judged at the point asked for."""
 
 
 class AdvisoryOnlySelectionError(GateUsageError):
