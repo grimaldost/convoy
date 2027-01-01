@@ -1051,7 +1051,11 @@ def select_checks(
     gated = not (tasks and all(task.ungated for task in tasks))
     elsewhere = _judged_elsewhere(spec.checks, at)
     if gated:
-        _refuse_an_uncovered_phase(scope, phases, elsewhere)
+        of_tasks = ''
+        if tasks:
+            named = ', '.join(repr(task.id) for task in tasks)
+            of_tasks = f'; only the checks that gate task {named} were counted'
+        _refuse_an_uncovered_phase(scope, phases, f'{of_tasks}{elsewhere}')
     selected = checks_for_names(scope, names) if names else checks_for_phases(scope, phases)
     if gated and not selected:
         raise EmptySelectionError(
@@ -1115,24 +1119,25 @@ def _named_tasks(
         raise GateUsageError(f'{at!r} is not a judging point: {ATTEMPT} or {INTEGRATION}')
     if task is not None and at != ATTEMPT:
         raise GateUsageError(
-            f'--task names the task judged at {ATTEMPT}; at {at}, name the tasks joined with '
-            '--members'
+            f'--task names {task!r}, but a gate at {at} takes the tasks joined, with --members'
         )
     if members is not None and at != INTEGRATION:
         raise GateUsageError(
-            f'--members names the tasks joined at {INTEGRATION}; at {at}, name the task with --task'
+            f'--members names {", ".join(map(repr, dict.fromkeys(members))) or "no task"}, but a '
+            f'gate at {at} takes the one task judged, with --task'
         )
     if task is None and members is None:
         return ()
     flag, wanted = ('--task', [task]) if task is not None else ('--members', list(members or ()))
     if not wanted:
         raise GateUsageError(f'{flag} names no task')
+    named = ', '.join(map(repr, dict.fromkeys(wanted)))
     if spec.tasks_fault:
         raise GateUsageError(
-            f'{flag} needs the [[prs]] tables, which cannot be read: {spec.tasks_fault}'
+            f'{flag} names {named}, and the [[prs]] tables cannot be read: {spec.tasks_fault}'
         )
     if not spec.tasks:
-        raise GateUsageError(f'{flag} names a task, and the file has no [[prs]]')
+        raise GateUsageError(f'{flag} names {named}, and the file has no [[prs]]')
     declared = [each.id for each in spec.tasks]
     unknown = [each for each in dict.fromkeys(wanted) if each not in declared]
     if unknown:

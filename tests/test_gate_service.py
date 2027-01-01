@@ -2040,8 +2040,10 @@ def test_a_base_that_names_no_commit_is_refused(tmp_path: Path, base: str) -> No
 @pytest.mark.parametrize(
     ('given', 'named'),
     [
-        ({'at': 'integration', 'task': 'A'}, '--task'),
-        ({'members': ('A',)}, '--members'),
+        ({'at': 'integration', 'task': 'A'}, "--task names 'A'"),
+        ({'members': ('A', 'B')}, "--members names 'A', 'B'"),
+        ({'members': ()}, '--members names no task'),
+        ({'task': 'A', 'members': ('B',)}, "--members names 'B'"),
         ({'task': 'Z'}, "'Z'"),
         ({'task': ''}, "''"),
         ({'at': 'integration', 'members': ('A', 'Z')}, "'Z'"),
@@ -2057,13 +2059,26 @@ def test_a_task_argument_that_has_no_answer_is_refused(
     assert named in str(refused.value)
 
 
-def test_a_task_argument_against_a_file_with_no_tasks_is_refused(tmp_path: Path) -> None:
+# The ids are in no file these are used with, so only the question can put them in a refusal.
+_ASKED = [
+    ({'task': 'X'}, "--task names 'X'"),
+    ({'at': 'integration', 'members': ('Y', 'X', 'Y')}, "--members names 'Y', 'X',"),
+]
+
+
+@pytest.mark.parametrize(('given', 'named'), _ASKED, ids=['task', 'members'])
+def test_a_task_argument_against_a_file_with_no_tasks_is_refused(
+    tmp_path: Path, given: dict[str, Any], named: str
+) -> None:
     spec = _with_tasks(_judged('a'), tasks=())
 
-    with pytest.raises(GateUsageError, match=r'no \[\[prs\]\]'):
-        run_gate(spec, tmp_path, task='A')
+    with pytest.raises(GateUsageError, match=r'no \[\[prs\]\]') as refused:
+        run_gate(spec, tmp_path, **given)
+
+    assert named in str(refused.value)
 
 
+@pytest.mark.parametrize(('given', 'named'), _ASKED, ids=['task', 'members'])
 @pytest.mark.parametrize(
     ('prs', 'fault'),
     [
@@ -2073,14 +2088,15 @@ def test_a_task_argument_against_a_file_with_no_tasks_is_refused(tmp_path: Path)
     ],
 )
 def test_the_task_tables_are_read_only_when_a_task_is_named(
-    tmp_path: Path, prs: str, fault: str
+    tmp_path: Path, prs: str, fault: str, given: dict[str, Any], named: str
 ) -> None:
     text = "convoy_schema = 1\n[series]\nid = 's'\n" + _judged('a') + prs
     spec = load_gate_spec(text, env={})
 
     assert run_gate(spec, tmp_path).exit_code == EXIT_OK
-    with pytest.raises(GateUsageError, match=fault):
-        run_gate(spec, tmp_path, task='A')
+    with pytest.raises(GateUsageError, match=fault) as refused:
+        run_gate(spec, tmp_path, **given)
+    assert named in str(refused.value)
 
 
 def test_a_task_is_judged_by_the_phase_its_table_gives(tmp_path: Path) -> None:
@@ -2144,6 +2160,30 @@ def test_a_task_that_states_ungated_needs_no_blocking_check(tmp_path: Path) -> N
     # With a task beside it that is not ungated, what is left still needs a blocking check.
     with pytest.raises(AdvisoryOnlySelectionError):
         run_gate(spec, tmp_path, at='integration', members=('A', 'B'), names=('advice',))
+
+
+@pytest.mark.parametrize(
+    ('given', 'named'),
+    [
+        ({'task': 'B'}, "task 'B'"),
+        ({'at': 'integration', 'members': ('C', 'B')}, "task 'B', 'C'"),
+    ],
+    ids=['task', 'members'],
+)
+def test_a_phase_that_no_check_of_the_tasks_covers_is_refused_with_the_tasks(
+    tmp_path: Path, given: dict[str, Any], named: str
+) -> None:
+    """A check of the file covers the phase, so the phase alone would not say what is wrong."""
+    spec = _with_tasks(
+        _judged('core', "phases = ['core']"),
+        _judged('api', "phases = ['api']"),
+        _judged('docs', "phases = ['docs']"),
+    )
+
+    with pytest.raises(EmptySelectionError) as refused:
+        run_gate(spec, tmp_path, ('core',), **given)
+
+    assert "phase 'core'" in str(refused.value) and named in str(refused.value)
 
 
 def test_the_other_selections_narrow_the_scope_of_the_tasks(tmp_path: Path) -> None:
