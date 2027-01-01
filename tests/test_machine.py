@@ -4,10 +4,13 @@ What another account may do is read from the rights the folder and its parts hav
 runs as one account alone.
 """
 
+import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -39,23 +42,58 @@ def _init(*options: str) -> tuple[int, str, str]:
 
 def _rights(path: Path) -> str:
     """The rights of *path* as Windows writes them, in its own notation."""
-    saved = path.parent / f'{path.name}.rights'
-    subprocess.run(['icacls', str(path), '/save', str(saved)], check=True, capture_output=True)
-    try:
+    with tempfile.TemporaryDirectory() as elsewhere:
+        saved = Path(elsewhere, 'rights')
+        subprocess.run(['icacls', str(path), '/save', str(saved)], check=True, capture_output=True)
         return saved.read_text('utf-16-le').splitlines()[1]
-    finally:
-        saved.unlink()
+
+
+def _identifier(account: str) -> str:
+    """The security identifier of *account*, which Windows writes as two letters when it is one
+    that every machine has: ``LA`` for the built-in administrator, which a test may run as.
+    """
+    if sys.platform != 'win32':
+        raise AssertionError('only Windows has them')
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    sid, text = ctypes.c_void_p(), ctypes.c_wchar_p()
+    if not advapi32.ConvertStringSidToSidW(ctypes.c_wchar_p(account), ctypes.byref(sid)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    assert advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text))
+    return text.value or ''
+
+
+_EVERYBODY = 'S-1-5-11'
+# Of the names Windows has for what an account may do, the one it writes for convoy's rights.
+_NAMED_RIGHTS = {'FA': 0x1F01FF}
+_ENTRY = re.compile(r'\((A|D);((?:[A-Z]{2})*);(FA|0x[0-9a-f]+);;;([^;)]+)\)')
+
+
+def _entries(path: Path) -> list[tuple[str, frozenset[str], int, str]]:
+    """Each entry of the rights of *path*: its kind, its flags, what may be done, and by whom."""
+    rules = _rights(path).partition('(')[1:]
+    found = _ENTRY.findall(''.join(rules))
+    assert len(found) == ''.join(rules).count('('), rules
+    return [
+        (
+            kind,
+            frozenset(re.findall('..', flags)),
+            _NAMED_RIGHTS.get(may) or int(may, 16),
+            _identifier(account),
+        )
+        for kind, flags, may, account in found
+    ]
 
 
 def _only_its_maker_writes(path: Path) -> bool:
     if sys.platform != 'win32':
         return path.stat().st_mode & 0o022 == 0 and path.stat().st_mode & 0o044 == 0o044
-    rights = _rights(path)
-    given = sorted(rights.partition('(')[2].rstrip(')').split(')('))
-    inside = 'OICI' if path.is_dir() else ''
-    mine = f'A;{inside};FA;;;{machine._my_sid()}'
-    everybody = f'A;{inside};0x1200a9;;;AU'  # to read and to run, no more
-    return 'P' in rights.partition('(')[0] and given == sorted([mine, everybody])
+    inside = frozenset({'OI', 'CI'} if path.is_dir() else ())
+    mine = ('A', inside, 0x1F01FF, machine._my_sid())
+    everybody = ('A', inside, 0x1200A9, _EVERYBODY)  # to read and to run, no more
+    given = _entries(path)
+    return 'P' in _rights(path).partition('(')[0] and sorted(given, key=str) == sorted(
+        [mine, everybody], key=str
+    )
 
 
 def test_the_command_makes_the_folder_the_file_and_the_slots(folder: Path) -> None:
@@ -94,10 +132,11 @@ def test_every_account_may_write_in_the_slots(folder: Path) -> None:
         assert (folder / 'slots').stat().st_mode & 0o7777 == 0o1777
         assert folder.stat().st_mode & 0o055 == 0o055, 'nobody else can enter it'
         return
-    assert 'A;OICI;0x1301bf;;;AU' in _rights(folder / 'slots')
+    everybody = ('A', frozenset({'OI', 'CI'}), 0x1301BF, _EVERYBODY)
+    assert everybody in _entries(folder / 'slots')
     made = folder / 'slots' / 'slot-1.lock'
     made.touch()
-    assert 'A;ID;0x1301bf;;;AU' in _rights(made), 'a file in it has other rights'
+    assert ('A', frozenset({'ID'}), 0x1301BF, _EVERYBODY) in _entries(made)
 
 
 def test_a_folder_that_has_all_its_parts_is_left_as_it_is(folder: Path) -> None:
@@ -136,6 +175,22 @@ def test_a_folder_made_by_hand_gets_the_rights_it_needs(folder: Path) -> None:
     assert (code, out) == (EXIT_OK, 'created\n')
     assert _only_its_maker_writes(folder)
     assert _only_its_maker_writes(folder / 'machine.toml')
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='the accounts of Windows')
+def test_an_account_that_windows_writes_as_two_letters_is_read_right(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As that of a machine where the suite runs as the built-in administrator."""
+    administrator = _identifier('LA')
+    assert re.fullmatch(r'S-1-5-21-\d+-\d+-\d+-500', administrator)
+    assert _identifier(administrator) == administrator
+    path = tmp_path / 'file'
+    path.touch()
+    monkeypatch.setattr(machine, '_my_sid', lambda: administrator)
+    machine._let_all_read(path)
+    assert ';;;LA)' in _rights(path)
+    assert _only_its_maker_writes(path)
 
 
 def test_a_folder_of_another_account_is_refused(
