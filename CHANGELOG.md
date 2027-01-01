@@ -23,23 +23,30 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   what is judged. The checks that gate the phases of the tasks run, which `--phase` or `--check`
   narrow; a named task with no blocking check at the point is a usage refusal that names it,
   unless its `[[prs]]` table states `ungated = true`, and so is a task argument against a file
-  with no `[[prs]]`. The envelope gains `at`, `task`, `members`, `base` and `not_applicable`, the
-  checks of the other point, and `left_out` lists only those of the point judged. A hook log line
-  of a firing that had nothing left to judge has `nothing_left`.
+  with no `[[prs]]`. A check named with `--check` that is not judged at the point asked for is
+  refused by name. The envelope gains `at`, `task`, `members`, `base` and `not_applicable`, the
+  checks of the other point, and `left_out` lists only those of the point judged. In plain text,
+  and beside `--brief`, `convoy gate` names on stderr the checks a selection left out and those of
+  the other point, and says when no check ran. A hook log line of a firing that had nothing left
+  to judge has `nothing_left`. The hook's time plan, and the budget warning of `convoy validate`,
+  count only the checks a hook may run.
 - **(consumer-affecting) A check may say what it reads besides the tree (CONV-B104).**
   `reads`, a list among `base`, `history` and `branch`, has the gate give the check
   `CONVOY_BASE` with `CONVOY_TASK` or `CONVOY_MEMBER_TASKS`, in its environment and where its
-  `run` names them in braces; without what it needs the gate is refused. A hook does not run
+  `run` names them in braces; without what it needs the gate is refused, as it is for a task id
+  that is not made of ASCII letters, digits, `.`, `_`, `/` and `-`, is empty or starts with `-`.
+  `convoy verify` says in the `note` of a covered `reads` check that the base and the tasks of its
+  results were not compared. A hook does not run
   such a check, nor one judged at `integration`: it lists them in `left_out`, and when no
   blocking check is left it writes a `not_judged` line and exits 0. `convoy run` refuses in
   pre-flight a file with a `reads` check and names `convoy gate`; `convoy validate` accepts it.
   `convoy run` ignores `judged_at`.
 - `judged_at`, `reads` and `[[prs]] ungated` are read only in a file with the schema stamp.
-  Pre-flight says nothing of a PR that states `ungated` and that no blocking check gates.
+  `ungated` is for the gate: pre-flight advises such a PR as it advises any other.
 
   Blast radius. A file that already writes `CONVOY_TASK`, `CONVOY_MEMBER_TASKS` or
-  `CONVOY_BASE` in a `run` (as `${NAME}`, `$NAME` or `%NAME%`), filled until now from the
-  environment convoy is started with, is refused at load from this release by everything that
+  `CONVOY_BASE` in a `run` (as `${NAME}`, `$NAME`, `%NAME%` or `$env:NAME`), filled until now from
+  the environment convoy is started with, is refused at load from this release by everything that
   loads the file; so is a `${...}` of one of them in `asset`, `env`, `[env]` or `pins`. A variable of your own needs another name. A value of one of the three in that
   environment no longer reaches any check of a gate, also one whose own script reads it;
   `convoy run` leaves it as it was. A stamped file that already uses `judged_at`, `reads` or

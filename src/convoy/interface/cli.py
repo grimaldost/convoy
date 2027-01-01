@@ -215,9 +215,8 @@ def _validate_gate_only_or_exit(
     """Validate ``text`` as a gate-only file, or report the series failure it really is.
 
     Reached only when :func:`load_series` has already refused ``text``. The gate loader
-    reads ``[series] id``, ``[[checks]]``, one ``[governance]`` field and, only for a check
-    carrying ``phases_from``, the ``id``, ``phase`` and ``depends_on`` of ``[[prs]]``, so it
-    accepts any
+    reads ``[series] id``, ``[[checks]]`` and one ``[governance]`` field, and reads the values of
+    ``[[prs]]`` only for ``phases_from`` and for a gate asked about a task, so it accepts any
     series whose defect lies in what it does not read — which would turn every such broken
     orchestration file into a passing gate. ``_is_gate_shaped`` is the guard: a
     file carrying ``[branches]``, ``[paths]``, ``[review]`` or ``[[prs]]`` is reported as
@@ -449,9 +448,10 @@ def validate(
     exit ``3``, never a gate's pass, in the series loader's words, or in the gate loader's when
     that one refuses a file with ``[[checks]]`` and neither ``[branches]`` nor ``[[prs]]``.
     Without that guard the gate loader, which ignores ``[branches]``, ``[paths]`` and
-    ``[review]`` and reads the values of ``[[prs]]`` only for ``phases_from``, would validate any
-    series that had quietly lost one. So a checks-only file whose check carries ``phases_from``
-    needs ``[[prs]]`` and is judged here as a series, although ``convoy gate`` runs it.
+    ``[review]`` and reads the values of ``[[prs]]`` only for ``phases_from`` and for a gate
+    asked about a task, would validate any series that had quietly lost one. So a checks-only
+    file whose check carries ``phases_from`` needs ``[[prs]]`` and is judged here as a series,
+    although ``convoy gate`` runs it.
     """
     text = _read_or_exit(series_file)
     # Asked first: the run's loader says nothing of a check table in a file without the stamp,

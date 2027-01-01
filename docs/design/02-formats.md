@@ -24,7 +24,7 @@ PR-sized tasks plus the governance and gate that apply to them.
 | `[gate]` | `repeat_after_kill` | Optional, and needs the schema stamp. How often the gate repeats a check that a limit killed (see "Settings") |
 | `[env]` | any variable name | Optional. Environment variables set for every check, each a string (see "The environment of the checks") |
 | `[[checks]]` | `name`, `run`, `blocking`, `independent`, `asset`, `repair_hint`, `phases`, `phases_from`, `timeout_seconds`, `env`, `pins`, `requires`, `environment_exit_codes`, `reruns`, `judged_at`, `reads` | The gate — shell checks; `independent = true` marks an author-supplied, implementer-unreachable check (see [01-gate.md](01-gate.md)); `asset` is an optional absolute out-of-tree path to a blocking independent check's oracle; `repair_hint` is an optional one-line repair recipe (a command or instruction) appended verbatim to the fix brief when THAT check runs and fails (a failed pin leaves it out); `phases` is an optional list of `[[prs]].phase` tags this check gates; `phases_from` is one such tag, standing for it and every later one (below); with neither (the default) the check gates every PR; `timeout_seconds` is an optional limit for this check in place of `[governance] timeout_seconds` (below); `env` is an optional table of variables for this check alone, over `[env]`; `pins` is an optional table from the path of a file the check runs to its SHA-256 (see "Pinned files"); `judged_at` is the judging point of the check ("The judging point"); `reads` says that the check reads the base, the history or the branch name ("What a check reads") |
-| `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort`, `ungated` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides; `ungated` says that no blocking check need gate it |
+| `[[prs]]` | `id`, `branch`, `prompt`, `phase`, `depends_on`, `model`, `tier`, `effort`, `ungated` | The PR decomposition as a DAG; `model`/`tier`/`effort` are optional per-PR overrides; `ungated` says to `convoy gate` that no blocking check need gate it |
 
 **Names convoy does not read.** In a file with the schema stamp (below) such a name is
 refused. In a file without it, a top-level key or table that is not in the table above, or a
@@ -180,9 +180,9 @@ Per-PR governance follows four rules:
   loader refuses it too, in the same words, since the gate then knows the phases of `[[prs]]`
   and would run the other checks for the tag that was meant. A PR that *no blocking check*
   gates is allowed — it integrates unverified, which is a legitimate authoring choice —
-  and pre-flight reports it as a non-blocking **advisory**, not a problem, unless its table
-  states `ungated`. A gate asked about that task refuses it unless it states `ungated`
-  ("Judging tasks").
+  and pre-flight reports it as a non-blocking **advisory**, not a problem. A gate asked about
+  that task refuses it unless its table states `ungated` ("Judging tasks"), which is for the gate
+  alone: pre-flight advises such a PR all the same.
 - **A tag `--phase` would refuse is advised by `convoy validate`.** When at least one check is
   scoped, each PR whose phase the gate does not know gets an advisory of kind `gate`: a phase
   in no check's `phases`, in a file without `phases_from`. The unscoped checks gate the PR in
@@ -194,8 +194,9 @@ Per-PR governance follows four rules:
   Anything else is refused at load. Each check entry of the envelope has `timeout_seconds`, the
   limit that applied, and the `detail` of a check that ran past it begins `timed out after
   <limit>s`. The hook, and `convoy validate` for a gate-only file, add up the limits of all the
-  checks of the file to know how long a gate can take. A convoy older than the key does not read it:
-  the check has the limit of the file.
+  checks of the file that a hook may run, those judged at `attempt` with no `reads`, to know how
+  long its gate can take. A convoy older than the key does not read it: the check has the limit of
+  the file.
 - **`[governance.budgets]` and `[governance.tools]` each require all three roles**
   — `implementation`, `review`, and `fix`. A missing role is a load-time error. The
   **`review` role is reserved**: the v1 headless driver spawns only `implementation` and
@@ -346,7 +347,7 @@ Keys that choose a rule.
 | `[gate] repeat_after_kill` | `0`, `1`, `2`, `3` | `1` | how often the gate repeats a check that a limit killed ("Repeats" below) |
 | `reruns` | `0`, `1`, `2`, `3` | `0` | how often the gate repeats a `product` red of the check, where one green run makes it green |
 | `judged_at` | `attempt`, `integration`, `both` | `both` | the judging point of the check ("The judging point" below) |
-| `[[prs]] ungated` | `true`, `false` | `false` | that the task needs no blocking check to gate it |
+| `[[prs]] ungated` | `true`, `false` | `false` | for the gate: that the task needs no blocking check to gate it; the pre-flight of `convoy run` and `validate` advises it all the same |
 | `[governance] model` | a model id | none: `tier` then names one | the model of a spawn |
 | `[governance] tier` | a tier name | none | the tier a model is resolved from |
 | `[governance] tier_models` | a table of tier = "model" | `{}` | the series' own table from tier to model |
@@ -609,7 +610,8 @@ phase tag (`--phase`, `phases`) or by check name (`--check <name>`, repeatable; 
 MCP). The tags it knows are those the checks list and, in a file with `phases_from`, those
 `[[prs]]` declares; any other is refused first, and that refusal names only the unknown ones.
 Each tag asked for is then judged by itself: a tag no blocking check covers is refused by name,
-also beside tags that are covered. The hook reads each tag of its `[convoy-phase: <tag>]` marker
+also beside tags that are covered. A check named that is not judged at the point asked for is
+refused by name too ("The judging point"). The hook reads each tag of its `[convoy-phase: <tag>]` marker
 without the spaces at its ends, so a marker cannot ask for a phase that has them, and a tag left
 empty counts for none. Named checks run in the order the file declares them, each once, with the
 isolation guard and the refusals of any gate. A name no check has, and a name together with a phase tag, are usage refusals (exit `3`,
@@ -625,15 +627,22 @@ narrowed by phase answers false too, and the full envelope's `phases` and `count
 brief one has neither). In plain text `convoy gate` says on stderr that the run was partial and
 how many of the file's checks ran. The usage envelope has no `partial`.
 
+In plain text, and beside `--brief`, `convoy gate` also says on stderr what did not run, each line
+only when there is something to say: `not run, left out by the selection:` with the checks a
+`--phase`, `--check`, `--task` or `--members` left out, `not run, judged at <the other point>:`
+with those of the other judging point, and `no check ran` where that is so.
+
 ### The judging point
 
 A gate judges at one of two points: `attempt`, a task's own tree, or `integration`, the tree that
 results from joining the task to the current base. A check says with `judged_at` where it is
 judged: `attempt`, `integration` or `both`, the default. `convoy gate` judges at `attempt` unless
 `--at integration` (`at` over MCP) says otherwise, and the hook judges at `attempt`. A check of the
-other point is not run, and the envelope names it in `not_applicable`. `convoy run` ignores
-`judged_at`: it judges each task on top of the joined state, and runs every check the task's phase
-selects.
+other point is not run, and the envelope names it in `not_applicable`. A check of the other
+point that is named with `--check` (`checks`) is a usage refusal that names it, whatever else is
+named and also where the task states `ungated`: its verdict was asked for, and a green without it
+would not be one. `convoy run` ignores `judged_at`: it judges each task on top of the joined
+state, and runs every check the task's phase selects.
 
 ### Judging tasks
 
@@ -653,12 +662,13 @@ blocking check of the point gates is refused by name, whatever gates the others 
 check of the other point says, unless its table states `ungated = true`. What step 3 leaves needs a
 blocking check, and so does each tag of `--phase`, unless every task named states `ungated`: then
 the gate may run advising checks alone, or none, and is `completed`. A check named with `--check`
-that gates none of the tasks is refused, since the two selections would not agree on what is asked.
-A check of the other point that is named is listed in `not_applicable` like any other.
+that gates none of the tasks is refused, since the two selections would not agree on what is asked,
+and so is one that is not judged at the point ("The judging point").
 
 Refused as usage (exit `3`) before any check runs: a value of `--at` other than the two; `--task`
 at `integration` or `--members` at `attempt`; either one against a file with no `[[prs]]`, or whose
-`[[prs]]` tables cannot be read or ordered; an id no table has; an empty list of `--members`.
+`[[prs]]` tables cannot be read or ordered; an id no table has; an empty list of `--members`; a
+second `--task` with another id; a check named that is not judged at the point.
 Without `--task` and `--members` no table is read for a task, and `ungated` has no effect on a
 gate.
 
@@ -685,11 +695,18 @@ reads = ["base"]
 - A gate with a `reads` check in scope and without `--base`, without `--task` at `attempt` or
   without `--members` at `integration` is a usage refusal that names the check and the argument.
 - A command that names a variable with no value at the point, such as `${CONVOY_TASK}` at
-  `integration`, is refused, naming the check. So is a task id that a shell would read as syntax.
+  `integration`, is refused, naming the check.
+- With a `reads` check in scope, each task id given has to be made of ASCII letters, digits,
+  `.`, `_`, `/` and `-`, not be empty and not start with `-`: it is written into a command that
+  nothing quotes, where a space, a `^`, a `%`, a `#` or a leading `-` would change what the check
+  is asked. Any other id is refused, naming the check and the id. A comma is out too, since it
+  separates the ids of `CONVOY_MEMBER_TASKS`. Without a `reads` check an id may be any text.
 - A load leaves the three braced names in `run` as written, set or not. A `run` that names one of
-  the three, as `${NAME}`, `$NAME` or `%NAME%`, in a check that declares no `reads`, is refused at
-  load, in a file with the stamp or without it; in `asset`, `env` or `pins` the braced names are
-  refused. A variable of your own needs another name.
+  the three, in a check that declares no `reads`, is refused at load, in a file with the stamp or
+  without it; in `asset`, `env` or `pins` the braced names are refused. A name counts as
+  `${NAME}` or `$NAME`, in the case written here, and as `%NAME%`, `$env:NAME` or `${env:NAME}`,
+  in any case, since `cmd.exe` and PowerShell read it so. A variable of your own needs another
+  name.
 - A value of one of the three in the environment convoy is started with never reaches a check of a
   gate. A check that declares `reads` gets the gate's values over what its file sets; one that does
   not gets what its file sets, and nothing else.
@@ -1184,7 +1201,8 @@ the platform. A verdict can depend on more, and none of this is noticed:
 - a changed value of a `${CONVOY_*}` variable, since `run` is compared as written;
 - a changed `judged_at` or `reads`, and the base and the tasks a `reads` check was given: a result
   counts for the tree whichever they were, so a green taken against one base stands for the tree
-  also when another was meant.
+  also when another was meant. The `note` of a `green` or `accepted` check that declares `reads`
+  says that they were not compared.
 
 **Coverage, not authorship.** Any program of the same user can write such a file. Whoever merges runs
 the gate on the merged tree, or takes only envelopes a judge wrote where the implementer cannot. The

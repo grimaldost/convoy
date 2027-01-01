@@ -206,11 +206,13 @@ as timed out.
 
 A gate-only invocation judges at `attempt`, a task's own tree, or at `integration`, the tree that
 results from joining the task to the base. A check says with `judged_at` where it is judged, and
-one of the other point is not applicable: it is named as such and not run. A caller may name the
+one of the other point is not applicable: it is named as such and not run, and a caller that
+names it is refused rather than answered without it. A caller may name the
 task it judges, or the tasks joined, and the gate then runs the checks that gate their phases. The
 rule that keeps a green from hiding a task is per task and per point: each named task needs a
 blocking check judged there, before any other selection narrows, unless its `[[prs]]` table says
-`ungated`, which is the author's statement that none needs to.
+`ungated`, which is the author's statement to the gate that none needs to; the run's pre-flight
+does not read it.
 
 A check whose result depends on the base, the history or the branch name says so with `reads`, and
 is handed the base commit and the task or tasks as `CONVOY_BASE`, `CONVOY_TASK` and
@@ -236,7 +238,8 @@ not lost to what kept the second run from happening, and it says `not repeated: 
 envelope and the line of `results.jsonl` list every run, and the run folder keeps the output of each.
 
 The limits of the file count each check once, and so do `convoy validate`, the gate budget and the
-time plan of the hook. A repeat starts only in what is left: with a caller's deadline, as the hook
+time plan of the hook, the last three over the checks a hook may run: those judged at `attempt`
+with no `reads`. A repeat starts only in what is left: with a caller's deadline, as the hook
 has, only when what is left before it holds the limit of this check and of every selected check
 after it, blocking or not, each with its own limit, and for each of them the time a kill takes;
 otherwise the result says `not repeated: no time left`. A repeat therefore takes no time that a
