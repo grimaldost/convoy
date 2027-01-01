@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -2628,3 +2628,130 @@ def test_the_deadline_of_a_firing_is_its_timeout_less_the_margin_from_its_start(
         waits = hook_module._FiringWaits({}, held)
         monkeypatch.setattr(hook_module.time, 'monotonic', lambda: 1500.0)
         assert waits.deadline() == 1000.0 + HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS
+
+
+# --- checks that are outside a hook's scope -----------------------------------------------------
+
+
+def _reading(ran: Path) -> str:
+    """A check that declares ``reads`` and would leave *ran* behind and be red."""
+    code = f"open('{ran.as_posix()}', 'w').close(); raise SystemExit(1)"
+    return (
+        _check('scope', f'"{sys.executable}" -c "{code}" ${{CONVOY_BASE}}') + "reads = ['base']\n"
+    )
+
+
+def _joined_only(ran: Path) -> str:
+    code = f"open('{ran.as_posix()}', 'w').close(); raise SystemExit(1)"
+    return _check('joined', f'"{sys.executable}" -c "{code}"') + "judged_at = 'integration'\n"
+
+
+def _advising() -> str:
+    return _check('advice', _OK).replace('blocking = true', 'blocking = false')
+
+
+@pytest.mark.parametrize(
+    ('outside', 'name', 'why'),
+    [(_reading, 'scope', 'reads'), (_joined_only, 'joined', 'integration')],
+)
+def test_a_hook_lists_a_check_outside_its_scope_and_judges_the_others(
+    tmp_path: Path, outside: Callable[[Path], str], name: str, why: str
+) -> None:
+    root, ran = tmp_path / 'proj', tmp_path / 'ran'
+    _stamped(root, _check('ok', _OK), outside(ran))
+
+    result = decide(_stop_payload(root, None), _env_trusting(tmp_path, root))
+
+    assert (result.exit_code, result.stderr) == (HOOK_EXIT_SILENT, '')
+    assert result.record is not None
+    assert result.record['outcome'] == 'completed'
+    assert [each['name'] for each in result.record['checks']] == ['ok']
+    (left,) = result.record['left_out']
+    assert left['name'] == name and why in left['reason']
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize(
+    ('outside', 'name'), [(_reading, 'scope'), (_joined_only, 'joined')], ids=['reads', 'joined']
+)
+@pytest.mark.parametrize('retry', [False, True], ids=['first', 'retry'])
+def test_a_hook_with_nothing_left_to_judge_writes_not_judged_and_refuses_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    outside: Callable[[Path], str],
+    name: str,
+    retry: bool,
+) -> None:
+    root, ran = tmp_path / 'proj', tmp_path / 'ran'
+    _stamped(root, outside(ran), _advising())
+    env = _env_trusting(tmp_path, root)
+
+    judged = _fire(root, env, _stop_payload(root, None, **_AGENT, stop_hook_active=retry))
+    told = _fire(root, env, _payload(root))
+
+    assert (judged, told) == (HOOK_EXIT_SILENT, HOOK_EXIT_SILENT)
+    assert capsys.readouterr().err == ''
+    stop, message = _log_lines(root)
+    assert (stop['outcome'], stop['checks']) == ('not_judged', [])
+    assert 'nothing was left to judge' in stop['reason']
+    assert [each['name'] for each in stop['left_out']] == [name, 'advice']
+    assert (message['outcome'], message['leg']) == ('not_judged', 'messenger')
+    assert message['reused_from'] == stop['ts']
+    assert (message['reason'], message['left_out']) == (stop['reason'], stop['left_out'])
+    assert not ran.exists()
+
+
+def test_a_messenger_that_finds_nothing_to_judge_writes_the_line_too(tmp_path: Path) -> None:
+    root, ran = tmp_path / 'proj', tmp_path / 'ran'
+    _stamped(root, _reading(ran))
+
+    result = decide(_payload(root), _env_trusting(tmp_path, root))
+
+    assert (result.exit_code, result.stderr) == (HOOK_EXIT_SILENT, '')
+    assert result.record is not None
+    assert result.record['outcome'] == 'not_judged'
+    assert [each['name'] for each in result.record['left_out']] == ['scope']
+    assert not ran.exists()
+
+
+def test_a_hook_with_nothing_to_judge_does_not_wait_for_another_gate(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _stamped(root, _reading(tmp_path / 'ran'))
+    env = _env_trusting(tmp_path, root)
+
+    with (
+        _another_gate(env),
+        judge_lock(root / '.convoy' / 'judge.lock', wait_seconds=0, poll_seconds=0.01),
+    ):
+        assert _fire(root, env, _stop_payload(root, None, **_AGENT)) == HOOK_EXIT_SILENT
+
+    (line,) = _log_lines(root)
+    assert (line['outcome'], line['waited_s']) == ('not_judged', None)
+
+
+def test_a_phase_whose_only_check_is_outside_the_hook_s_scope_is_not_judged(
+    tmp_path: Path,
+) -> None:
+    root, ran = tmp_path / 'proj', tmp_path / 'ran'
+    scope = _reading(ran) + "phases = ['core']\n"
+    _stamped(root, scope, _check('api', _OK, phases='"api"'))
+    transcript = _transcript(tmp_path / 't.jsonl', 'Do it [convoy-phase: core]', 'Edit')
+
+    result = decide(_stop_payload(root, transcript), _env_trusting(tmp_path, root))
+
+    assert result.exit_code == HOOK_EXIT_SILENT
+    assert result.record is not None
+    assert result.record['outcome'] == 'not_judged'
+    assert [each['name'] for each in result.record['left_out']] == ['scope', 'api']
+    assert not ran.exists()
+
+
+def test_a_hook_still_refuses_a_file_with_no_blocking_check(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _stamped(root, _advising())
+
+    result = decide(_stop_payload(root, None), _env_trusting(tmp_path, root))
+
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'no blocking check' in result.stderr
+    assert result.record is not None and result.record['outcome'] == 'usage'
