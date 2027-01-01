@@ -10,9 +10,9 @@ it happens to give a new file:
 
 - every account reads the folder and the file, and only the account that made them writes there. So
   nobody else can change the file, nor replace it through the folder;
-- every account makes, opens and locks the files of ``slots/``. On POSIX the folder is sticky, so
-  an account deletes its own files alone. Windows refuses to delete a file that is open, which is
-  what a file of the queue is while it counts.
+- every account makes, opens and locks the files of ``slots/``, and none but that one takes the
+  folder itself away. On POSIX it is sticky, so an account deletes its own files alone. Windows
+  refuses to delete a file that is open, which is what a file of the queue is while it counts.
 
 On Windows any account may make a folder in the place the system has for such data. So neither the
 command nor a gate relies on one that another account made, or that leads elsewhere, and what an
@@ -242,10 +242,11 @@ def _named(path: Path, within: int | None) -> Path | str:
 
 
 if sys.platform == 'win32':
-    # What an account may do, as Windows writes it: all of it; read; read, write and delete.
-    _ALL, _READ, _MODIFY = 'FA', '0x1200a9', '0x1301bf'
-    # Whom a right is for: the folder and what will be made in it.
-    _AND_INSIDE = 'OICI'
+    # What an account may do, as Windows writes it: all of it; read; read and write; read, write
+    # and delete.
+    _ALL, _READ, _WRITE, _MODIFY = 'FA', '0x1200a9', '0x1201bf', '0x1301bf'
+    # Whom a right is for: the folder and what will be made in it, or the second alone.
+    _AND_INSIDE, _INSIDE_ALONE = 'OICI', 'OICIIO'
     # Every account that has signed in.
     _EVERYBODY = 'AU'
     _FILE_OBJECT = 1
@@ -476,7 +477,9 @@ if sys.platform == 'win32':
         _set_rights(handle)
 
     def _let_all_use(handle: int) -> None:
-        _set_rights(handle, (_AND_INSIDE, _MODIFY))
+        # To delete is a right on the files alone. On the folder it would let any account move it
+        # away, and with it the slots of all the others.
+        _set_rights(handle, ('', _WRITE), (_INSIDE_ALONE, _MODIFY))
 
     def _runs_as_administrator() -> bool:
         """Whether this process has the rights of the administrators, and not only the account."""

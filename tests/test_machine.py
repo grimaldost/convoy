@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from convoy.core.exit_codes import EXIT_OK, EXIT_USAGE
 from convoy.interface import machine
 from convoy.interface.cli import app
+from convoy.interface.file_lock import open_file, release, remove, try_lock
 from convoy.interface.gate_service import machine_slots
 from convoy.interface.gate_slot import SlotSettings, read_settings
 from convoy.interface.machine import (
@@ -183,9 +184,14 @@ def test_every_account_may_write_in_the_slots(folder: Path) -> None:
         assert (folder / 'slots').stat().st_mode & 0o7777 == 0o1777
         assert folder.stat().st_mode & 0o055 == 0o055, 'nobody else can enter it'
         return
-    everybody = ('A', frozenset({'OI', 'CI'}), 0x1301BF, _EVERYBODY)
-    assert everybody in _entries(folder / 'slots')
-    made = folder / 'slots' / 'slot-1.lock'
+    slots = folder / 'slots'
+    others = [entry[:3] for entry in _entries(slots) if entry[3] == _EVERYBODY]
+    # The right to delete, 0x10000, is for what lies in it alone.
+    assert others == [
+        ('A', frozenset(), 0x1201BF),
+        ('A', frozenset({'OI', 'CI', 'IO'}), 0x1301BF),
+    ]
+    made = slots / 'slot-1.lock'
     made.touch()
     assert ('A', frozenset({'ID'}), 0x1301BF, _EVERYBODY) in _entries(made)
 
@@ -226,6 +232,45 @@ def test_a_folder_made_by_hand_gets_the_rights_it_needs(folder: Path) -> None:
     assert (code, out) == (EXIT_OK, 'created\n')
     assert _only_its_maker_writes(folder)
     assert _only_its_maker_writes(folder / 'machine.toml')
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='the rights of Windows')
+def test_no_other_account_takes_the_slots_away(
+    folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked as one of the others: this account keeps no more than what they all get."""
+    _init()
+    slots = folder / 'slots'
+    with monkeypatch.context() as other:
+        other.setattr(machine, '_my_id', lambda: 'S-1-5-18')
+        with machine._held(slots) as part:
+            machine._let_all_use(part)
+        for path in (folder / 'machine.toml', folder):
+            with machine._held(path) as part:
+                machine._let_all_read(part)
+    try:
+        for take in (
+            lambda: slots.rename(tmp_path / 'slots'),
+            lambda: slots.rename(folder / 'other'),
+            slots.rmdir,
+            lambda: (folder / 'machine.toml').unlink(),
+        ):
+            with pytest.raises(PermissionError):
+                take()
+        lock = slots / 'slot-1.lock'
+        for _ in range(2):  # made, and then found
+            fd = open_file(lock, create=True)
+            assert try_lock(fd)
+            release(fd)
+        lock.rename(slots / 'slot-2.lock')
+        fd = open_file(slots / 'slot-2.lock')
+        assert try_lock(fd)
+        remove(fd, slots / 'slot-2.lock')
+        assert list(slots.iterdir()) == []
+    finally:
+        for path in (folder, slots):  # its owner may always set the rights again
+            with machine._held(path) as part:
+                machine._let_all_read(part)
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='the accounts of Windows')
