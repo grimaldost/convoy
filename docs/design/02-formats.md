@@ -1353,9 +1353,12 @@ another one waits for none of the others.
   that account or to the system's own, and none is a link. Otherwise, and when one of them cannot be
   examined, it counts as no folder: the gate uses the slots and the file of its account, and the
   advisory of kind `slot` names the path and the reason.
-- **Made by an account that is no administrator,** which Windows allows, the folder is taken by the
-  gates of that account alone, and the command says so on stderr. What an administrator makes there
-  is given to the group of the administrators, so the gates of every account take it.
+- **Made without an administrator's rights,** which Windows allows, the folder is taken by the
+  gates of the account that made it alone, and the command says so on stderr. A folder or part in
+  the system's place counts for other accounts only when it belongs to the system or to the group of
+  the administrators, as one made from an elevated prompt does; one that belongs to any single
+  account, an administrator's own included, is taken by that account alone. On POSIX that owner is
+  root.
 - **From then on** the file is used in place of the `machine.toml` of every account that takes the
   folder, which the command says on stderr. It names the one of the account that runs it, when there
   is one (`unread_file`): move what it sets.
@@ -1366,6 +1369,8 @@ another one waits for none of the others.
 - **What it does not prevent.** An account that may take a slot may keep it. On Windows one may also
   turn `slots/` into a junction while it is empty; in the system's place a gate then finds a link, and
   takes turns with the gates of its own account alone until an administrator removes it and runs the command again.
+  Any account may also put a folder or a file of its own where the lock file of a slot goes; the
+  gates then run without a slot and say so in an advisory.
 
 ### The queue
 

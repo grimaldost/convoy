@@ -15,10 +15,10 @@ it happens to give a new file:
   refuses to delete a file that is open, which is what a file of the queue is while it counts.
 
 On Windows any account may make a folder in the place the system has for such data. So neither the
-command nor a gate relies on one that another account made, or that leads elsewhere, and what an
-administrator makes there is given to the group of the administrators, by which the gates of the
-other accounts know it. An administrator who did not make the folder has to take it over before
-changing it, as the system lets one do.
+command nor a gate relies on one that another account made, or that leads elsewhere, and what is
+made there with an administrator's rights is given to the group of the administrators, by which the
+gates of the other accounts know it. An administrator who did not make the folder has to take it
+over before changing it, as the system lets one do.
 """
 
 import ctypes
@@ -489,7 +489,7 @@ if sys.platform == 'win32':
         return bool(member)
 
     def _give_to_the_system(path: Path) -> None:
-        """Have *path*, which is held, belong to the administrators when one of them runs this.
+        """Have *path*, which is held, belong to the administrators when this has their rights.
 
         Windows may have given it to the account alone, and the gates of another one would then not
         tell it from a folder that anybody made.

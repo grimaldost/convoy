@@ -180,9 +180,11 @@ which a caller that passed no `log_dir` learns only from a full answer, never fr
 machine, one gate at a time by default ([02-formats.md](02-formats.md), "One gate at a time";
 `interface/gate_slot.py`). The machine is every account of it once an administrator ran `convoy
 machine init`, which makes the folder they share (`interface/machine.py`), and the one account
-before, and also where a folder in the system's place is a link, has one in it, or belongs to
-another account that is no administrator. The two surfaces wait for another gate to end without a
-limit, unless the
+before, and also where a folder in the system's place is a link or has one in it. A folder or
+part there counts for other accounts only when it belongs to the system or to the group of the
+administrators, as one made from an elevated prompt does; one that belongs to any single account,
+an administrator's own included, is taken by that account alone. On POSIX that owner is root. The
+two surfaces wait for another gate to end without a limit, unless the
 machine sets one, and then run beside the other gate. The hook waits only for part of what its
 timeout leaves, and then ends `busy` with no check run; with `hook_waits_for_slot = false` it does
 not wait. The wait of a call counts towards what a client allows a call. Over MCP nothing about it
