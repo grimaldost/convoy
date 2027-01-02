@@ -780,12 +780,16 @@ def gate(
     One gate runs at a time on a machine unless its settings say otherwise (``CONVOY_GATE_SLOTS``,
     or ``slots`` under ``[gate]`` in ``machine.toml``; 0 lets gates run side by side). The file is
     that of the folder ``convoy machine init`` makes, which the gates of every account share.
-    Without that folder, or with one in the system's place of which a part is a link or belongs to
-    another account that is no administrator, only the gates of one account take turns, by its own
-    ``~/.convoy/machine.toml``, and the envelope has an advisory that says so. A gate that finds
-    another one running waits, without a limit unless one is set (``CONVOY_GATE_WAIT_SECONDS``, or
-    ``wait_seconds`` there), says on stderr who holds the slot and how long it waited, and reports
-    the wait in ``waited_s``. When the limit passes it runs without a slot and says so.
+    Without that folder, or with one in the system's place that the gate does not take, only the
+    gates of one account take turns, by its own ``~/.convoy/machine.toml``, and the envelope has an
+    advisory that says so. A folder or part in the system's place counts for other accounts only
+    when it belongs to the system or to the group of the administrators, as one made from an
+    elevated prompt does; one that belongs to any single account, an administrator's own included,
+    is taken by that account alone. On POSIX that owner is root. One with a link in it is taken by
+    none. A gate that finds another one running waits, without a limit unless one is set
+    (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
+    and how long it waited, and reports the wait in ``waited_s``. When the limit passes it runs
+    without a slot and says so.
 
     Convoy writes nothing to the workspace, unless ``CONVOY_HOME`` lies in it, and does not
     lock it — but the check commands run in the tree and may write (caches, build output), so
@@ -1552,8 +1556,8 @@ def machine_init(
     gets ``machine.toml``, the settings of every gate of the machine, which every account reads and
     only the account that ran this may write, and ``slots/``, where every account writes the lock
     files of the slots. The file is used in place of the ``machine.toml`` of every account. On
-    Windows a folder made by an account that is no administrator counts for the gates of that
-    account alone, and the command says so.
+    Windows a folder made without an administrator's rights counts for the gates of the account
+    that made it alone, and the command says so.
 
     Prints ``created``, or ``exists`` for a folder that has both parts, of which nothing is
     changed; one that lacks a part gets it, and its rights are set anew. Exit codes: 0, or 3 when
@@ -1579,8 +1583,8 @@ def machine_init(
     )
     if not found.for_all:
         say(
-            f'the gates of other accounts do not take {found.path}, since an account that is no '
-            'administrator made it: remove it, and have an administrator run this command'
+            f'the gates of other accounts do not take {found.path}, since it was made without an '
+            "administrator's rights: remove it, and run this command again from an elevated prompt"
         )
     try:
         own = convoy_home(os.environ).absolute() / MACHINE_FILE
