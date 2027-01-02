@@ -63,3 +63,21 @@ def _took(writer: int, data: bytes) -> bool:
         return os.write(writer, data) > 0
     except BlockingIOError:
         return False
+
+
+def linked_by_hand(tmp_path: Path) -> tuple[Path, Path, dict[str, Path]]:
+    """A project, a linked worktree of it, and by name the three files git ties them with."""
+    project, worktree = tmp_path / 'proj', tmp_path / 'agent'
+    own = project / '.git' / 'worktrees' / 'agent'
+    own.mkdir(parents=True)
+    worktree.mkdir()
+    files = {'.git': worktree / '.git', 'commondir': own / 'commondir', 'gitdir': own / 'gitdir'}
+    files['.git'].write_text(f'gitdir: {own}\n', encoding='utf-8')
+    files['commondir'].write_text('../..\n', encoding='utf-8')
+    files['gitdir'].write_text(f'{files[".git"]}\n', encoding='utf-8')
+    return project, worktree, files
+
+
+def every_path_reads_as_a_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As when the judged agent changes what is there right after it was asked about."""
+    monkeypatch.setattr(Path, 'is_file', lambda path, **_options: os.path.lexists(path))

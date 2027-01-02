@@ -41,6 +41,7 @@ from convoy.core.exit_codes import (
 )
 from convoy.core.governance import GovernanceError
 from convoy.core.spec import CONVOY_SCHEMA, SpecError, load_gate_spec, load_series
+from convoy.interface import gate_service
 from convoy.interface.drivers.headless import RunOutcome
 from convoy.interface.gate_service import GATE_BUDGET_SECONDS
 from convoy.interface.git import Git, GitError
@@ -2381,14 +2382,14 @@ def test_validate_says_that_the_trust_list_cannot_be_read(
     trust.write_bytes(b'\xff\xfe' if broken == 'no text' else b'')
     monkeypatch.setenv('CONVOY_HOME', str(trust.parent))
     if broken == 'refused':
-        read_text = Path.read_text
+        open_regular = gate_service.open_regular
 
-        def refuse(path: Path, *args: Any, **kwargs: Any) -> str:
-            if path == trust:
+        def refuse(path: str, flags: int) -> int:
+            if Path(path) == trust:
                 raise PermissionError(errno.EACCES, 'Permission denied')
-            return read_text(path, *args, **kwargs)
+            return open_regular(path, flags)
 
-        monkeypatch.setattr(Path, 'read_text', refuse)
+        monkeypatch.setattr(gate_service, 'open_regular', refuse)
     spec = _project_spec(tmp_path / 'proj', _gate_check('ok', _GATE_OK))
     told = runner.invoke(cli.app, ['validate', str(spec)])
     assert (told.exit_code, told.stdout) == (EXIT_USAGE, '')

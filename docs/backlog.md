@@ -1923,12 +1923,13 @@ older than `store_keep_days`, 90 days by default.
 
 **Cause / evidence.** On Windows the question whether a process runs went to `tasklist`, with no
 limit, and a query that failed read as "gone", so a second gate took the judge lock of a live one. On
-POSIX a pipe at `hook.log` or at a lock kept the hook until the harness ended it. A NUL in `asset`, a
+POSIX a pipe at `hook.log`, at a lock or behind the `.git` file of the agent's tree kept the hook, and
+the last one its guard too, until the harness ended it. A NUL in `asset`, a
 text nested very deep and any error nobody foresaw ended it with exit 1, which lets the agent stop
 unjudged, and a verdict whose text held U+2028 was no line for the messenger.
 
 **Change.** The system itself is asked whether a process runs. Only regular files are opened as the
-hook's log and locks. A NUL in `run` or `asset`, and a file nested too deep, are refused at load. The
+hook's log and locks, git's pointers, a project's spec and the trust list. A NUL in `run` or `asset`, and a file nested too deep, are refused at load. The
 log is split at line feeds alone. Any other error is a gate that could not run: the first stop is
 refused and the next is `not_judged`. The release of the run lock waits for a reader to close the file.
 

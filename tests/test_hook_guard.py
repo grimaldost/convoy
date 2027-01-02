@@ -20,10 +20,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pipes import (
+    every_path_reads_as_a_file,
+    linked_by_hand,
+    needs_named_pipes,
+    put_a_pipe,
+    without_waiting,
+)
 
 import convoy.interface.hook_guard as hook_guard
 from convoy.interface.gate_service import trust_project
-from convoy.interface.hook import decide, parse_event
+from convoy.interface.hook import decide, parse_event, run_hook
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _GUARD = _REPO_ROOT / 'src' / 'convoy' / 'interface' / 'hook_guard.py'
@@ -844,3 +851,52 @@ def test_the_script_delegates_an_armed_trusted_gate_to_convoy_hook(
     lines = (root / '.convoy' / 'hook.log').read_text(encoding='utf-8').splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])['outcome'] == 'completed'
+
+
+# --- what the judged agent may put in the place of a file the guard reads -------------------
+
+
+@needs_named_pipes
+@pytest.mark.parametrize('late', [False, True], ids=['before', 'after the question'])
+@pytest.mark.parametrize('by_a_link', [False, True], ids=['there', 'by a link'])
+@pytest.mark.parametrize('which', ['.git', 'commondir', 'gitdir'])
+def test_a_pipe_in_git_s_pointers_keeps_neither_the_guard_nor_the_hook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str, by_a_link: bool, late: bool
+) -> None:
+    project, worktree, files = linked_by_hand(tmp_path)
+    _spec(worktree)
+    env = _home(tmp_path)
+    files[which].unlink()
+    if by_a_link:
+        files[which].symlink_to(put_a_pipe(tmp_path / 'pipe'))
+    else:
+        put_a_pipe(files[which])
+    raw = _raw(_stop(worktree))
+    if late:
+        every_path_reads_as_a_file(monkeypatch)
+
+    assert without_waiting(lambda: hook_guard._main_checkout_of(worktree)) is None
+    assert without_waiting(lambda: run_hook(raw, env)) == 0
+    # A tree the machine trusts by name is handed on all the same.
+    delegate = _Recorder()
+    vouched = {**env, 'CONVOY_TRUSTED_ROOTS': str(worktree)}
+    without_waiting(lambda: _guard(raw, vouched, worktree, delegate))
+    assert len(delegate.calls) == 1
+
+
+@needs_named_pipes
+def test_a_trust_file_that_becomes_a_pipe_delegates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / 'proj'
+    _spec(root)
+    env = _home(tmp_path)
+    _write_trust(env, '')
+    _trust_file(env).unlink()
+    put_a_pipe(_trust_file(env))
+    every_path_reads_as_a_file(monkeypatch)
+    delegate = _Recorder()
+
+    without_waiting(lambda: _guard(_raw(_stop(root)), env, root, delegate))
+
+    assert len(delegate.calls) == 1

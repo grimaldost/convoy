@@ -34,6 +34,7 @@ the package installed yet when this runs (``uv run --frozen --no-sync`` does not
 
 import json
 import os
+import stat
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
@@ -105,18 +106,37 @@ def _spec_candidates(
         yield main.joinpath(*_GATE_SPEC)
 
 
+def _regular(path: str, flags: int) -> int:
+    """Mirror of ``fs_probe.open_regular``: an ``opener`` that takes a regular file alone.
+
+    The judged agent can put a pipe in the place of a file, and the open of one waits for ever.
+    """
+    if not stat.S_ISREG(os.stat(path).st_mode):
+        raise OSError(f'{path} is not a regular file')
+    fd = os.open(path, flags | getattr(os, 'O_NONBLOCK', 0))
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise OSError(f'{path} is not a regular file')
+    return fd
+
+
+def _read(path: Path) -> str:
+    with open(path, encoding='utf-8', opener=_regular) as file:
+        return file.read()
+
+
 def _main_checkout_of(root: Path) -> Path | None:
     """Mirror of ``gate_service.main_checkout_of``: a linked worktree's main checkout."""
     dot_git = root / '.git'
     try:
         if not dot_git.is_file():
             return None
-        pointer = dot_git.read_text(encoding='utf-8').strip()
+        pointer = _read(dot_git).strip()
         if not pointer.startswith('gitdir:'):
             return None
         own = (root / pointer.removeprefix('gitdir:').strip()).resolve()
-        common = (own / (own / 'commondir').read_text(encoding='utf-8').strip()).resolve()
-        back = (own / (own / 'gitdir').read_text(encoding='utf-8').strip()).resolve()
+        common = (own / _read(own / 'commondir').strip()).resolve()
+        back = (own / _read(own / 'gitdir').strip()).resolve()
     except OSError, UnicodeDecodeError, ValueError:
         return None
     if back != dot_git.resolve() or common.name != '.git':
@@ -140,7 +160,7 @@ def _listed_roots(env: Mapping[str, str], cwd: Path) -> list[Path] | None:
     import tomllib
 
     try:
-        data = tomllib.loads(path.read_text(encoding='utf-8'))
+        data = tomllib.loads(_read(path))
     except OSError, UnicodeDecodeError, tomllib.TOMLDecodeError:
         return None
     projects = data.get('projects')

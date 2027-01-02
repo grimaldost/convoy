@@ -87,7 +87,12 @@ from convoy.core.spec import (
     load_gate_spec,
     spelled,
 )
-from convoy.interface.fs_probe import isolation_result, working_tree_of
+from convoy.interface.fs_probe import (
+    isolation_result,
+    open_regular,
+    read_regular,
+    working_tree_of,
+)
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
 from convoy.interface.gate_slot import RUN_ENV, GateSlots, Turn, read_settings
@@ -312,7 +317,9 @@ def git_layout(root: Path) -> GitLayout | None:
     and the git dir must name *root*'s ``.git`` back (its ``gitdir`` file) or the pointer
     is not believed; without one, it is a ``--separate-git-dir`` main checkout or a
     submodule, whose repository is the git dir itself. A pointer that cannot be read, or
-    one carrying a byte no path can hold, is no layout.
+    one carrying a byte no path can hold, is no layout. Nor is one that is, or leads to,
+    something else than a regular file: the judged agent can put a pipe there, whose open waits
+    for ever (``fs_probe.open_regular``).
     """
     dot_git = Path(root) / '.git'
     try:
@@ -320,15 +327,15 @@ def git_layout(root: Path) -> GitLayout | None:
             return GitLayout(dot_git.resolve(), linked=False)
         if not dot_git.is_file():
             return None
-        pointer = dot_git.read_text(encoding='utf-8').strip()
+        pointer = read_regular(dot_git).decode('utf-8').strip()
         if not pointer.startswith('gitdir:'):
             return None
         own = (Path(root) / pointer.removeprefix('gitdir:').strip()).resolve()
         commondir = own / 'commondir'
         if not commondir.is_file():
             return GitLayout(own, linked=False) if own.is_dir() else None
-        common = (own / commondir.read_text(encoding='utf-8').strip()).resolve()
-        back = (own / (own / 'gitdir').read_text(encoding='utf-8').strip()).resolve()
+        common = (own / read_regular(commondir).decode('utf-8').strip()).resolve()
+        back = (own / read_regular(own / 'gitdir').decode('utf-8').strip()).resolve()
         if not same_path(str(back), str(dot_git.resolve())):
             return None
     except OSError, UnicodeDecodeError, ValueError:
@@ -399,7 +406,7 @@ def spec_text_digest(spec_path: Path) -> str:
     endings than the anchor's file has, and that is no difference in what the gate runs.
     """
     try:
-        data = Path(spec_path).read_bytes()
+        data = read_regular(spec_path)
     except OSError:
         return ''
     return hashlib.sha256(data.replace(b'\r\n', b'\n').replace(b'\r', b'\n')).hexdigest()
@@ -408,7 +415,7 @@ def spec_text_digest(spec_path: Path) -> str:
 def spec_digest(spec_path: Path) -> str:
     """sha256 of the spec file's bytes, ``''`` when it cannot be read."""
     try:
-        return hashlib.sha256(Path(spec_path).read_bytes()).hexdigest()
+        return hashlib.sha256(read_regular(spec_path)).hexdigest()
     except OSError:
         return ''
 
@@ -425,7 +432,8 @@ def trusted_projects(env: Mapping[str, str]) -> tuple[TrustEntry, ...]:
     if not path.is_file():
         return ()
     # A list that cannot be read at all, or is no text, is not a malformed one: that error passes.
-    text = path.read_text(encoding='utf-8')
+    with open(path, encoding='utf-8', opener=open_regular) as trusted:
+        text = trusted.read()
     try:
         data = tomllib.loads(text)
     except (ValueError, RecursionError) as exc:  # no TOML, or nested too deep
@@ -795,8 +803,16 @@ def gate_spec_env(
 def load_gate_spec_file(
     spec_path: Path, env: Mapping[str, str], *, root: Path | None = None
 ) -> GateSpec:
-    """Read and parse *spec_path* under :func:`gate_spec_env`; the loader's errors pass through."""
-    text = spec_path.read_text(encoding='utf-8')
+    """Read and parse *spec_path* under :func:`gate_spec_env`; the loader's errors pass through.
+
+    The spec of a project is opened only when it is a regular file, since the judged agent works
+    in the tree that holds it. A file the operator names may be a pipe, as a shell makes one.
+    """
+    governed = project_root_of(spec_path) if root is None else root
+    with open(
+        spec_path, encoding='utf-8', opener=None if governed is None else open_regular
+    ) as spec:
+        text = spec.read()
     return load_gate_spec(text, env=gate_spec_env(spec_path, env, root=root))
 
 

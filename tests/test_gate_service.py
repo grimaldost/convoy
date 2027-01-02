@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from dataclasses import asdict, replace
@@ -21,6 +22,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pipes import (
+    every_path_reads_as_a_file,
+    linked_by_hand,
+    needs_named_pipes,
+    put_a_pipe,
+    without_waiting,
+)
 
 from convoy import __version__
 from convoy.core.advisory import Advisory
@@ -2227,3 +2235,64 @@ def test_a_trust_list_that_cannot_be_read_as_toml_is_a_spec_error(
     (tmp_path / 'hook-trust.toml').write_bytes(content)
     with pytest.raises(SpecError, match='hook-trust.toml: invalid TOML'):
         trusted_projects({'CONVOY_HOME': str(tmp_path)})
+
+
+# --- what the judged agent may put in the place of a file that is read before the trust ----
+
+
+@needs_named_pipes
+@pytest.mark.parametrize('late', [False, True], ids=['before', 'after the question'])
+@pytest.mark.parametrize('by_a_link', [False, True], ids=['there', 'by a link'])
+@pytest.mark.parametrize('which', ['.git', 'commondir', 'gitdir'])
+def test_a_pipe_in_git_s_pointers_is_no_worktree_and_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, which: str, by_a_link: bool, late: bool
+) -> None:
+    project, worktree, files = linked_by_hand(tmp_path)
+    assert main_checkout_of(worktree) == project.resolve()
+    files[which].unlink()
+    if by_a_link:
+        files[which].symlink_to(put_a_pipe(tmp_path / 'pipe'))
+    else:
+        put_a_pipe(files[which])
+    if late:
+        every_path_reads_as_a_file(monkeypatch)
+
+    assert without_waiting(lambda: main_checkout_of(worktree)) is None
+
+
+@needs_named_pipes
+def test_a_pipe_in_the_place_of_a_project_s_spec_is_not_waited_for(tmp_path: Path) -> None:
+    spec = tmp_path / '.convoy' / 'gate.toml'
+    spec.parent.mkdir()
+    put_a_pipe(spec)
+
+    assert without_waiting(lambda: gate_service.spec_digest(spec)) == ''
+    assert without_waiting(lambda: gate_service.spec_text_digest(spec)) == ''
+    with pytest.raises(OSError, match='not a regular file'):
+        without_waiting(lambda: gate_service.load_gate_spec_file(spec, {'CONVOY_HOME': 'h'}))
+
+
+@needs_named_pipes
+def test_a_pipe_in_the_place_of_the_trust_list_is_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = {'CONVOY_HOME': str(tmp_path)}
+    put_a_pipe(tmp_path / 'hook-trust.toml')
+    assert trusted_projects(env) == ()
+    every_path_reads_as_a_file(monkeypatch)
+
+    with pytest.raises(OSError, match='not a regular file'):
+        without_waiting(lambda: trusted_projects(env))
+
+
+@needs_named_pipes
+def test_a_series_file_the_operator_names_may_still_be_a_pipe(tmp_path: Path) -> None:
+    """As ``convoy gate <(...)`` gives it: the shell names a pipe, and somebody writes to it."""
+    pipe = put_a_pipe(tmp_path / 'from-the-shell')
+    text = '[series]\nid = "piped"\n[[checks]]\nname = "a"\nrun = "true"\nblocking = true\n'
+    writer = threading.Thread(target=pipe.write_text, args=(text, 'utf-8'), daemon=True)
+    writer.start()
+
+    loaded = without_waiting(lambda: gate_service.load_gate_spec_file(pipe, {}))
+
+    assert loaded.id == 'piped'

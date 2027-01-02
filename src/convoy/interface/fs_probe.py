@@ -73,6 +73,12 @@ def open_regular(path: str, flags: int) -> int:
     return fd
 
 
+def read_regular(path: Path) -> bytes:
+    """The bytes of a regular file; an ``OSError`` for anything else (:func:`open_regular`)."""
+    with open(path, 'rb', opener=open_regular) as file:
+        return file.read()
+
+
 def _refuse_unless_regular(found: os.stat_result, path: str) -> None:
     if not stat.S_ISREG(found.st_mode):
         raise OSError(errno.EINVAL, 'not a regular file', str(path))

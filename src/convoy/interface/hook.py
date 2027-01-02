@@ -138,7 +138,7 @@ from convoy import __version__
 from convoy.core.advisory import Advisory
 from convoy.core.gate import CAP, PRODUCT, SEAL, SILENT, GateUsageError, repair_brief, role_of
 from convoy.core.spec import GateSpec, SpecError
-from convoy.interface.fs_probe import open_regular
+from convoy.interface.fs_probe import open_regular, read_regular
 from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
@@ -391,7 +391,7 @@ def _finish(result: HookResult) -> HookResult:
 
 def spec_sha256(spec_path: Path) -> str:
     try:
-        return hashlib.sha256(spec_path.read_bytes()).hexdigest()
+        return hashlib.sha256(read_regular(spec_path)).hexdigest()
     except OSError:
         return ''
 

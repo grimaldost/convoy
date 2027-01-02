@@ -235,6 +235,11 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   stands in the place of a lock goes by its age, as a lock that names no process does, and a folder
   there is a gate that could not run, which says what to remove. A lock file that holds no text no
   longer ends the hook in an error, and neither does one that became a folder while a gate ran.
+- **A pipe behind the `.git` file of the judged agent's tree no longer keeps the hook (CONV-B109).** The
+  `.git` of a worktree names a folder whose `commondir` and `gitdir` the guard of the plugin and the
+  hook read, and on POSIX a pipe there kept both until Claude Code ended them. Such a tree is read as
+  no linked worktree, as for any pointer git did not write. The spec of a project and the trust list
+  are opened only as regular files too; a series file that the operator names may still be a pipe.
 - **(consumer-affecting) A NUL in the `run` or the `asset` of a check is refused when a gate loads
   the file (CONV-B109)**, naming the check and the key, by `convoy gate`, `convoy gate --trust`,
   `convoy_gate`, `convoy verify`, `convoy validate` and the hook. In `asset` it ended a gate,
