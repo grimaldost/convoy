@@ -588,7 +588,7 @@ def _latest_stop(
     for line in lines:
         try:
             entry = json.loads(line)
-        except ValueError:
+        except ValueError, RecursionError:
             continue
         if (
             isinstance(entry, dict)

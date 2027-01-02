@@ -643,6 +643,26 @@ def test_the_messenger_ignores_a_stale_or_foreign_verdict(tmp_path: Path) -> Non
     assert 'reused_from' not in result.record
 
 
+def test_a_log_line_nested_too_deep_to_parse_is_passed_over(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    stored = {
+        'ts': datetime.now(UTC).isoformat(timespec='seconds'),
+        'event': 'SubagentStop',
+        'agent_id': 'a1b909db97960854e',
+        'session_id': 'session-0000',
+        'outcome': 'blocked',
+        'repair_brief': 'stored-brief-marker',
+    }
+    (root / '.convoy' / 'hook.log').write_text(
+        json.dumps(stored) + '\n' + '[' * 100_000 + '\n', encoding='utf-8'
+    )
+    result = decide(_payload(root), env)
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'stored-brief-marker' in result.stderr
+
+
 def _marker_check(marker: Path) -> str:
     """A blocking check that leaves *marker* behind when it runs, then fails."""
     code = f"open('{marker.as_posix()}', 'w').close(); raise SystemExit(1)"
