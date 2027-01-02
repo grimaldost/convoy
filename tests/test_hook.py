@@ -3152,3 +3152,55 @@ def test_a_transcript_that_is_a_pipe_is_one_that_cannot_be_read(tmp_path: Path) 
     facts = without_waiting(lambda: read_transcript(put_a_pipe(tmp_path / 't.jsonl')))
 
     assert facts.mutated is True and facts.readable is False
+
+
+# --- odd text in what the hook reads and writes ---------------------------------------------
+
+
+@pytest.mark.parametrize('mark', ['\u2028', '\u2029', '\x85', '\x0b', '\x0c', '\x1e'])
+def test_a_verdict_whose_text_holds_another_line_end_reaches_the_messenger(
+    tmp_path: Path, mark: str
+) -> None:
+    """A line of the log ends at a line feed alone; JSON escapes some of these and not others."""
+    root = tmp_path / 'proj'
+    runs = tmp_path / 'runs'
+    count = f"\"{sys.executable}\" -c \"open(r'{runs}', 'a').write('x'); exit(1)\""
+    hint = json.dumps(f'before{mark}after')[1:-1]
+    spec = _project(root, _check('bad', count) + f'repair_hint = "{hint}"\n')
+    assert mark in load_gate_spec(spec.read_text(encoding='utf-8')).checks[0].repair_hint
+    env = _env_trusting(tmp_path, root)
+
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_FEEDBACK
+    told = decide(_payload(root, tool_response={'agentId': 'agent-a'}), env)
+
+    assert told.exit_code == HOOK_EXIT_FEEDBACK
+    assert f'before{mark}after' in told.stderr
+    assert runs.read_text(encoding='utf-8') == 'x', 'the messenger judged again'
+
+
+_TOO_DEEP = '[' * 100_000
+
+
+def test_an_event_nested_too_deep_is_no_event(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run_hook(_TOO_DEEP.encode(), {}) == HOOK_EXIT_FEEDBACK
+    assert 'not hook JSON' in capsys.readouterr().err
+
+
+def test_a_transcript_line_nested_too_deep_is_passed_over(tmp_path: Path) -> None:
+    transcript = _transcript(tmp_path / 't.jsonl', 'the brief', 'Read')
+    written = transcript.read_text(encoding='utf-8')
+
+    transcript.write_text(f'{_TOO_DEEP}\n{written}', encoding='utf-8')
+    assert read_transcript(transcript).brief == 'the brief'
+    assert read_transcript(transcript).mutated is False
+    transcript.write_text(f'{written}{_TOO_DEEP}\n', encoding='utf-8')
+    assert read_transcript(transcript).readable is True
+
+
+def test_a_name_with_half_a_character_is_logged(tmp_path: Path) -> None:
+    """JSON can name half of a character, and no encoding has it."""
+    root, env = _red_project(tmp_path)
+    event = _writer_stop(tmp_path, root, 'agent-a', agent_type='half \ud800')
+
+    assert run_hook(event, env) == HOOK_EXIT_FEEDBACK
+    assert _log_lines(root)[0]['agent_type'] == 'half \ud800'

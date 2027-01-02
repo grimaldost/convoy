@@ -229,6 +229,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   stands in the place of a lock goes by its age, as a lock that names no process does, and a folder
   there is a gate that could not run, which says what to remove. A lock file that holds no text no
   longer ends the hook in an error, and neither does one that became a folder while a gate ran.
+- **A verdict whose text holds U+2028, U+2029 or U+0085 reaches the messenger (CONV-B109).** The
+  hook log was split at those characters too, so the line of such a verdict was lost for it, and it
+  judged again or said that nobody had.
+- **A JSON text nested very deep, and half a character, no longer end the hook in an error
+  (CONV-B109).** Such a line of a transcript is passed over, as in the hook log, such an event is
+  none, and half a character that an event names is logged as JSON escapes it.
 - **Whether a process still runs is asked of the system itself (CONV-B109).** On Windows convoy
   asked `tasklist`, with no limit, so the judge lock, `convoy status` and `convoy unlock` could wait
   for ever; and when that program failed, or the name of the process held a comma, a live process

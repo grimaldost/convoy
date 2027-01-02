@@ -284,7 +284,7 @@ def parse_event(raw: bytes) -> dict[str, Any] | str:
     """
     try:
         payload = json.loads(raw.decode(TEXT_ENCODING, errors=TEXT_ERRORS))
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         return f'stdin was not hook JSON: {exc}'
     if not isinstance(payload, dict):
         return 'stdin was not a hook event object'
@@ -330,7 +330,7 @@ def read_transcript(path: Path) -> TranscriptFacts:
             for line in handle:
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except ValueError, RecursionError:
                     continue
                 if not isinstance(entry, dict):
                     continue
@@ -571,7 +571,8 @@ def latest_stop_record(
         with open(
             log_path, encoding=TEXT_ENCODING, errors=TEXT_ERRORS, opener=open_regular
         ) as handle:
-            lines = handle.read().splitlines()
+            # Not ``splitlines``, which also ends a line at characters that a JSON text may hold.
+            lines = handle.read().split('\n')
     except OSError:
         return None
     latest: dict[str, Any] | None = None
@@ -1262,7 +1263,8 @@ def append_log(log_path: Path, record: Mapping[str, Any]) -> str | None:
 
     Under ``hook.log.lock``: ``open('a')`` is not atomic across processes on Windows, and
     a firing that gave up on the judge lock writes its line while the holder may be
-    writing one. A log that is no regular file is not opened, and the message says so.
+    writing one. A log that is no regular file is not opened, and the message says so. Half a
+    character, which an event may name and no encoding has, is written as JSON escapes it.
     """
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1272,7 +1274,9 @@ def append_log(log_path: Path, record: Mapping[str, Any]) -> str | None:
                 wait_seconds=_APPEND_WAIT_SECONDS,
                 poll_seconds=_APPEND_POLL_SECONDS,
             ),
-            open(log_path, 'a', encoding='utf-8', opener=open_regular) as handle,
+            open(
+                log_path, 'a', encoding='utf-8', errors='backslashreplace', opener=open_regular
+            ) as handle,
         ):
             handle.write(json.dumps(record, ensure_ascii=False) + '\n')
     except (OSError, JudgeBusyError) as exc:

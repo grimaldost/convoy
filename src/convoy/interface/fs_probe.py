@@ -63,7 +63,7 @@ def open_regular(path: str, flags: int) -> int:
     """
     with suppress(FileNotFoundError):
         _refuse_unless_regular(os.stat(path), path)
-    # Windows has no such flag, and no pipe that a path in a folder could lead to.
+    # Windows has no such flag, and an open of a pipe that does not wait.
     fd = os.open(path, flags | getattr(os, 'O_NONBLOCK', 0), 0o666)
     try:
         _refuse_unless_regular(os.fstat(fd), path)
