@@ -1648,7 +1648,7 @@ def test_a_subagent_stopped_twice_while_another_project_holds_the_slot_is_not_ju
 
 @pytest.mark.parametrize('first', ['busy', 'blocked', 'completed', ''])
 def test_a_red_at_the_retry_is_logged_by_the_fact_alone(
-    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str], first: str
+    tmp_path: Path, clock: LockClock, first: str
 ) -> None:
     """The stops before it have lines of their own, so its reason does not tell of them."""
     root, red = tmp_path / 'proj', tmp_path / 'red'
