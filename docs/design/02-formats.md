@@ -373,6 +373,19 @@ Keys that choose a rule.
 | `[[prs]] tier` | a tier name | none | the tier of one PR |
 | `[[prs]] effort` | `low`, `medium`, `high`, `xhigh`, `max` | none: the `[governance]` value applies | the effort of one PR |
 
+#### Settings of the machine
+
+The keys of `machine.toml`, which is no series file and whose keys no series file takes ("One gate
+at a time" below). Nothing written in it refuses a gate: a key convoy does not know, or a value that
+is none of these, is told in an advisory, and the default applies.
+
+| Key | Values | Default | What it sets |
+|---|---|---|---|
+| `convoy_schema` top level | `1` | none | the schema stamp |
+| `[gate] slots` | a whole number, 0 or more; 0 is no limit | `1` | how many gates run their checks at once |
+| `[gate] wait_seconds` | a whole number, 0 or more | none: a gate waits without a limit | how long a gate waits for a slot |
+| `[gate] hook_waits_for_slot` | `true`, `false` | `true` | whether a gate of the hook takes a slot at all |
+
 #### Settings of the account
 
 The keys of `config.toml` in convoy's per-user directory (`CONVOY_HOME`, default `~/.convoy`), one
@@ -435,19 +448,6 @@ Keys that say where something is, or what it is called.
 | `[[prs]] prompt` | a file under the prompts folder | required | its prompt |
 | `[[prs]] phase` | a phase tag | required | its phase |
 | `[[prs]] depends_on` | a list of PR ids | `[]` | what has to be integrated before it |
-
-### Settings of the machine
-
-The keys of `machine.toml`, which is no series file and whose keys no series file takes ("One gate
-at a time" below). Nothing written in it refuses a gate: a key convoy does not know, or a value that
-is none of these, is told in an advisory, and the default applies.
-
-| Key | Values | Default | What it sets |
-|---|---|---|---|
-| `convoy_schema` top level | `1` | none | the schema stamp |
-| `[gate] slots` | a whole number, 0 or more; 0 is no limit | `1` | how many gates run their checks at once |
-| `[gate] wait_seconds` | a whole number, 0 or more | none: a gate waits without a limit | how long a gate waits for a slot |
-| `[gate] hook_waits_for_slot` | `true`, `false` | `true` | whether a gate of the hook takes a slot at all |
 
 ## The telemetry — `spawns.jsonl`
 
@@ -1445,9 +1445,12 @@ another one waits for none of the others.
   that account or to the system's own, and none is a link. Otherwise, and when one of them cannot be
   examined, it counts as no folder: the gate uses the slots and the file of its account, and the
   advisory of kind `slot` names the path and the reason.
-- **Made by an account that is no administrator,** which Windows allows, the folder is taken by the
-  gates of that account alone, and the command says so on stderr. What an administrator makes there
-  is given to the group of the administrators, so the gates of every account take it.
+- **Made without an administrator's rights,** which Windows allows, the folder is taken by the
+  gates of the account that made it alone, and the command says so on stderr. A folder or part in
+  the system's place counts for other accounts only when it belongs to the system or to the group of
+  the administrators, as one made from an elevated prompt does; one that belongs to any single
+  account, an administrator's own included, is taken by that account alone. On POSIX that owner is
+  root.
 - **From then on** the file is used in place of the `machine.toml` of every account that takes the
   folder, which the command says on stderr. It names the one of the account that runs it, when there
   is one (`unread_file`): move what it sets.
@@ -1458,6 +1461,8 @@ another one waits for none of the others.
 - **What it does not prevent.** An account that may take a slot may keep it. On Windows one may also
   turn `slots/` into a junction while it is empty; in the system's place a gate then finds a link, and
   takes turns with the gates of its own account alone until an administrator removes it and runs the command again.
+  Any account may also put a folder, or a file that others may not open, where a slot's lock file
+  goes. A gate that comes to it may then run without a slot, and says so in an advisory.
 
 ### The queue
 

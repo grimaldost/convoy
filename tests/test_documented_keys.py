@@ -3,8 +3,9 @@
 The three lists of docs/design/02-formats.md (``### Settings``, ``### Declarations`` and
 ``### Structural keys``) name every key a loader accepts, with the values it may take and the
 default the loader applies. A key on one side alone is a red, and so is a value or a default
-that differs. ``### Settings of the machine`` does the same for ``machine.toml`` and what reads it,
-and ``#### Settings of the account``, inside ``### Settings``, for the account's ``config.toml``.
+that differs. Two more, inside ``### Settings``, do the same for the files that are no series file:
+``#### Settings of the machine`` for ``machine.toml`` and what reads it, and
+``#### Settings of the account`` for the account's ``config.toml``.
 """
 
 import copy
@@ -23,7 +24,7 @@ from convoy.interface.gate_slot import SlotSettings, read_settings
 from convoy.interface.verdict_store import ACCOUNT_KEYS, AccountSettings, read_account
 
 _DOCUMENT = Path(__file__).resolve().parents[1] / 'docs' / 'design' / '02-formats.md'
-_LISTS = ('Settings', 'Declarations', 'Structural keys')
+_LISTS = ('### Settings', '### Declarations', '### Structural keys')
 _CHECKS = '[[checks]]'
 
 # A key as the lists write it: its table and its name, '' for the top level.
@@ -35,7 +36,7 @@ def _documented(headings: tuple[str, ...] = _LISTS) -> list[tuple[Key, str, str]
     lines = _DOCUMENT.read_text(encoding='utf-8').splitlines()
     rows: list[tuple[Key, str, str]] = []
     for heading in headings:
-        start = lines.index(heading if heading.startswith('#') else f'### {heading}') + 1
+        start = lines.index(heading) + 1
         end = next((n for n in range(start, len(lines)) if lines[n].startswith('#')), len(lines))
         table = [
             [cell.strip() for cell in line.strip('|').split('|')]
@@ -442,7 +443,7 @@ def test_a_loader_looks_up_no_key_that_is_not_known(
 
 # --- the file of the machine ----------------------------------------------------------------
 
-_MACHINE = ('Settings of the machine',)
+_MACHINE = ('#### Settings of the machine',)
 # What reads each key of ``machine.toml``, from the settings a gate gets.
 _MACHINE_READS: dict[Key, Callable[[SlotSettings], object]] = {
     ('[gate]', 'slots'): lambda settings: settings.slots,

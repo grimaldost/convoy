@@ -643,6 +643,26 @@ def test_the_messenger_ignores_a_stale_or_foreign_verdict(tmp_path: Path) -> Non
     assert 'reused_from' not in result.record
 
 
+def test_a_log_line_nested_too_deep_to_parse_is_passed_over(tmp_path: Path) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    stored = {
+        'ts': datetime.now(UTC).isoformat(timespec='seconds'),
+        'event': 'SubagentStop',
+        'agent_id': 'a1b909db97960854e',
+        'session_id': 'session-0000',
+        'outcome': 'blocked',
+        'repair_brief': 'stored-brief-marker',
+    }
+    (root / '.convoy' / 'hook.log').write_text(
+        json.dumps(stored) + '\n' + '[' * 100_000 + '\n', encoding='utf-8'
+    )
+    result = decide(_payload(root), env)
+    assert result.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'stored-brief-marker' in result.stderr
+
+
 def _marker_check(marker: Path) -> str:
     """A blocking check that leaves *marker* behind when it runs, then fails."""
     code = f"open('{marker.as_posix()}', 'w').close(); raise SystemExit(1)"
@@ -1626,30 +1646,11 @@ def test_a_subagent_stopped_twice_while_another_project_holds_the_slot_is_not_ju
     assert message['waited_for'] == 'slot'
 
 
-@pytest.mark.parametrize(
-    ('first', 'reason'),
-    [
-        (
-            'busy',
-            "red on the retry with no repair round: the stop before it ended 'busy', so the "
-            'subagent was not told of this red; the subagent may stop',
-        ),
-        ('blocked', 'residual red after the repair round; the subagent may stop'),
-        (
-            'completed',
-            "red on the retry with no repair round: the stop before it ended 'completed', so the "
-            'subagent was not told of this red; the subagent may stop',
-        ),
-        (
-            '',
-            'residual red on the retry, with no stop before it in the log; the subagent may stop',
-        ),
-    ],
-)
-def test_a_red_at_the_second_stop_says_whether_there_was_a_repair_round(
-    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str], first: str, reason: str
+@pytest.mark.parametrize('first', ['busy', 'blocked', 'completed', ''])
+def test_a_red_at_the_retry_is_logged_by_the_fact_alone(
+    tmp_path: Path, clock: LockClock, first: str
 ) -> None:
-    """A first stop that got no slot has used up the one stop that is refused."""
+    """The stops before it have lines of their own, so its reason does not tell of them."""
     root, red = tmp_path / 'proj', tmp_path / 'red'
     looks = f'"{sys.executable}" -c "import os, sys; sys.exit(os.path.exists(sys.argv[1]))"'
     _project(root, _check('looks', f'{looks} "{red}"'))
@@ -1659,15 +1660,12 @@ def test_a_red_at_the_second_stop_says_whether_there_was_a_repair_round(
     if first:
         with _another_gate(env) if first == 'busy' else nullcontext():
             run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
-        # What another agent was told is not what this one was.
-        run_hook(_writer_stop(tmp_path, root, 'agent-b'), env)
         assert _log_lines(root)[0]['outcome'] == first
     red.touch()
-    capsys.readouterr()
     code = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
     last = _log_lines(root)[-1]
     assert (code, last['outcome'], last['blocked_stop']) == (HOOK_EXIT_SILENT, 'blocked', False)
-    assert last['reason'] == reason
+    assert last['reason'] == 'red on the retry; the subagent may stop'
 
 
 def test_a_messenger_whose_own_gate_gets_no_slot_says_so(
@@ -2789,7 +2787,7 @@ def test_a_product_red_at_the_second_stop_is_a_residual_red(tmp_path: Path) -> N
     assert 'Repair it' in first.stderr
     assert second.record is not None
     assert second.record['outcome'] == 'blocked'
-    assert second.record['reason'].startswith('residual red')
+    assert second.record['reason'].startswith('red on the retry')
 
 
 def test_the_hook_s_log_names_the_checks_it_did_not_run(tmp_path: Path) -> None:

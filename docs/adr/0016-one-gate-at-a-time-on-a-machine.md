@@ -135,8 +135,8 @@ gate takes one there only when it, its file and its `slots/` belong to the accou
 the system's own, and none is a link; any other counts as none, and the verdict says which path and
 why. `convoy machine init` refuses such a folder, also one that lacks nothing, and changes nothing in
 it: what it reported as ready would be settings that another account writes, and setting rights
-through a link would open whatever the link leads to. What an administrator makes on Windows is given
-to their group, by which the gates of the other accounts know it. A folder that `CONVOY_MACHINE_DIR`
+through a link would open whatever the link leads to. What is made on Windows with an administrator's
+rights is given to the administrators' group, by which the gates of other accounts know it. A folder that `CONVOY_MACHINE_DIR`
 names is not asked about, since whoever starts a gate with it has chosen it.
 
 Only the account that made the folder writes the file, and every account writes in `slots/`, which

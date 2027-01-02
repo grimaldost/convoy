@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 
@@ -239,6 +240,11 @@ def test_no_other_account_takes_the_slots_away(
     folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Asked as one of the others: this account keeps no more than what they all get."""
+    if machine._runs_as_administrator():
+        pytest.skip(
+            "a process with an administrator's rights may hold privileges that pass over the "
+            'rights of a folder, so it cannot stand for an ordinary account'
+        )
     _init()
     slots = folder / 'slots'
     with monkeypatch.context() as other:
@@ -269,7 +275,8 @@ def test_no_other_account_takes_the_slots_away(
         assert list(slots.iterdir()) == []
     finally:
         for path in (folder, slots):  # its owner may always set the rights again
-            with machine._held(path) as part:
+            # A right that did not hold lets a folder be moved or removed above.
+            with suppress(FileNotFoundError), machine._held(path) as part:
                 machine._let_all_read(part)
 
 
@@ -530,7 +537,7 @@ def test_the_system_says_whose_its_own_files_are(tmp_path: Path) -> None:
     mine, nothing = machine._ask(path), machine._ask(tmp_path / 'nothing')
     assert nothing is None
     assert mine is not None and (mine.is_link, mine.kind) == (False, 'folder')
-    # The group of the administrators, when an administrator runs this.
+    # The group of the administrators, when this runs with an administrator's rights.
     assert mine.owner in {machine._my_id(), *machine._SYSTEM_OWNERS}
     _link(tmp_path / 'link', path)
     link = machine._ask(tmp_path / 'link')
@@ -557,10 +564,26 @@ def test_what_an_administrator_makes_belongs_to_the_administrators(
     assert [part and part.owner for part in parts] == [machine._ADMINISTRATORS] * 3
 
 
+def test_the_folder_and_each_of_its_parts_are_given_to_the_system(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One that stayed with its account would keep the gates of the others from the folder."""
+    give = machine._give_to_the_system
+    given: list[Path] = []
+
+    def noted(path: Path) -> None:
+        given.append(path)
+        give(path)
+
+    monkeypatch.setattr(machine, '_give_to_the_system', noted)
+    assert init_machine(os.environ).made
+    assert given == [folder, folder / 'machine.toml', folder / 'slots']
+
+
 def test_the_command_says_when_the_gates_of_other_accounts_will_not_take_the_folder(
     folder: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """As when it was made by an account that is no administrator, which Windows lets it."""
+    """As when it was made without an administrator's rights, which Windows lets any account do."""
     if machine._my_id() in machine._SYSTEM_OWNERS:
         pytest.skip('what root makes is taken by every account')
     monkeypatch.delenv('CONVOY_MACHINE_DIR')

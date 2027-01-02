@@ -168,7 +168,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   timeout. The checks of such a stop were never run, which is what `convoy verify` reports, so
   nothing turns green by it. A stop that ended `busy` is the first of the two, so a red found at the
   second is not handed back to the subagent: the hook lets it stop, and the `reason` of that log line
-  says that there was no repair round and how the stop before it ended.
+  is now `red on the retry; the subagent may stop`.
   `hook_waits_for_slot = false` in `machine.toml` judges beside whatever holds the slot, as such a
   hook did. And a machine-wide file, once made, is used in place of the
   `machine.toml` of every account, whole and not key by key: `convoy machine init` says so, and names
