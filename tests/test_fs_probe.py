@@ -211,3 +211,32 @@ def test_a_pipe_is_refused_and_not_waited_for(
 
     with pytest.raises(OSError):
         without_waiting(opened)
+
+
+# --- an asset the system cannot look at ----------------------------------------------------
+
+
+@pytest.mark.parametrize('asset', ['nul\x00here', 'x' * 40_000], ids=['NUL', 'too long'])
+def test_an_asset_no_system_takes_fails_closed(tmp_path: Path, asset: str) -> None:
+    result = isolation_result(tmp_path, _check(blocking=True, independent=True, asset=asset))
+
+    assert result is not None and not result.passed
+    assert result.detail.startswith('isolation failed: asset')
+    assert repr(asset) in result.detail
+
+
+@pytest.mark.parametrize('error', [PermissionError(13, 'Permission denied'), ValueError('odd')])
+def test_any_error_of_the_look_at_an_asset_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(_place: Path, _workspace: Path) -> bool:
+        raise error
+
+    monkeypatch.setattr(fs_probe, 'lies_inside', fail)
+
+    result = isolation_result(tmp_path, _check(blocking=True, independent=True, asset='held-out'))
+
+    assert result is not None and not result.passed
+    assert "'held-out'" in result.detail and ('Permission denied' in result.detail) is (
+        isinstance(error, OSError)
+    )

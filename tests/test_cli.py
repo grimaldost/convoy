@@ -3577,3 +3577,28 @@ def test_a_file_nested_too_deep_is_refused_as_no_toml(tmp_path: Path, command: s
 
     assert result.exit_code == EXIT_USAGE, repr(result.exception)
     assert 'invalid TOML' in result.stderr
+
+
+@pytest.mark.parametrize('series', [False, True], ids=['gate-only', 'series'])
+def test_an_asset_longer_than_the_system_takes_is_refused_by_gate_and_validate(
+    tmp_path: Path, series: bool
+) -> None:
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it', encoding='utf-8')
+    data = tomllib.loads(_series_toml(prompts, outputs) if series else _gate_only_toml())
+    data['checks'] = [
+        {
+            'name': 'held-out',
+            'run': 'exit 0',
+            'asset': 'x' * 40_000,
+            'blocking': True,
+            'independent': True,
+        }
+    ]
+    spec = tmp_path / 'series.toml'
+    spec.write_text(tomli_w.dumps(data), encoding='utf-8')
+
+    for command in ('gate', 'validate'):
+        result = runner.invoke(cli.app, [command, str(spec), '-w', str(workspace)])
+        assert result.exit_code == EXIT_USAGE, (command, repr(result.exception)[:200])
+        assert "'held-out'" in result.stderr and 'isolation failed' in result.stderr

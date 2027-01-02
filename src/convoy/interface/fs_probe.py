@@ -103,6 +103,7 @@ def isolation_result(workspace: Path, check: Check) -> CheckResult | None:
     - ``asset`` is ``workspace`` or lies inside it, by any name of that folder
       (:func:`lies_inside`) -> fail closed
     - ``asset`` does not exist -> fail closed
+    - the system cannot look at ``asset``, as at a path longer than it takes -> fail closed
     - otherwise -> ``None`` (isolated; run it)
 
     Non-blocking or non-independent checks always return ``None``.
@@ -113,15 +114,20 @@ def isolation_result(workspace: Path, check: Check) -> CheckResult | None:
     if not check.asset:
         return _fail(check, 'blocking independent check declares no out-of-tree asset')
 
-    # Resolved so containment survives symlinks, ``..`` and relative assets.
-    # ``strict=False``: a nonexistent asset must still resolve so we can test
-    # containment, then report the missing path.
-    asset = Path(check.asset).resolve()
+    try:
+        # Resolved so containment survives symlinks, ``..`` and relative assets.
+        # ``strict=False``: a nonexistent asset must still resolve so we can test
+        # containment, then report the missing path.
+        asset = Path(check.asset).resolve()
 
-    if lies_inside(asset, Path(workspace)):
-        return _fail(check, f'asset {check.asset!r} is inside the scored workspace')
+        if lies_inside(asset, Path(workspace)):
+            return _fail(check, f'asset {check.asset!r} is inside the scored workspace')
 
-    if not asset.exists():
-        return _fail(check, f'asset {check.asset!r} does not exist')
+        if not asset.exists():
+            return _fail(check, f'asset {check.asset!r} does not exist')
+    except OSError as exc:
+        return _fail(check, f'asset {check.asset!r} cannot be looked at: {exc.strerror or exc}')
+    except ValueError as exc:  # a path no system takes, as with a NUL, or one too long
+        return _fail(check, f'asset {check.asset!r} cannot be looked at: {exc}')
 
     return None

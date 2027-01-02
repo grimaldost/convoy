@@ -106,8 +106,8 @@ Per-PR governance follows four rules:
 - **`asset`** is the optional out-of-tree path to a blocking independent check's
   oracle. Its isolation is verified **fail-closed at gate time**, not at spec-load:
   a blocking independent check with no `asset`, an `asset` inside the scored
-  workspace, or a missing `asset` **fails closed** (a synthetic failing result; the
-  check is not run). See [01-gate.md](01-gate.md). It is empty (and omitted from a
+  workspace, or an `asset` that is missing or that the system cannot look at, as a path longer
+  than it takes, **fails closed** (a synthetic failing result; the check is not run). See [01-gate.md](01-gate.md). It is empty (and omitted from a
   round-tripped spec) for any check that does not use it. That guard is the field's
   **only** consumer, so an `asset` on a check that is not both blocking and independent
   is inert — accepted, round-tripped, and read by nothing. Pre-flight says so with an
@@ -128,7 +128,7 @@ Per-PR governance follows four rules:
   path into the spec. `repair_hint` is prose and is never expanded.
 - **A NUL in `run` or `asset` is refused when a gate loads the file**, naming the check and the
   key, by everything that reads it for a gate, `convoy validate` and `--trust` included, since no
-  system takes one in a command or a path. `convoy run` takes the file as it did.
+  system takes one in a command or a path. `convoy run` still loads the file.
 - **The gate is series-global by default, and may be scoped by phase.** A check with
   neither `phases` nor `phases_from` runs after **every** PR — the default, so a series
   that scopes nothing behaves as it always did. A check that names `phases` gates only the PRs whose
