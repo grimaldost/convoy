@@ -30,10 +30,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   holds nothing but what a gate puts in one, or nothing at all, leaves a run that is still being
   written, deletes nothing behind a link, and tells each folder as it deletes it, and what it left and
   why. Wherever it stops, no answer of `convoy verify` for a check on a platform changes but to
-  `never_run`: a folder leaves the store in one step, under the name `convoy-gone-…`, which `verify`
-  passes over and `--log-dir` refuses, before anything in it is deleted, and no run goes while an
-  older one of the same tree stays. A second pruning of the store waits for the first. It prints `pruned`, also as `--json`
-  (`removed`, `kept`, `left`), and refuses with exit 3, deleting nothing, a store that is a link,
+  `never_run` (ask before or after a pruning, not during one): a folder leaves the store in one step,
+  under the name `convoy-gone-…`, which `verify` passes over and `--log-dir` refuses, before anything in
+  it is deleted, and no run goes while an older one of the same tree stays. A second pruning of the
+  store waits for the first. It prints `pruned`, also as `--json` (`removed`, `kept`, `left`), and refuses with exit 3, deleting nothing, a store that is a link,
   belongs to another account or cannot be read or written, and where the per-user directory, so the
   file, is not known.
 - **(consumer-affecting) The hook records its gates (CONV-B108)**, in the store of the account, whole

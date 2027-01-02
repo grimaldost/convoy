@@ -1073,6 +1073,8 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
 - **No answer changes but to "never run".** What `convoy verify` answers from the store for a check on a
   platform is the same after a pruning, or nothing is left that answers it. That holds wherever the
   command stops, and by two rules, the next two. Ask `verify` before or after a pruning, not during one.
+  It is a promise for the store that is pruned: where that store lies inside another one, pruning it by
+  itself can change an answer from the outer one.
 - **A run goes whole or not at all.** Right before its turn a folder is looked at again, and one that is no
   longer older than the limit is kept. Then its `envelope.json` is renamed to `envelope.json.tmp` and the
   folder to `convoy-gone-` with the same eight letters, or others where that name is taken. From there on
@@ -1119,7 +1121,8 @@ limit keeps. Exit codes: `0`, also when nothing was old enough or something coul
 for a refusal. `--json` prints one object: `ok`, `outcome` (`pruned`, or `usage` with `error`),
 `store`, `store_keep_days` (a number or `"forever"`), `removed` (the folders deleted, by absolute
 path, in the order they went), `kept` (how many run folders are within the limit), `left` (each
-`{path, reason}`) and `exit_code`. Each file and folder of the store is in one of the three.
+`{path, reason}`) and `exit_code`. Each file and folder of the store is in one of the
+three, but for a `prune.lock` that stayed behind, which is in none.
 
 ## The class of a red
 

@@ -1648,10 +1648,11 @@ def store_prune(
     behind a link is deleted. Stderr names each folder as soon as it is deleted, or left and why.
 
     No answer of ``convoy verify`` for a check on a platform changes but to never_run, wherever
-    this is stopped. A run folder is renamed to ``convoy-gone-...``, which ``verify`` passes over,
-    before anything in it is deleted; what cannot be deleted then goes with the next pruning. And a
-    run that is old stays while an older one of the same tree does, or something that cannot be
-    read: stderr names what holds it back. A second pruning of the store waits for the first.
+    this is stopped; ask before or after this, not during it. A run folder is renamed to
+    ``convoy-gone-...``, which ``verify`` passes over, before anything in it is deleted; what cannot
+    be deleted then goes with the next pruning. And a run that is old stays while an older one of
+    the same tree does, or something that cannot be read: stderr names what holds it back. A second
+    pruning of the store waits for the first.
 
     Prints ``pruned``, also when nothing was old enough. Exit codes: 0, or 3 with nothing deleted:
     an unknown key or a wrong value in ``config.toml``, a folder of that file that is not known, or
