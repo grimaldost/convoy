@@ -112,6 +112,7 @@ class RecordedGate:
     """
 
     source: str
+    tree: str
     platform: str
     finished_at: str
     ended: datetime
@@ -311,6 +312,7 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
     blocked = outcome == 'blocked'
     gate = RecordedGate(
         source=source,
+        tree=question.tree,
         platform=platform,
         finished_at=data['finished_at'],
         ended=ended,

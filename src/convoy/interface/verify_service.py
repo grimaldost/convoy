@@ -45,6 +45,7 @@ from convoy.core.coverage import (
 )
 from convoy.core.exit_codes import EXIT_ACCEPTED, EXIT_BLOCKED, EXIT_OK
 from convoy.core.spec import GateSpec, SpecError, load_gate_spec
+from convoy.interface.gate_record import PRUNED_FOLDER
 from convoy.interface.gate_service import (
     gate_root,
     gate_spec_env,
@@ -182,12 +183,18 @@ def _acceptances(path: Path, spec: GateSpec) -> tuple[Acceptance, ...]:
 
 @dataclass
 class _Reader:
-    """Reads one results folder. A path is relative to it, with forward slashes."""
+    """Reads one results folder. A path is relative to it, with forward slashes.
+
+    Without a *question* each envelope is asked its own, so that every one that counts for any is in
+    *gates*.
+    """
 
     top: Path
-    question: Question
+    question: Question | None
     gates: list[RecordedGate] = field(default_factory=list)
     aside: list[LeftAside] = field(default_factory=list)
+    # How many files and folders could not be opened.
+    unopened: int = 0
 
     def read(self) -> None:
         pending, seen = [''], set()
@@ -198,11 +205,13 @@ class _Reader:
             if real in seen:
                 continue
             seen.add(real)
+            if PRUNED_FOLDER.fullmatch(os.path.basename(real)):
+                continue
             folders, files = self._list(folder)
             pending.extend(folders)
             for name in files:
                 if _is_json(name):
-                    self._read_envelope(folder, name, beside=_RESULTS in files)
+                    self.read_envelope(folder, name, beside=_RESULTS in files)
             if _RESULTS in files and _ENVELOPE not in map(str.lower, files):
                 self._leave(
                     folder or '.',
@@ -213,6 +222,10 @@ class _Reader:
     def _leave(self, path: str, reason: str) -> None:
         self.aside.append(LeftAside(path, reason))
 
+    def _leave_unopened(self, path: str, exc: OSError) -> None:
+        self.unopened += 1
+        self._leave(path, f'cannot be opened: {exc.strerror or exc}')
+
     def _list(self, folder: str) -> tuple[list[str], list[str]]:
         """The folders and the files in *folder*, by path and by name."""
         folders: list[str] = []
@@ -221,7 +234,7 @@ class _Reader:
             with os.scandir(self.top / folder) as listing:
                 entries = sorted(listing, key=lambda entry: entry.name)
         except OSError as exc:
-            self._leave(folder or '.', _cannot_open(exc))
+            self._leave_unopened(folder or '.', exc)
             return folders, files
         for entry in entries:
             path = _join(folder, entry.name)
@@ -234,22 +247,22 @@ class _Reader:
                     # Opening a pipe would wait for somebody to write into it.
                     self._leave(path, 'not a file or folder that can be opened')
             except OSError as exc:
-                self._leave(path, _cannot_open(exc))
+                self._leave_unopened(path, exc)
         return folders, files
 
-    def _read_envelope(self, folder: str, name: str, *, beside: bool) -> None:
+    def read_envelope(self, folder: str, name: str, *, beside: bool) -> None:
         source = _join(folder, name)
         try:
             # From the bytes: the parser tells UTF-8 from UTF-16, which some shells write.
             data = json.loads((self.top / source).read_bytes())
         except OSError as exc:
-            self._leave(source, _cannot_open(exc))
+            self._leave_unopened(source, exc)
             return
         except (ValueError, RecursionError) as exc:
             self._leave(source, f'not JSON: {exc}')
             return
         try:
-            gate = read_envelope(data, source, self.question)
+            gate = read_envelope(data, source, self.question or _its_own(data))
         except NotCountedError as exc:
             self.aside.append(LeftAside(source, str(exc), exc.gate))
             return
@@ -266,7 +279,7 @@ class _Reader:
             whole = (self.top / path).read_bytes().split(b'\n')[:-1]
             return with_lines(gate, [json.loads(line) for line in whole])
         except OSError as exc:
-            self._leave(path, _cannot_open(exc))
+            self._leave_unopened(path, exc)
         except BrokenLinesError as exc:
             self._leave(path, str(exc))
         except (ValueError, RecursionError) as exc:
@@ -283,11 +296,36 @@ def read_results(
 
     Each ``.json`` file that is no evidence, each folder with a ``results.jsonl`` and no envelope,
     and each folder or link that cannot be opened is left aside with a reason. No other kind of
-    file is looked at.
+    file is looked at, and nothing in a folder that a pruning took out of a store.
     """
     reader = _Reader(folder, question)
     reader.read()
     return tuple(reader.gates), tuple(sorted(reader.aside, key=lambda each: each.path))
+
+
+def ends_in(path: Path) -> list[tuple[str, float] | None]:
+    """The tree and the end of each gate that *path*, a file or a folder, may be evidence of.
+
+    Found and read as :func:`read_results` does. ``None`` when something there cannot be opened.
+    """
+    if path.is_dir():
+        reader = _Reader(path, None)
+        reader.read()
+    else:
+        reader = _Reader(path.parent, None)
+        if _is_json(path.name) and path.is_file():
+            reader.read_envelope('', path.name, beside=False)
+    ends: list[tuple[str, float] | None] = [
+        (gate.tree, gate.ended.timestamp()) for gate in reader.gates if isinstance(gate.tree, str)
+    ]
+    return [*ends, None] if reader.unopened else ends
+
+
+def _its_own(data: Any) -> Question:
+    """The question an envelope answers, by what it says of itself."""
+    said = data if isinstance(data, dict) else {}
+    series, tree, path = (said.get(key, '') for key in ('series_id', 'tree', 'path_in_tree'))
+    return Question(series, tree, path_in_tree=path)
 
 
 def _is_json(name: str) -> bool:
@@ -296,10 +334,6 @@ def _is_json(name: str) -> bool:
 
 def _join(folder: str, name: str) -> str:
     return f'{folder}/{name}' if folder else name
-
-
-def _cannot_open(exc: OSError) -> str:
-    return f'cannot be opened: {exc.strerror or exc}'
 
 
 # --- the report ---------------------------------------------------------------------------------

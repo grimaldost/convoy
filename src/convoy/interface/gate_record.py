@@ -46,6 +46,9 @@ _NAME_LETTERS = f'{string.ascii_lowercase}{string.digits}_'
 _RANDOM_LETTERS = 8
 # The name of a run folder in the store.
 RUN_FOLDER = re.compile(f'{re.escape(_FOLDER_PREFIX)}[{_NAME_LETTERS}]{{{_RANDOM_LETTERS}}}')
+# The name of one that a pruning took out of the store and has yet to delete. Nobody reads it.
+_PRUNED_PREFIX = 'convoy-pruned-'
+PRUNED_FOLDER = re.compile(f'{re.escape(_PRUNED_PREFIX)}[{_NAME_LETTERS}]{{{_RANDOM_LETTERS}}}')
 # How often another name is tried for one that is taken.
 _NAME_TRIES = 5
 CHECKS = 'checks'
@@ -335,6 +338,11 @@ def _named_folder(named: Path, workspace: Path) -> tuple[Path, int | None]:
                 f'the log dir {named} is the workspace or lies inside it; name one outside, '
                 f'where the record cannot change the tree that is judged'
             )
+        if PRUNED_FOLDER.fullmatch(folder.name):
+            raise LogDirError(
+                f'the log dir {named} has the name of a pruned run, which convoy verify passes '
+                f'over and convoy store prune deletes; choose another'
+            )
         folder.mkdir(parents=True, exist_ok=True)
         if any(folder.iterdir()):
             raise LogDirError(
@@ -406,8 +414,7 @@ def _make_run_folder(parent: Path) -> Path:
     a refusal for such a name too, and goes on without an end where this account may not write.
     """
     for tries_left in reversed(range(_NAME_TRIES)):
-        letters = ''.join(secrets.choice(_NAME_LETTERS) for _ in range(_RANDOM_LETTERS))
-        folder = parent / f'{_FOLDER_PREFIX}{letters}'
+        folder = parent / f'{_FOLDER_PREFIX}{_new_letters()}'
         try:
             os.mkdir(folder, 0o700)
         except FileExistsError:
@@ -416,6 +423,15 @@ def _make_run_folder(parent: Path) -> Path:
         else:
             return folder
     raise AssertionError('the last try returns or raises')
+
+
+def pruned_name(run: str = '') -> str:
+    """A name for the folder of *run* once it is pruned: with its letters, or with new ones."""
+    return f'{_PRUNED_PREFIX}{run[-_RANDOM_LETTERS:] or _new_letters()}'
+
+
+def _new_letters() -> str:
+    return ''.join(secrets.choice(_NAME_LETTERS) for _ in range(_RANDOM_LETTERS))
 
 
 def _begin(folder: Path) -> int:
