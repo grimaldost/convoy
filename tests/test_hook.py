@@ -18,6 +18,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -31,7 +32,8 @@ import convoy.interface.gate_scaffold as gate_scaffold
 import convoy.interface.gate_service as gate_service
 import convoy.interface.hook as hook_module
 from convoy import __version__
-from convoy.core.spec import DEFAULT_GATE_TIMEOUT_SECONDS, Check, load_gate_spec
+from convoy.core.gate import GateUsageError
+from convoy.core.spec import DEFAULT_GATE_TIMEOUT_SECONDS, Check, SpecError, load_gate_spec
 from convoy.interface import gate_slot
 from convoy.interface.gate_scaffold import Toolchain, scaffold_gate
 from convoy.interface.gate_service import (
@@ -821,8 +823,8 @@ def test_a_gate_that_cannot_run_lets_the_subagent_stop_on_the_retry(tmp_path: Pa
     assert first.exit_code == HOOK_EXIT_FEEDBACK
     retry = decide(_stop_payload(root, transcript, stop_hook_active=True), env)
     assert retry.exit_code == HOOK_EXIT_SILENT
-    assert retry.record is not None and retry.record['outcome'] == 'usage'
-    assert 'may stop' in retry.record['reason']
+    assert retry.record is not None and retry.record['outcome'] == 'not_judged'
+    assert 'nope' in retry.record['reason'] and 'stops ungated' in retry.record['reason']
 
 
 def test_the_gate_runs_in_the_project_root_not_the_session_cwd(tmp_path: Path) -> None:
@@ -2642,11 +2644,11 @@ def test_a_marker_with_a_phase_no_check_covers_is_refused_beside_a_covered_one(
     result = decide(payload, _env_trusting(tmp_path, root))
 
     assert result.record is not None
-    assert result.record['outcome'] == 'usage'
+    assert result.record['outcome'] == ('not_judged' if retry else 'usage')
     assert "no check covers phase 'a'" in result.record['error']
     if retry:
         assert result.exit_code == HOOK_EXIT_SILENT
-        assert 'may stop' in result.record['reason']
+        assert 'stops ungated' in result.record['reason']
     else:
         assert result.exit_code == HOOK_EXIT_FEEDBACK
         assert 'could not run' in result.stderr
@@ -3314,3 +3316,89 @@ def test_a_line_that_cannot_be_written_for_any_reason_is_told_and_not_raised(
 ) -> None:
     told = append_log(tmp_path / 'hook.log', {'no': object()})
     assert told is not None and 'could not append' in told and 'not JSON serializable' in told
+
+
+# --- a retry whose gate cannot run is told to the orchestrator -------------------------------
+
+
+def _stopped_twice_and_told(
+    tmp_path: Path, project: Path, worktree: Path, env: dict[str, str], brief: str = 'work'
+) -> str:
+    """What the messenger says of an isolated agent whose gate could run at neither stop."""
+    transcript = _transcript(tmp_path / 'isolated.jsonl', brief, 'Edit')
+    for active, code in ((False, HOOK_EXIT_FEEDBACK), (True, HOOK_EXIT_SILENT)):
+        stop = _stop_payload(worktree, transcript, agent_id='agent-a', stop_hook_active=active)
+        assert without_waiting(partial(run_hook, json.dumps(stop).encode(), env)) == code
+    refused, released = _log_lines(project)
+    assert (refused['outcome'], released['outcome']) == ('usage', 'not_judged')
+    assert refused['error'] in released['reason'] and refused['error'] == released['error']
+    told = decide(
+        _payload(
+            project,
+            tool_input={'isolation': 'worktree'},
+            tool_response={'agentId': 'agent-a'},
+        ),
+        env,
+    )
+    assert told.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'agent-a was not judged' in told.stderr
+    return told.stderr
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        OSError(28, 'No space left on device'),
+        UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte'),
+        SpecError('the file is wrong'),
+        GateUsageError('the request is wrong'),
+        RuntimeError('nobody foresaw this'),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_every_kind_of_error_at_the_retry_reaches_the_orchestrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    project, worktree = _project_with_worktree(tmp_path, _check('ok', _OK))
+    env = _env_trusting(tmp_path, project)
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(hook_module, 'run_gate', fail)
+
+    assert str(error) in _stopped_twice_and_told(tmp_path, project, worktree, env)
+
+
+def test_a_spec_that_does_not_load_reaches_the_orchestrator_at_the_retry(tmp_path: Path) -> None:
+    project, worktree = _project_with_worktree(
+        tmp_path, _check('ok', _OK).replace('exit(0)', 'exit(0)\\u0000')
+    )
+    env = _env_trusting(tmp_path, project)
+
+    assert 'holds a NUL' in _stopped_twice_and_told(tmp_path, project, worktree, env)
+
+
+def test_a_phase_no_check_has_reaches_the_orchestrator_at_the_retry(tmp_path: Path) -> None:
+    project, worktree = _project_with_worktree(tmp_path, _check('ok', _OK, phases='"core"'))
+    env = _env_trusting(tmp_path, project)
+    brief = 'work [convoy-phase: nope]'
+
+    assert "'nope'" in _stopped_twice_and_told(tmp_path, project, worktree, env, brief)
+
+
+@pytest.mark.parametrize(
+    'put', [Path.mkdir, pytest.param(put_a_pipe, marks=needs_named_pipes)], ids=['folder', 'pipe']
+)
+def test_what_stands_in_the_place_of_the_judge_lock_reaches_the_orchestrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, put: Callable[[Path], object]
+) -> None:
+    project, worktree = _project_with_worktree(tmp_path, _check('ok', _OK))
+    env = _env_trusting(tmp_path, project)
+    lock = worktree / '.convoy' / hook_module.JUDGE_LOCK_NAME
+    put(lock)
+    # Dated in the future, so that what goes by its age never has any.
+    os.utime(lock, (4e9, 4e9))
+    script_the_lock_clock(monkeypatch)
+
+    assert 'not a regular file' in _stopped_twice_and_told(tmp_path, project, worktree, env)

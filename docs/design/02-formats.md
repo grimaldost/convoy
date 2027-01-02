@@ -1119,9 +1119,9 @@ It says who acts ([01-gate.md](01-gate.md), "The class of a red", for the rules 
 | the brief envelope | `classes` | An object from the name of each blocking check that is not green to its class |
 | each check of a line of the hook log | `class` | As in the envelope |
 | each check of a line of the hook log in which a limit ended one | `killed_by`, `survivor` | As in the envelope |
-| a line of the hook log with a verdict or `not_judged` | `left_out` | Each check the hook did not run, as `{name, reason}`, for whatever reason: another judging point, `reads`, another phase; `[]` when it ran them all. The line of an error that convoy did not foresee has none, nor `log_dir` and `run_id` |
+| a line of the hook log with a verdict or `not_judged` | `left_out` | Each check the hook did not run, as `{name, reason}`, for whatever reason: another judging point, `reads`, another phase; `[]` when it ran them all. The line of a gate that could not run has none, and that of an error convoy did not foresee neither `log_dir` nor `run_id` |
 | a line of the hook log | `outcome` `busy` | No check ran, since the wait for a slot or for the judge lock of the tree ended. `waited_for` says which, `slot` or `tree`, and `error` how long it waited |
-| a line of the hook log | `outcome` `not_judged` | A stop the hook let through without a verdict, with a `reason`: no red was the work's; the wait for a slot or for the judge lock ended on the retry too, which the line says with `waited_for` and no `checks`; nothing was left to judge, which it says with `nothing_left` `true` and an empty `checks`; or an error that convoy did not foresee came at the retry, which `error` names |
+| a line of the hook log | `outcome` `not_judged` | A stop the hook let through without a verdict, with a `reason`: no red was the work's; the wait for a slot or for the judge lock ended on the retry too, which the line says with `waited_for` and no `checks`; nothing was left to judge, which it says with `nothing_left` `true` and an empty `checks`; or the gate could not run at the retry either, for whatever reason, which `error` names |
 
 A field or a class added later does not change the `schema_version` of `results.jsonl`: a reader
 takes a class it does not know for one that is not the implementer's.

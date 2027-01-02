@@ -60,7 +60,7 @@ run`` is driving (its lock exists) is refused loudly too: the run's commit step 
 the whole tree. A gate that cannot run (an unreadable or invalid spec, a refused
 invocation, a dead workspace) is exit 2 with a one-line reason — the loud answer,
 because a hook that swallowed its own misconfiguration would look like a green gate. So is
-any error nobody foresaw (:func:`_unforeseen`), which on the retry is a ``not_judged`` stop.
+any error nobody foresaw (:func:`_unforeseen`). On the retry each of them is a ``not_judged`` stop.
 
 The plugin does not start this process for the first two switches. Its handler runs
 ``hook_guard.py`` first, a standard-library script that exits 0 by itself when no spec is
@@ -76,9 +76,10 @@ output. It holds ``.convoy/judge.lock`` from just before the gate until its log 
 written; another waits up to :data:`JUDGE_WAIT_SECONDS`. A firing whose wait for either ends
 runs no check and gives up loudly (exit 2, recorded as ``busy``, with ``waited_for`` saying
 which). On the retry a wait that ends so again lets the subagent stop, recorded as
-``not_judged``, as is a retry whose blocking reds are none of them ``product``: stops the
-judge lets through without a verdict, which the messenger tells the orchestrator of. A queue of
-slots that cannot be used is no wait that ended: the gate then runs without a slot.
+``not_judged``, as is a retry whose gate could not run for any other reason, and one whose
+blocking reds are none of them ``product``: stops the judge lets through without a verdict, which
+the messenger tells the orchestrator of. A queue of slots that cannot be used is no wait that
+ended: the gate then runs without a slot.
 
 A hook judges at ``attempt`` and has no base and no task to give, so a check judged at
 ``integration`` and one that declares ``reads`` are outside its scope: it lists them in the
@@ -843,6 +844,11 @@ def _who_acts(record: Mapping[str, Any]) -> str:
     )
 
 
+def _still_could_not_run(why: str) -> str:
+    """The ``reason`` of a stop let through because no gate could run at the retry either."""
+    return f'the gate could not run on the retry: {why}; the subagent stops ungated'
+
+
 def _decide_stop(
     payload: Mapping[str, Any],
     tree: JudgedTree,
@@ -877,17 +883,18 @@ def _decide_stop(
         if retry:
             # The gate could not run on the retry either; the subagent cannot act on
             # that (it cannot edit its brief or the spec, or free another gate's slot or lock),
-            # so it may stop. Recorded, and a wait that ended as a stop that was not judged: it
+            # so it may stop. Recorded as a stop that was not judged, whatever kept the gate: it
             # carries no verdict, and the messenger tells the orchestrator of it.
             record = dict(gated.record or {})
+            still = _still_could_not_run(str(record.get('error')))
             if record.get('outcome') == 'busy':
-                record['outcome'] = 'not_judged'
-                still = 'judge lock still held on the retry'
+                still = 'judge lock still held on the retry; the subagent stops ungated'
                 if record.get('waited_for') == 'slot':
-                    still = f'no slot of the machine on the retry either: {record.get("error")}'
-                record['reason'] = f'{still}; the subagent stops ungated'
-            else:
-                record['reason'] = 'gate could not run on the retry; the subagent may stop'
+                    still = (
+                        f'no slot of the machine on the retry either: {record.get("error")}; '
+                        'the subagent stops ungated'
+                    )
+            record.update(outcome='not_judged', reason=still)
             return HookResult(HOOK_EXIT_SILENT, '', record)
         if (gated.record or {}).get('outcome') == 'busy':
             # Waiting is all the subagent can do about another gate, and its next stop is the
@@ -1074,8 +1081,13 @@ def _unforeseen(payload: Mapping[str, Any], found: _Found, exc: Exception) -> Ho
         payload.get('stop_hook_active')
     )
     if retry:
-        reason = f'the gate could not run on the retry: {why}; the subagent stops ungated'
-        record = _record(payload, outcome='not_judged', reason=reason, error=why, **found.stamp)
+        record = _record(
+            payload,
+            outcome='not_judged',
+            reason=_still_could_not_run(why),
+            error=why,
+            **found.stamp,
+        )
         result = HookResult(HOOK_EXIT_SILENT, '', record, found.log)
     else:
         where = f' ({found.stamp["spec"]})' if 'spec' in found.stamp else ''

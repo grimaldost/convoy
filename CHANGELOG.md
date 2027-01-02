@@ -222,6 +222,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **(consumer-affecting) A stop let through because the gate could not run is told to the orchestrator
+  (CONV-B109).** At the second stop of a subagent, a gate that could not run, as for a spec that does
+  not load, a full disk or a folder in the place of a lock, was logged as `usage`, which the messenger
+  passes over: it ran a gate of its own or, for an agent with a worktree of its own, said that the
+  judge had left no record, with exit 0. Such a stop is `not_judged` now, its `reason` has the error,
+  and the messenger reports it with exit 2. The first stop is refused and logged `usage` as before.
 - **(consumer-affecting) An error that convoy did not foresee no longer lets an agent stop unjudged
   (CONV-B109).** Such an error ended the hook with exit 1, which Claude Code does not read as a
   refusal, and left no line in the log. It is now a gate that could not run: the first stop is refused
