@@ -391,7 +391,7 @@ is none of these, is told in an advisory, and the default applies.
 The keys of `config.toml` in convoy's per-user directory (`CONVOY_HOME`, default `~/.convoy`), one
 file for each operating-system account. It is no series file, and no series file takes its keys. It
 refuses what it does not take, stamp or no stamp: an unknown key, a wrong value, a file that cannot
-be read or is no TOML. Each is a usage refusal, naming the file and the key, of every command that
+be read, is no regular file or is no TOML. Each is a usage refusal, naming the file and the key, of every command that
 reads it: `convoy gate`, `convoy_gate`, `convoy store prune`, and the hook, which answers as it does
 to a gate file that does not load. Without the file the defaults apply.
 

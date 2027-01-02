@@ -18,6 +18,7 @@ everything else and says why. It follows no link, and trusts no age that it cann
 
 import json
 import os
+import stat
 import time
 import tomllib
 from collections.abc import Callable, Mapping
@@ -107,6 +108,9 @@ def read_account(env: Mapping[str, str]) -> AccountSettings:
     path = home / ACCOUNT_FILE
     store, state = home / STORE_FOLDER, home / SERIES_FOLDER
     try:
+        # Asked before it is opened: opening a pipe waits for whoever writes to it.
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise OSError('it is not a regular file')
         text = path.read_text(encoding='utf-8-sig')
     except (FileNotFoundError, NotADirectoryError) as exc:
         if not os.path.lexists(path):

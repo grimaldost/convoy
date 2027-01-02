@@ -572,6 +572,23 @@ def test_a_file_that_cannot_be_read_is_a_refusal_and_not_an_absent_one(project: 
         assert str(_home() / 'config.toml') in told
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no named pipe in a folder')
+def test_a_pipe_in_the_place_of_the_file_is_refused_and_not_waited_for(project: _Project) -> None:
+    project.check('ok')
+    os.mkfifo(_home() / 'config.toml')
+    done = subprocess.run(
+        [sys.executable, '-m', 'convoy', *project.arguments()],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=HANG_GUARD_SECONDS,
+        check=False,
+    )
+    assert done.returncode == EXIT_USAGE
+    error = json.loads(done.stdout)['error']
+    assert f'{_home() / "config.toml"} cannot be read' in error
+    assert 'regular file' in error
+
+
 def test_the_stamp_and_every_key_are_taken(tmp_path: Path) -> None:
     _config(
         'convoy_schema = 1\nrecord = true\nstore = "elsewhere"\nstore_keep_days = "forever"\n'
