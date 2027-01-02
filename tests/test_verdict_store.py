@@ -1374,6 +1374,29 @@ def test_a_named_folder_that_cannot_be_marked_is_refused_and_left_empty(
     assert list(folder.iterdir()) == [], 'the next gate may be given the same folder'
 
 
+@pytest.mark.parametrize('named', [True, False])
+def test_a_run_folder_whose_files_cannot_be_made_keeps_no_lock_file(
+    project: _Project, monkeypatch: pytest.MonkeyPatch, named: bool
+) -> None:
+    """They are made after the lock, which nobody would hold any more."""
+    touch = Path.touch
+
+    def refused(path: Path, *arguments: Any, **options: Any) -> None:
+        if path.name == 'results.jsonl':
+            assert (path.parent / 'running.lock').is_file()
+            raise OSError(28, 'No space left on device', str(path))
+        touch(path, *arguments, **options)
+
+    monkeypatch.setattr(Path, 'touch', refused)
+    project.check('ok')
+    folder = _store() / 'convoy-gate-named123'
+    code, told = project.gate(*(('--log-dir', folder) if named else ()))
+    assert code == (EXIT_USAGE if named else EXIT_OK)
+    assert 'No space left' in (told['error'] if named else _records(told)[0])
+    assert list(_store().rglob('running.lock')) == []
+    assert list(_store().iterdir()) == ([folder] if named else [])
+
+
 @pytest.mark.parametrize('when', ['looked at', 'deleted', 'half deleted'])
 def test_what_another_prune_deletes_is_told_as_left_by_neither(
     aged: _Project, monkeypatch: pytest.MonkeyPatch, when: str
