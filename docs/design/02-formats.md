@@ -1050,8 +1050,8 @@ reads or writes it finds it by one rule, the first of these that is set:
   alone too, and the store has the rights of the folder it lies in.
 - It is created with its parents when absent. `--log-dir` moves the folder of one run and not the
   store. `convoy verify` reads the folder that `--results` names, which may be the store.
-- **It refuses no gate.** When it cannot be made, or the per-user directory is not known, the gate
-  runs without a record and the advisory says why. The same holds for a store that the variable or the
+- **It refuses no gate.** When it cannot be made or written in, or the per-user directory is not known,
+  the gate runs without a record and the advisory says why. The same holds for a store that the variable or the
   file puts in the tree that is judged, the workspace or the repository that holds it: a record there
   would change that tree. The default one is left unused in the workspace alone; where the per-user
   directory lies in the repository git has to ignore it anyway ("The settings" of the slots below).

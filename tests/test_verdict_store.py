@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -22,7 +24,7 @@ from typer.testing import CliRunner
 import convoy.interface.cli as cli
 import convoy.interface.mcp.server as srv
 from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
-from convoy.interface import gate_record
+from convoy.interface import gate_record, machine
 from convoy.interface.file_lock import open_file, release, try_lock
 from convoy.interface.hook import HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT, run_hook
 from convoy.interface.verdict_store import read_account
@@ -390,6 +392,109 @@ def test_a_path_too_long_for_windows_is_told_by_its_length(tmp_path: Path) -> No
     long, short = tmp_path / ('x' * 260), tmp_path / 'x'
     assert f'{len(str(long))} characters long' in gate_record._reason(absent, long)
     assert gate_record._reason(absent, short) == 'No such file or directory'
+
+
+@contextmanager
+def _closed(folder: Path) -> Iterator[None]:
+    """*folder*, while this account may make nothing in it."""
+    if sys.platform == 'win32':
+        me = f'*{machine._my_id()}'
+        deny, allow = ('/deny', f'{me}:(WD,AD)'), ('/remove:d', me)
+        subprocess.run(['icacls', str(folder), *deny], check=True, capture_output=True)
+    else:
+        folder.chmod(0o500)
+    try:
+        yield
+    finally:
+        if sys.platform == 'win32':
+            subprocess.run(['icacls', str(folder), *allow], check=True, capture_output=True)
+        else:
+            folder.chmod(0o700)
+
+
+@pytest.mark.parametrize('surface', ['gate', 'hook'])
+def test_a_store_this_account_cannot_write_in_ends_no_gate(project: _Project, surface: str) -> None:
+    """In a process of its own: on Windows such a store once held the gate for ever."""
+    project.check('ok')
+    spec = project.workspace / '.convoy' / 'gate.toml'
+    spec.parent.mkdir()
+    spec.write_text(project.text(), encoding='utf-8')
+    event = {'hook_event_name': 'SubagentStop', 'agent_id': 'a', 'cwd': str(project.workspace)}
+    _store().mkdir()
+    with _closed(_store()):
+        try:
+            (_store() / 'probe').mkdir()
+        except PermissionError:
+            pass
+        else:
+            (_store() / 'probe').rmdir()
+            pytest.skip('this process passes over the rights of a folder')
+        done = subprocess.run(
+            [
+                *(sys.executable, '-m', 'convoy'),
+                *(project.arguments() if surface == 'gate' else ['hook']),
+            ],
+            input=json.dumps(event).encode(),
+            capture_output=True,
+            timeout=HANG_GUARD_SECONDS,
+            check=False,
+            env={**os.environ, 'CONVOY_TRUSTED_ROOTS': str(project.workspace)},
+        )
+    assert done.returncode == EXIT_OK == HOOK_EXIT_SILENT, done.stderr
+    told = done.stdout if surface == 'gate' else (spec.parent / 'hook.log').read_bytes()
+    answer = json.loads(told)
+    assert (answer['outcome'], answer['log_dir']) == ('completed', None)
+    (said,) = _records(answer)
+    assert 'without a record' in said
+    assert str(_store()) in said
+    assert list(_store().iterdir()) == []
+
+
+@pytest.mark.parametrize('refusal', [PermissionError(13, 'Access is denied'), OSError(28, 'full')])
+def test_a_refused_run_folder_is_not_asked_for_again(
+    project: _Project, monkeypatch: pytest.MonkeyPatch, refusal: OSError
+) -> None:
+    project.check('ok')
+    asked = _mkdir_answers(monkeypatch, [refusal] * 10)
+    code, envelope = project.gate()
+    assert (code, envelope['log_dir'], len(asked)) == (EXIT_OK, None, 1)
+    assert str(refusal) in _records(envelope)[0]
+
+
+def test_a_name_that_is_taken_gives_way_to_another_a_few_times(
+    project: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project.check('ok')
+    taken = FileExistsError(17, 'File exists')
+    asked = _mkdir_answers(monkeypatch, [taken, taken])
+    folder = Path(project.gate()[1]['log_dir'])
+    assert folder.name == asked[-1]
+    assert len(set(asked)) == 3
+    assert all(gate_record.RUN_FOLDER.fullmatch(name) for name in asked)
+
+    asked = _mkdir_answers(monkeypatch, [taken] * 50)
+    code, envelope = project.gate()
+    assert (code, envelope['log_dir']) == (EXIT_OK, None)
+    assert 1 < len(asked) < 50
+    assert 'File exists' in _records(envelope)[0]
+
+
+def _mkdir_answers(monkeypatch: pytest.MonkeyPatch, refusals: list[OSError]) -> list[str]:
+    """Meet the making of run folders with *refusals*, and then make them; each name asked for."""
+    real, asked, left = os.mkdir, [], list(refusals)
+
+    def mkdir(path: Any, *arguments: Any, **options: Any) -> None:
+        name = Path(path).name
+        if name.startswith('convoy-gate-'):
+            if len(asked) > 100:
+                pytest.fail('it asks without an end')
+            asked.append(name)
+            if left:
+                raise left.pop(0)
+        real(path, *arguments, **options)
+
+    monkeypatch.setattr(os, 'mkdir', mkdir)
+    return asked
 
 
 # --- the settings of the account ----------------------------------------------------------

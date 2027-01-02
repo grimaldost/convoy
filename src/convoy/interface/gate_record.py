@@ -24,8 +24,9 @@ import errno
 import json
 import os
 import re
+import secrets
+import string
 import sys
-import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -40,8 +41,12 @@ from convoy.interface.fs_probe import lies_inside, working_tree_of
 from convoy.interface.proc import TEXT_ENCODING, TEXT_ERRORS
 
 _FOLDER_PREFIX = 'convoy-gate-'
-# The name of a run folder in the store: the prefix and what ``tempfile`` puts after it.
-RUN_FOLDER = re.compile(re.escape(_FOLDER_PREFIX) + '[a-z0-9_]{8}')
+_NAME_LETTERS = f'{string.ascii_lowercase}{string.digits}_'
+_RANDOM_LETTERS = 8
+# The name of a run folder in the store.
+RUN_FOLDER = re.compile(f'{re.escape(_FOLDER_PREFIX)}[{_NAME_LETTERS}]{{{_RANDOM_LETTERS}}}')
+# How often another name is tried for one that is taken.
+_NAME_TRIES = 5
 CHECKS = 'checks'
 RESULTS = 'results.jsonl'
 ENVELOPE = 'envelope.json'
@@ -370,7 +375,7 @@ def _new_folder(store: Store, workspace: Path) -> tuple[Path, int]:
     # On Windows such a folder would belong to the one that made it alone: one made with the rights
     # of an administrator could not be used without them. There it has the rights of its place.
     parent.mkdir(mode=0o777 if sys.platform == 'win32' else 0o700, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix=_FOLDER_PREFIX, dir=parent))
+    folder = _make_run_folder(parent)
     try:
         _lay_out(folder)
         return folder, _mark_running(folder)
@@ -385,6 +390,25 @@ def _new_folder(store: Store, workspace: Path) -> tuple[Path, int]:
             with contextlib.suppress(OSError):
                 take_away(path)
         raise
+
+
+def _make_run_folder(parent: Path) -> Path:
+    """Make a run folder with a name of its own in *parent*, for its owner alone.
+
+    Only a name that is taken is tried anew. ``tempfile.mkdtemp`` is not used: on Windows it takes
+    a refusal for such a name too, and goes on without an end where this account may not write.
+    """
+    for tries_left in reversed(range(_NAME_TRIES)):
+        letters = ''.join(secrets.choice(_NAME_LETTERS) for _ in range(_RANDOM_LETTERS))
+        folder = parent / f'{_FOLDER_PREFIX}{letters}'
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            if not tries_left:
+                raise
+        else:
+            return folder
+    raise AssertionError('the last try returns or raises')
 
 
 def _mark_running(folder: Path) -> int:
