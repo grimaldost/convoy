@@ -8,6 +8,7 @@ import traceback
 from collections.abc import Callable
 
 import pytest
+import tomli_w
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
@@ -2679,3 +2680,43 @@ def test_a_limit_on_a_silence_needs_the_stamp() -> None:
     text = _quiet('5').replace('convoy_schema = 1\n', '')
     with pytest.raises(SpecError, match='silence_seconds.*convoy_schema'):
         load_gate_spec(text, env={})
+
+
+# --- what no system takes, and what TOML cannot be read ------------------------------------
+
+
+def _with_a_nul(text: str, key: str) -> str:
+    """*text* with a NUL in the *key* of its first check, as TOML writes one."""
+    data = tomllib.loads(text)
+    data['checks'][0][key] = 'nul\x00here'
+    return tomli_w.dumps(data)
+
+
+@pytest.mark.parametrize('key', ['run', 'asset'])
+@pytest.mark.parametrize('top', ['', _STAMP], ids=['unstamped', 'stamped'])
+def test_a_gate_refuses_a_nul_naming_the_check_and_the_key(top: str, key: str) -> None:
+    text = _with_a_nul(_gate_file(top=top), key)
+
+    with pytest.raises(SpecError) as refused:
+        load_gate_spec(text)
+
+    assert str(refused.value).startswith(f"[[checks]] 'suite': {key!r} holds a NUL")
+    assert spec_module.gate_file_fault(text) == str(refused.value)
+
+
+def test_a_nul_in_a_check_without_a_name_is_told_by_its_place() -> None:
+    text = '[series]\nid = "a"\n[[checks]]\nrun = "a\\u0000"\nblocking = true\n'
+    with pytest.raises(SpecError, match=re.escape("[[checks]][0]: 'run' holds a NUL")):
+        load_gate_spec(text)
+
+
+@pytest.mark.parametrize('key', ['run', 'asset'])
+def test_the_loader_of_the_run_takes_a_nul_as_before(key: str) -> None:
+    """The run is frozen (ADR-0011); ``validate`` asks for the fault of the gate first."""
+    assert '\x00' in getattr(load_series(_with_a_nul(VALID_TOML, key)).checks[0], key)
+
+
+@pytest.mark.parametrize('load', [load_gate_spec, load_series])
+def test_a_file_nested_too_deep_is_no_toml(load: Callable[[str], object]) -> None:
+    with pytest.raises(SpecError, match='invalid TOML: .*nested too deep'):
+        load(f'{VALID_TOML}\n[zz]\nzz = {"[" * 20_000}{"]" * 20_000}\n')

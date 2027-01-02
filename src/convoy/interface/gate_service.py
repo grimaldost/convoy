@@ -426,7 +426,7 @@ def trusted_projects(env: Mapping[str, str]) -> tuple[TrustEntry, ...]:
         return ()
     try:
         data = tomllib.loads(path.read_text(encoding='utf-8'))
-    except tomllib.TOMLDecodeError as exc:
+    except (ValueError, RecursionError) as exc:  # no TOML, no text, or nested too deep
         raise SpecError(f'{path}: invalid TOML: {exc}') from exc
     projects = data.get('projects')
     if not isinstance(projects, list):

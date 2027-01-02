@@ -126,6 +126,9 @@ Per-PR governance follows four rules:
   convention this serves is `${CONVOY_ORACLES}`: a project's held-out oracles live
   out-of-tree under that directory and a check names them without baking one machine's
   path into the spec. `repair_hint` is prose and is never expanded.
+- **A NUL in `run` or `asset` is refused when a gate loads the file**, naming the check and the
+  key, by everything that reads it for a gate, `convoy validate` and `--trust` included, since no
+  system takes one in a command or a path. `convoy run` takes the file as it did.
 - **The gate is series-global by default, and may be scoped by phase.** A check with
   neither `phases` nor `phases_from` runs after **every** PR — the default, so a series
   that scopes nothing behaves as it always did. A check that names `phases` gates only the PRs whose

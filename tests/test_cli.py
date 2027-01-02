@@ -18,11 +18,13 @@ import re
 import subprocess
 import sys
 import threading
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+import tomli_w
 import typer
 from clocks import HANG_GUARD_SECONDS
 from survivors import PRINTED, surviving_process
@@ -3537,3 +3539,40 @@ def test_gate_says_when_no_check_ran(tmp_path: Path) -> None:
     assert _said(series_file, '--task', 'D') == [_LEFT + "'core'", 'no check ran']
     assert _said(series_file, '--task', 'D', '--brief') == [_LEFT + "'core'", 'no check ran']
     assert _said(series_file, '--task', 'D', '--json') == []
+
+
+@pytest.mark.parametrize('key', ['run', 'asset'])
+@pytest.mark.parametrize('series', [False, True], ids=['gate-only', 'series'])
+def test_a_nul_in_a_check_is_refused_by_every_command_that_reads_it_for_a_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, series: bool
+) -> None:
+    home = tmp_path / 'home'
+    monkeypatch.setenv('CONVOY_HOME', str(home))
+    workspace, prompts, outputs = _layout(tmp_path)
+    (prompts / 'pr1.md').write_text('do it', encoding='utf-8')
+    data = tomllib.loads(_series_toml(prompts, outputs) if series else _gate_only_toml())
+    data['checks'] = [
+        {'name': 'held-out', 'run': 'exit 0', 'asset': 'a', 'blocking': True, 'independent': True}
+    ]
+    data['checks'][0][key] += '\x00'
+    spec = workspace / '.convoy' / 'gate.toml'
+    spec.parent.mkdir()
+    spec.write_text(tomli_w.dumps(data), encoding='utf-8')
+    at = ['-w', str(workspace)]
+
+    for args in (['gate', str(spec), *at], ['validate', str(spec), *at], ['gate', '--trust', *at]):
+        result = runner.invoke(cli.app, args)
+        assert result.exit_code == EXIT_USAGE, (args, repr(result.exception))
+        assert f"[[checks]] 'held-out': {key!r} holds a NUL" in result.stderr
+    assert not (home / 'hook-trust.toml').exists()
+
+
+@pytest.mark.parametrize('command', ['gate', 'validate'])
+def test_a_file_nested_too_deep_is_refused_as_no_toml(tmp_path: Path, command: str) -> None:
+    spec = tmp_path / 'gate.toml'
+    spec.write_text(f'{_gate_only_toml()}\nzz = {"[" * 20_000}', encoding='utf-8')
+
+    result = runner.invoke(cli.app, [command, str(spec), '-w', str(tmp_path)])
+
+    assert result.exit_code == EXIT_USAGE, repr(result.exception)
+    assert 'invalid TOML' in result.stderr

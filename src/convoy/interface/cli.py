@@ -208,7 +208,7 @@ def _is_gate_shaped(text: str) -> bool:
     """
     try:
         data = tomllib.loads(text)
-    except ValueError:
+    except ValueError, RecursionError:
         return False
     return not (_SERIES_ONLY_TABLES & data.keys())
 
@@ -221,7 +221,7 @@ def _declares_a_gate(text: str) -> bool:
     """
     try:
         data = tomllib.loads(text)
-    except ValueError:
+    except ValueError, RecursionError:
         return False
     return 'checks' in data and not ({'branches', 'prs'} & data.keys())
 
@@ -472,8 +472,8 @@ def validate(
     although ``convoy gate`` runs it.
     """
     text = _read_or_exit(series_file)
-    # Asked first: the run's loader says nothing of a check table in a file without the stamp,
-    # and for a file with no [[checks]] it would give its own reason.
+    # Asked first: the run's loader says nothing of a check table in a file without the stamp, nor
+    # of a NUL in a check, and for a file with no [[checks]] it would give its own reason.
     if fault := gate_file_fault(text):
         say(fault)
         raise typer.Exit(EXIT_USAGE)

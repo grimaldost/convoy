@@ -109,8 +109,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   command ran and failed: the implementer), `seal` (a pinned file is not as pinned: the check
   author), `environment` (a shell that cannot be started, a missing command or a listed exit
   code: the operator) and `cap` (killed by its time limit: the operator). `blocked` still means
-  any blocking check that is not green. A shell that cannot be started, as for a command that holds
-  a NUL character, is such a red and the next check runs, where the gate ended in an error. Each check entry of the envelope, each line of
+  any blocking check that is not green. A shell that cannot be started, as for a command line longer
+  than the system takes, is such a red and the next check runs, where the gate ended in an error. Each check entry of the envelope, each line of
   `results.jsonl` and each check of a hook log line has `class` and, in the first two, `runs`;
   the brief envelope has `classes`; a hook log line has `left_out`, and a stop the hook lets
   through without a verdict has the `outcome` `not_judged` and a `reason`.
@@ -229,6 +229,15 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   stands in the place of a lock goes by its age, as a lock that names no process does, and a folder
   there is a gate that could not run, which says what to remove. A lock file that holds no text no
   longer ends the hook in an error, and neither does one that became a folder while a gate ran.
+- **(consumer-affecting) A NUL in the `run` or the `asset` of a check is refused when a gate loads
+  the file (CONV-B109)**, naming the check and the key, by `convoy gate`, `convoy gate --trust`,
+  `convoy_gate`, `convoy verify`, `convoy validate` and the hook. In `asset` it ended a gate,
+  `convoy validate` and the hook in an error, and the exit 1 of the hook let the agent stop
+  unjudged. `convoy run` takes such a
+  file as before.
+- **A TOML file nested too deep is refused as one that is no TOML (CONV-B109)**, a series file, also
+  by `convoy run`, and the trust list, where it ended the command or the hook in an error. So is a
+  trust list that is no text, or holds a number longer than Python reads.
 - **A verdict whose text holds U+2028, U+2029 or U+0085 reaches the messenger (CONV-B109).** The
   hook log was split at those characters too, so the line of such a verdict was lost for it, and it
   judged again or said that nobody had.

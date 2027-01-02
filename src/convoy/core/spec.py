@@ -798,10 +798,28 @@ def _check_table_fault(data: Mapping[str, Any]) -> str:
     )
 
 
-def gate_file_fault(text: str) -> str:
-    """Why a gate refuses *text* for its stamp, else for a top-level ``check`` table; else ``''``.
+def _nul_fault(data: Mapping[str, Any]) -> str:
+    """Why a gate cannot take *data* when a check's ``run`` or ``asset`` holds a NUL; else ``''``.
 
-    For ``validate``, whose run's loader says nothing of such a table in a file without the
+    No system takes one in a command or a path, and each says so in its own way, late. A value
+    that a ``${CONVOY_*}`` brings in holds none (``_SHELL_SYNTAX``).
+    """
+    tables = data.get('checks')
+    for index, table in enumerate(tables if isinstance(tables, list) else ()):
+        for key in ('run', 'asset') if _is_table(table) else ():
+            value = table.get(key)
+            if isinstance(value, str) and '\x00' in value:
+                name = table.get('name')
+                where = f'[[checks]] {name!r}' if isinstance(name, str) else f'[[checks]][{index}]'
+                return f'{where}: {key!r} holds a NUL character, which no command or path can'
+    return ''
+
+
+def gate_file_fault(text: str) -> str:
+    """Why a gate refuses *text* where the loader of a run does not; else ``''``.
+
+    For its stamp, a top-level ``check`` table or a NUL in a check, in this order. It is for
+    ``validate``, since the run's loader says nothing of the last two in a file without the
     stamp, and for ``--trust``, which loads nothing. The stamp comes first, in the words of a
     loader. ``''`` too for a text that is no TOML, or one nested too deep to be read.
     """
@@ -809,7 +827,7 @@ def gate_file_fault(text: str) -> str:
         data = tomllib.loads(text)
     except ValueError, RecursionError:
         return ''
-    return _stamp_refusal(data) or _check_table_fault(data)
+    return _stamp_refusal(data) or _check_table_fault(data) or _nul_fault(data)
 
 
 def _tables(
@@ -1519,6 +1537,8 @@ def _read_toml(text: str) -> dict[str, Any]:
     except ValueError as exc:
         # From ``int``, whose own words are advice on a setting of Python.
         raise SpecError('invalid TOML: a number has more digits than Python reads') from exc
+    except RecursionError:
+        raise SpecError('invalid TOML: a value is nested too deep to be read') from None
 
 
 def load_series(text: str, *, env: Mapping[str, str] | None = None) -> Series:
@@ -1678,12 +1698,13 @@ def load_gate_spec(text: str, *, env: Mapping[str, str] | None = None) -> GateSp
     In a file without the schema stamp, a name that no loader reads at the top level, in
     ``[series]``, ``[governance]``, a ``[[checks]]`` table or a ``[[prs]]`` table is not
     refused: it is told on the result's ``advisories`` (:func:`unread_key_advisories`). In a
-    file with the stamp it is refused. A top-level ``check`` table is refused either way.
+    file with the stamp it is refused. A top-level ``check`` table is refused either way, and so
+    is a NUL in the ``run`` or the ``asset`` of a check, which :func:`load_series` takes.
     """
     data = _read_toml(text)
     _refuse_by_the_stamp(data, _GATE_TABLES)
     # Without the stamp too: the checks of such a table would not run while the gate is green.
-    if fault := _check_table_fault(data):
+    if fault := _check_table_fault(data) or _nul_fault(data):
         raise SpecError(fault)
 
     series_table = _require_table(data, 'series', 'series.toml')

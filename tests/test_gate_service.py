@@ -2214,3 +2214,16 @@ def test_a_phase_is_judged_at_the_point_asked_for(tmp_path: Path) -> None:
     with pytest.raises(EmptySelectionError, match="phase 'api'"):
         run_gate(spec, tmp_path, ('core', 'api'))
     assert _ran(run_gate(spec, tmp_path, ('core', 'api'), at='integration')) == ['core', 'api']
+
+
+@pytest.mark.parametrize(
+    'content',
+    [b'zz = ' + b'[' * 20_000, b'zz = ' + b'9' * 5_000, b'zz = "\xff"'],
+    ids=['too deep', 'too long a number', 'no text'],
+)
+def test_a_trust_list_that_cannot_be_read_as_toml_is_a_spec_error(
+    tmp_path: Path, content: bytes
+) -> None:
+    (tmp_path / 'hook-trust.toml').write_bytes(content)
+    with pytest.raises(SpecError, match='hook-trust.toml: invalid TOML'):
+        trusted_projects({'CONVOY_HOME': str(tmp_path)})

@@ -3204,3 +3204,32 @@ def test_a_name_with_half_a_character_is_logged(tmp_path: Path) -> None:
 
     assert run_hook(event, env) == HOOK_EXIT_FEEDBACK
     assert _log_lines(root)[0]['agent_type'] == 'half \ud800'
+
+
+def test_a_nul_in_an_asset_is_a_gate_that_could_not_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It ended the hook in an error, and the agent stopped with nobody the wiser."""
+    root = tmp_path / 'proj'
+    _project(
+        root,
+        _check('held-out', _OK).replace('independent = false', 'independent = true')
+        + 'asset = "a\\u0000"\n',
+    )
+    env = _env_trusting(tmp_path, root)
+
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_FEEDBACK
+
+    said = capsys.readouterr().err
+    assert 'could not run' in said and "'held-out': 'asset' holds a NUL" in said
+    assert _log_lines(root)[0]['outcome'] == 'usage'
+
+
+def test_a_trust_list_nested_too_deep_trusts_nothing(tmp_path: Path) -> None:
+    root, env = _red_project(tmp_path)
+    (Path(env['CONVOY_HOME']) / 'hook-trust.toml').write_text('a = ' + '[' * 20_000, 'utf-8')
+
+    result = decide(_payload(root), env)
+
+    assert result.exit_code == HOOK_EXIT_SILENT
+    assert result.record is not None and result.record['outcome'] == 'untrusted'
