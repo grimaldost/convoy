@@ -3602,3 +3602,20 @@ def test_an_asset_longer_than_the_system_takes_is_refused_by_gate_and_validate(
         result = runner.invoke(cli.app, [command, str(spec), '-w', str(workspace)])
         assert result.exit_code == EXIT_USAGE, (command, repr(result.exception)[:200])
         assert "'held-out'" in result.stderr and 'isolation failed' in result.stderr
+
+
+def test_trust_refuses_a_trust_list_that_is_no_text_and_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trust = tmp_path / 'home' / 'hook-trust.toml'
+    trust.parent.mkdir()
+    trust.write_bytes(b'\xff\xfe')
+    monkeypatch.setenv('CONVOY_HOME', str(trust.parent))
+    project = tmp_path / 'proj'
+    _project_spec(project, _gate_check('ok', _GATE_OK))
+
+    result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
+
+    assert (result.exit_code, result.stdout) == (EXIT_USAGE, ''), repr(result.exception)
+    assert f"the trust list {trust} cannot be read: 'utf-8' codec" in result.stderr
+    assert trust.read_bytes() == b'\xff\xfe'

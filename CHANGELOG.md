@@ -261,7 +261,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   error.
 - **A TOML file nested too deep is refused as one that is no TOML (CONV-B109)**, a series file, also
   by `convoy run`, and the trust list, where it ended the command or the hook in an error. So is a
-  trust list that holds a number longer than Python reads.
+  trust list that holds a number longer than Python reads. `convoy gate --trust` refuses a list that
+  is no text, too, and names it, where it ended in an error.
 - **A verdict whose text holds U+2028, U+2029 or U+0085 reaches the messenger (CONV-B109).** The
   hook log was split at those characters too, so the line of such a verdict was lost for it, and it
   judged again or said that nobody had.

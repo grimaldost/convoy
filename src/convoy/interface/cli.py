@@ -850,6 +850,10 @@ def gate(
         root = gate_root(found, target)
         try:
             trust_path = trust_project(root, os.environ, found)
+        except UnicodeDecodeError as exc:
+            # Of the trust list, the one file read here as text.
+            say(f'the trust list {convoy_home(os.environ) / TRUST_FILE} cannot be read: {exc}')
+            raise typer.Exit(EXIT_USAGE) from exc
         except (OSError, SpecError) as exc:
             say(str(exc))
             raise typer.Exit(EXIT_USAGE) from exc
