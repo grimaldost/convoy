@@ -227,6 +227,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   for ever; and when that program failed, or the name of the process held a comma, a live process
   read as dead, and a second gate took the judge lock of the first. A process that cannot be asked
   about now counts as alive.
+- **The lock of a run is released while another program reads it (CONV-B109).** On Windows a
+  `convoy status` at that moment made the release fail: the run ended in an error, and the lock stayed.
 
 ## [0.21.0] - 2026-12-27
 
