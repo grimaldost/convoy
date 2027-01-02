@@ -12,6 +12,7 @@ run lock's file name, so nothing that reads the run lock can mistake one for the
 
 import errno
 import os
+import stat
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -230,7 +231,14 @@ def _remove_if_stale(path: Path) -> bool:
 
 def _refuse_what_is_no_lock_file(path: Path) -> None:
     """Raise for what no convoy made at *path*: a folder, a pipe, a device, a link to nothing."""
-    if os.path.lexists(path) and not path.is_file():
+    try:
+        # One question, so that a lock whose holder deletes it meanwhile is not taken for one.
+        strange = not stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError:
+        strange = path.is_symlink()
+    except OSError:
+        return
+    if strange:
         raise OSError(
             errno.EINVAL, 'not a regular file, so no lock of convoy; remove it by hand', str(path)
         )
