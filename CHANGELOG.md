@@ -27,8 +27,9 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   called and never by a gate: those of the account's store whose newest line is older than
   `store_keep_days` of `config.toml`, 90 days where the file or the key is absent; stderr says which
   limit it used and where that came from. It deletes only what has the name of a run folder and
-  holds nothing but what a gate puts in one, leaves a run that is still being written, follows no
-  link, and tells what it deleted and what it left and why. It prints `pruned`, also as `--json`
+  holds nothing but what a gate puts in one, or nothing at all, leaves a run that is still being
+  written, follows no link, begins with the oldest, and tells each folder as it deletes it, and what it
+  left and why. What it leaves is what `convoy verify` then answers by. It prints `pruned`, also as `--json`
   (`removed`, `kept`, `left`), and refuses with exit 3, deleting nothing, a store that is a link,
   belongs to another account or cannot be read, and where the per-user directory, so the file, is
   not known.

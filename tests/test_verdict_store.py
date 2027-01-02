@@ -24,7 +24,7 @@ from typer.testing import CliRunner
 import convoy.interface.cli as cli
 import convoy.interface.mcp.server as srv
 from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
-from convoy.interface import gate_record, machine
+from convoy.interface import gate_record, machine, verdict_store
 from convoy.interface.file_lock import open_file, release, try_lock
 from convoy.interface.hook import HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT, run_hook
 from convoy.interface.verdict_store import read_account
@@ -939,7 +939,7 @@ def test_what_is_no_run_folder_stays_whatever_its_age(aged: _Project, tmp_path: 
     (store / 'acceptances.jsonl').write_text('{}\n', encoding='utf-8')
     (store / 'notes').mkdir()
     (store / 'notes' / 'results.jsonl').touch()
-    (store / 'convoy-gate-nolines0').mkdir()
+    (store / 'convoy-gate-nolines0' / 'checks').mkdir(parents=True)
     (store / 'convoy-gate-afile000').touch()
     _link(store / 'convoy-gate-alink000', kept)
     nested = store / 'more'
@@ -1223,6 +1223,99 @@ def test_prune_looks_where_gates_record(
     assert own.is_dir()
 
 
+def _named(folder: Path, name: str) -> Path:
+    """The run *folder* under the *name* of another, so that the order of the names is known."""
+    return folder.rename(folder.with_name(f'convoy-gate-{name}'))
+
+
+def test_prune_deletes_the_oldest_run_first(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """So one that stops in the middle leaves no older result without the newer ones."""
+    oldest = _named(_run(aged, 400), 'zzzzzzzz')
+    newest = _named(_run(aged, 20), 'aaaaaaaa')
+    between = _named(_run(aged, 200), 'mmmmmmmm')
+    delete = verdict_store._delete
+
+    def interrupted(folder: Path) -> None:
+        if not oldest.exists():
+            raise KeyboardInterrupt
+        delete(folder)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(verdict_store, '_delete', interrupted)
+        result = CliRunner().invoke(cli.app, ['store', 'prune', '--json'])
+    assert sorted(_store().iterdir()) == [newest, between]
+    assert result.exit_code != EXIT_OK
+    assert result.stdout == ''
+    assert f'deleted {oldest}' in result.stderr, 'what is gone for good was not told'
+    assert _prune()[1]['removed'] == [str(between), str(newest)]
+
+
+def test_an_interrupted_prune_turns_no_red_into_a_green(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mark = tmp_path / 'mark'
+    project.check('ok', f'import os, sys\nsys.exit(os.path.exists({str(mark)!r}))')
+    _commit(project.workspace)
+    green = _named(Path(project.gate()[1]['log_dir']), 'zzzzzzzz')
+    mark.touch()
+    red = _named(Path(project.gate()[1]['log_dir']), 'aaaaaaaa')
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+    _age(green, 101)
+    _age(red, 100)
+    delete = verdict_store._delete
+
+    def one(folder: Path) -> None:
+        delete(folder)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(verdict_store, '_delete', one)
+        CliRunner().invoke(cli.app, ['store', 'prune'])
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+
+
+def test_an_emptied_folder_that_stays_is_told_so_and_goes_with_a_later_prune(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As where another program works in the folder, which Windows then does not delete."""
+    folder = _run(aged, 400)
+    rmdir = Path.rmdir
+
+    def refused(path: Path) -> None:
+        if path == folder:
+            raise PermissionError(13, 'used by another process', str(path))
+        rmdir(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, 'rmdir', refused)
+        _, report, _ = _prune()
+    assert report['removed'] == []
+    (reason,) = _left(report).values()
+    assert 'its content is gone' in reason
+    assert 'used by another process' in reason
+    assert list(folder.iterdir()) == []
+
+    _, report, _ = _prune()
+    assert (report['removed'], report['kept']) == ([], 0)
+    assert 'starting' in _left(report)[folder.name], 'it is younger than the limit'
+    for days, goes in ((9.9, False), (10.1, True)):
+        then = time.time() - days * 86400
+        os.utime(folder, (then, then))
+        assert _prune()[1]['removed'] == ([str(folder)] if goes else [])
+    assert not folder.exists()
+
+
+def test_an_empty_folder_stays_when_every_run_is_kept(aged: _Project) -> None:
+    _config('store_keep_days = "forever"\n')
+    empty = _store() / 'convoy-gate-nolines0'
+    empty.mkdir(parents=True)
+    os.utime(empty, (0, 0))
+    _, report, _ = _prune()
+    assert (report['removed'], list(_left(report))) == ([], [empty.name])
+
+
 @pytest.mark.parametrize('name', ['convoy-gate-named123', 'my-run'])
 def test_a_named_folder_in_the_store_stays_while_its_gate_writes(
     aged: _Project, tmp_path: Path, name: str
@@ -1279,3 +1372,51 @@ def test_a_named_folder_that_cannot_be_marked_is_refused_and_left_empty(
     assert (code, told['outcome']) == (EXIT_USAGE, 'usage')
     assert 'No space left' in told['error']
     assert list(folder.iterdir()) == [], 'the next gate may be given the same folder'
+
+
+@pytest.mark.parametrize('when', ['looked at', 'deleted', 'half deleted'])
+def test_what_another_prune_deletes_is_told_as_left_by_neither(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """The other one runs whole at that moment of the first."""
+    old = {str(_run(aged, days)) for days in (400, 401, 402)}
+    at = '_last_written' if when == 'looked at' else '_delete'
+    real = getattr(verdict_store, at)
+    others: list[verdict_store.Pruned] = []
+
+    def meets_the_other(folder: Path) -> Any:
+        if not others:
+            monkeypatch.setattr(verdict_store, at, real)
+            if when == 'half deleted':
+                # The other one is at this folder too, and had begun with it.
+                (folder / 'envelope.json').unlink()
+            others.append(verdict_store.prune(os.environ))
+        return real(folder)
+
+    monkeypatch.setattr(verdict_store, at, meets_the_other)
+    _, report, stderr = _prune()
+    assert {str(path) for path in others[0].removed} == old
+    assert others[0].left == ()
+    assert (report['removed'], report['left'], report['kept']) == ([], [], 0)
+    assert 'left ' not in stderr
+    assert list(_store().iterdir()) == []
+
+
+def test_a_folder_that_another_prune_has_open_for_a_moment_is_tried_again(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows deletes no file that somebody reads, and the other one reads the lines."""
+    folder = _run(aged, 400)
+    unlink = Path.unlink
+    refusals = [PermissionError(13, 'used by another process')]
+
+    def busy_once(path: Path, *arguments: Any, **options: Any) -> None:
+        if path == folder / 'results.jsonl' and refusals:
+            raise refusals.pop()
+        unlink(path, *arguments, **options)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, 'unlink', busy_once)
+        _, report, _ = _prune()
+    assert not refusals
+    assert (report['removed'], report['left']) == ([str(folder)], [])

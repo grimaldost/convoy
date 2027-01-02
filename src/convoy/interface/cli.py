@@ -85,7 +85,7 @@ from convoy.interface.run_summary import (
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
 from convoy.interface.streams import harden_std_streams, say
-from convoy.interface.verdict_store import FOREVER, Pruned, gate_recorder, prune
+from convoy.interface.verdict_store import FOREVER, gate_recorder, prune
 from convoy.interface.verify_service import read_series, verify_lines, verify_report
 from convoy.interface.verify_service import verify as verify_tree
 from convoy.interface.workspace_lock import (
@@ -1638,21 +1638,22 @@ def store_prune(
     gave it. No gate deletes anything, so a store grows until this is run.
 
     A run folder is one a gate made, by its name and by holding nothing else than a gate puts in
-    one. Its age is that of the newest line of its ``results.jsonl``, else that of the folder.
-    Anything else in the store stays, as does a run a gate is still writing, one that holds another
-    file, or one with a part that is a link or belongs to another account, and stderr says why. No
-    link is followed.
+    one, or nothing at all. Its age is that of the newest line of its ``results.jsonl``, else that
+    of the folder. The oldest goes first, and stderr names each as soon as it is deleted. Anything
+    else in the store stays, as does a run a gate is still writing, one that holds another file, or
+    one with a part that is a link or belongs to another account, and stderr says why. No link is
+    followed. ``convoy verify`` then answers by what stayed: an older green that was left stands
+    alone once the later red is deleted.
 
     Prints ``pruned``, also when nothing was old enough. Exit codes: 0, or 3 with nothing deleted:
     an unknown key or a wrong value in ``config.toml``, a folder of that file that is not known, or
     a store that is a link or a junction, belongs to another account or cannot be read.
     """
     try:
-        done = prune(os.environ)
+        done = prune(os.environ, say)
     except (GateUsageError, SpecError, OSError) as exc:
         raise _refused(exc, json_summary) from exc
-    for line in _prune_lines(done):
-        say(line)
+    say(f'{done.store}: {len(done.removed)} run folder(s) deleted, {done.kept} kept')
     if not json_summary:
         typer.echo('pruned')
         return
@@ -1667,18 +1668,6 @@ def store_prune(
         'exit_code': EXIT_OK,
     }
     typer.echo(json.dumps(summary))
-
-
-def _prune_lines(done: Pruned) -> list[str]:
-    """What ``convoy store prune`` says on stderr: the limit, what went and what stayed."""
-    limit = f'"{FOREVER}"' if done.keep_days is None else done.keep_days
-    origin = 'the default' if done.limit_from is None else f'from {done.limit_from}'
-    return [
-        f'store_keep_days is {limit}, {origin}',
-        *(f'deleted {folder}' for folder in done.removed),
-        *(f'left {path}: {reason}' for path, reason in done.left),
-        f'{done.store}: {len(done.removed)} run folder(s) deleted, {done.kept} kept',
-    ]
 
 
 @app.command()

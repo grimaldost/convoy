@@ -1069,11 +1069,22 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
   it used, and whether the file or the default gave it. With `"forever"` it deletes nothing.
 - **The age** of a run is that of the newest `ts` in its `results.jsonl`, else, as for lines of an
   earlier version or for none, that of the folder's own modification time.
+- **The oldest goes first**, by that age, so a command that is stopped in the middle leaves no older run
+  without the newer ones.
 - **A run folder** is one a gate made: it lies directly in the store, has the name `convoy-gate-` with
   eight letters, digits or `_` after it, and holds `results.jsonl` and nothing else than the files
   listed above. Whatever else is in the store stays, whatever its age: a file, a folder of another
   name, a run folder that holds another file, one with a line that cannot be read, so that its age is
   not known, and one that a gate is still writing, however old its last line.
+- **An empty folder** of that name goes too once its modification time is older than the limit. It is what
+  is left when the content of a run folder could be deleted and the folder itself could not, as on
+  Windows while a program works in it: the command then says that its content is gone. A younger one
+  stays, since a gate may be starting in it.
+- **What stays then answers alone.** `convoy verify` reads what the store holds. When an older green
+  stays, for any reason above or because it could not be deleted, and the later red of the same tree is
+  deleted, the answer for that tree turns from `uncovered` to `covered`. Look at what the command says it
+  left before asking again.
+- **Two at once** do no harm: what the other one deletes is not told as left.
 - **Links and other accounts.** No link or junction is followed, nor is what it leads to touched: one
   in the store stays, and so does a run folder of which a part is one. A folder or a part that belongs
   to another account, and neither to this one nor to the system's own, stays too.
@@ -1082,11 +1093,12 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
   a `config.toml` that cannot be used, as for a wrong limit or a misspelt key; and a per-user directory
   that is not known, where that file may keep every run. A store that is not there yet is no fault.
 
-It prints `pruned`, and on stderr the limit and where it came from, what was deleted, what was left
-and why, and how many run folders the limit keeps. Exit codes: `0`, also when nothing was old enough or something could not be deleted;
+It prints `pruned`, and on stderr the limit and where it came from, each folder as soon as it is deleted, so
+that a command that is stopped has told what is gone, then what was left and why, and how many run
+folders the limit keeps. Exit codes: `0`, also when nothing was old enough or something could not be deleted;
 `3` for a refusal. `--json` prints one object: `ok`, `outcome` (`pruned`, or `usage` with `error`),
 `store`, `store_keep_days` (a number or `"forever"`), `removed` (the folders deleted, by absolute
-path), `kept` (how many run folders are within the limit), `left` (each `{path, reason}`) and
+path, the oldest first), `kept` (how many run folders are within the limit), `left` (each `{path, reason}`) and
 `exit_code`.
 
 ## The class of a red
@@ -1193,6 +1205,11 @@ cannot be opened. An envelope that contradicts itself is left aside as well: one
 twice, and one whose list is whole and whose `outcome` does not fit it, since `blocked` goes with a
 blocking entry that did not pass and `completed` with none. Apart from `results.jsonl`, a file of
 another name is neither read nor reported.
+
+**The answer is of what `DIR` holds now.** A result that was deleted is not missed: where a later red is
+gone and an older green of the same tree stays, the tree is `covered`. `convoy store prune` deletes the
+oldest first, but a run folder that it leaves for some reason then answers for the tree alone ("Pruning
+the store" above).
 
 In an envelope that counts, an entry is evidence for the check of the same `name` and `definition`, with
 two exceptions. Its command did not run (`duration_s` `null`), as after a failed pin. Or the check did

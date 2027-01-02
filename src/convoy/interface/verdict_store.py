@@ -13,7 +13,9 @@ What a check prints may carry secrets, and the store holds all of it.
 
 Only :func:`prune` deletes from a store, and for good. So it takes nothing for granted: it deletes a
 folder that has the name of a run folder and holds nothing but what a gate puts in one, and leaves
-everything else and says why. It follows no link, and trusts no age that it cannot read.
+everything else and says why. It follows no link, and trusts no age that it cannot read. It begins
+with the oldest run, since a later red answers an older green (``convoy verify``): one that stops in
+the middle leaves no older result without the newer ones.
 """
 
 import json
@@ -21,8 +23,8 @@ import os
 import stat
 import time
 import tomllib
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -241,6 +243,7 @@ class Pruned:
     keep_days: int | None
     # The file that sets it, or ``None`` for the default.
     limit_from: Path | None = None
+    # The folders it deleted, in the order they went.
     removed: tuple[Path, ...] = ()
     # How many run folders are within the limit.
     kept: int = 0
@@ -248,22 +251,29 @@ class Pruned:
     left: tuple[tuple[Path, str], ...] = ()
 
 
-@dataclass
-class _Found:
-    removed: list[Path] = field(default_factory=list)
-    kept: int = 0
-    left: list[tuple[Path, str]] = field(default_factory=list)
-
-
 class _StaysError(Exception):
     """Something in the store is not to be deleted; the message says why."""
 
 
-def prune(env: Mapping[str, str]) -> Pruned:
+class _NotNowError(OSError):
+    """A run folder cannot be deleted now, and may be when it is tried again; says why."""
+
+
+# How often a folder is tried that could not be read or deleted, and the seconds between two tries.
+# Another pruning may have been at it, which has a file open for a moment.
+_TRIES = 5
+_BETWEEN_TRIES_SECONDS = 0.1
+
+
+def prune(env: Mapping[str, str], tell: Callable[[str], None] = lambda _: None) -> Pruned:
     """Delete for good the run folders of the store that are older than ``store_keep_days``.
 
     The default limit applies where the account has no file or its file does not have the key.
-    The age of a run is that of the newest line of its ``results.jsonl``, else that of its folder.
+    The age of a run is that of the newest line of its ``results.jsonl``, else that of its folder,
+    and the oldest goes first. *tell* is given a line for the limit, one for each folder as soon as
+    it is deleted, and at the end one for each that was left. What another pruning takes away
+    meanwhile is not told as left.
+
     Raises, with nothing deleted: :class:`AccountFileError` for an account's file that cannot be
     used; :class:`StoreError` when the place of that file is not known, and for a store that is a
     link, belongs to another account or cannot be read.
@@ -278,50 +288,98 @@ def prune(env: Mapping[str, str]) -> Pruned:
         )
     days = settings.store_keep_days
     limit_from = settings.path if _KEEP_KEY in settings.written else None
+    limit = f'"{FOREVER}"' if days is None else days
+    origin = 'the default' if limit_from is None else f'from {limit_from}'
     try:
         place = store.place()
         fault = fault_of(place, 'folder')
-        if fault is None:
-            return Pruned(place, days, limit_from)
         if fault:
             raise StoreError(
                 f'{store.name}: {place} {fault}, so nothing was deleted; name the folder itself'
             )
-        place = place.resolve()
-        names = sorted(os.listdir(place))
+        if fault is not None:
+            place = place.resolve()
+        names = [] if fault is None else os.listdir(place)
     except (OSError, ValueError) as exc:
         if isinstance(exc, StoreError):
             raise
         raise StoreError(f'{store.name} cannot be read, so nothing was deleted: {exc}') from exc
-    found = _Found()
+    tell(f'{_KEEP_KEY} is {limit}, {origin}')
     oldest = None if days is None else time.time() - min(days, _MOST_DAYS) * _SECONDS_OF_A_DAY
-    for name in names:
-        folder = place / name
-        try:
-            parts = _parts_of(folder)
-            if oldest is None or _last_written(folder) >= oldest:
-                found.kept += 1
-                continue
-            _delete(folder, parts)
-        except _StaysError as exc:
-            found.left.append((folder, str(exc)))
-        except (OSError, ValueError) as exc:
-            found.left.append((folder, f'it could not be read or deleted whole: {exc}'))
-        else:
-            found.removed.append(folder)
-    return Pruned(place, days, limit_from, tuple(found.removed), found.kept, tuple(found.left))
+    written: dict[Path, float] = {}
+    removed: list[Path] = []
+
+    def is_old(then: float) -> bool:
+        return oldest is not None and then < oldest
+
+    def look(folder: Path) -> None:
+        is_empty = not _parts_of(folder)
+        then = os.lstat(folder).st_mtime if is_empty else _last_written(folder)
+        if is_empty and not is_old(then):
+            raise _StaysError('it is empty, and may be the folder of a gate that is starting')
+        written[folder] = then
+
+    def delete(folder: Path) -> None:
+        _delete(folder)
+        removed.append(folder)
+        tell(f'deleted {folder}')
+
+    left = _for_each((place / name for name in sorted(names)), look)
+    old = [folder for folder, then in written.items() if is_old(then)]
+    kept = len(written) - len(old)
+    left |= _for_each(sorted(old, key=lambda folder: (written[folder], folder.name)), delete)
+    there = tuple((folder, left[folder]) for folder in sorted(left) if not _is_gone(folder))
+    for folder, reason in there:
+        tell(f'left {folder}: {reason}')
+    return Pruned(place, days, limit_from, tuple(removed), kept, there)
+
+
+def _for_each(folders: Iterable[Path], act: Callable[[Path], None]) -> dict[Path, str]:
+    """Do *act* for each of *folders* in order; the reason of each where that was not possible."""
+    stay: dict[Path, str] = {}
+    failed: dict[Path, str] = {}
+    for tries_left in reversed(range(_TRIES)):
+        failed = {}
+        for folder in folders:
+            try:
+                act(folder)
+            except _StaysError as exc:
+                stay[folder] = str(exc)
+            except _NotNowError as exc:
+                failed[folder] = str(exc)
+            except (OSError, ValueError) as exc:
+                failed[folder] = f'it could not be read or deleted whole: {exc}'
+        folders = [folder for folder in failed if not _is_gone(folder)]
+        if not folders or not tries_left:
+            break
+        time.sleep(_BETWEEN_TRIES_SECONDS)
+    return stay | failed
+
+
+def _is_gone(folder: Path) -> bool:
+    """Whether nothing is there any more, not even something that cannot be looked at."""
+    try:
+        os.lstat(folder)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _parts_of(folder: Path) -> list[Path]:
     """Everything in *folder*, a run folder that nobody writes any more, in the order to delete it.
 
     Raises :class:`_StaysError` for what is not one: a run folder is known by its name, and by
-    holding the lines of a gate and nothing but what a gate makes.
+    holding the lines of a gate and nothing but what a gate makes. An empty one is what is left of
+    a pruning that could not delete the folder itself, or of a gate that had only begun.
     """
     if not RUN_FOLDER.fullmatch(folder.name):
         raise _StaysError('it is not named as a run folder is')
     _refuse(folder, 'folder')
     names = set(os.listdir(folder))
+    if not names:
+        return []
     if RESULTS not in names:
         raise _StaysError(f'it has no {RESULTS}, so it is not a run folder')
     own = (CHECKS, ENVELOPE_PART, ENVELOPE, RUNNING, RESULTS)
@@ -330,7 +388,7 @@ def _parts_of(folder: Path) -> list[Path]:
         if name in names:
             _refuse(folder / name, 'folder' if name == CHECKS else 'file')
     if is_running(folder):
-        raise _StaysError('a gate is still writing it')
+        raise _NotNowError('a gate is still writing it')
     logs = sorted(os.listdir(folder / CHECKS)) if CHECKS in names else []
     _refuse_others({log for log in logs if not LOG_NAME.fullmatch(log)})
     for log in logs:
@@ -346,7 +404,7 @@ def _refuse(part: Path, kind: str) -> None:
     """Leave the folder *part* lies in when it is no *kind* of this account's."""
     fault = fault_of(part, kind)
     if fault is None:
-        raise _StaysError(f'{part.name} went away while it was looked at')
+        raise FileNotFoundError(f'{part.name} went away while it was looked at')
     if fault:
         raise _StaysError(f'{part.name} {fault}')
 
@@ -387,11 +445,16 @@ def _last_written(folder: Path) -> float:
     return os.lstat(folder).st_mtime if newest is None else newest.timestamp()
 
 
-def _delete(folder: Path, parts: list[Path]) -> None:
-    """Delete *parts* and then *folder*, which goes only when nothing else is in it."""
-    for part in parts:
+def _delete(folder: Path) -> None:
+    """Delete what a gate left in *folder*, looked at anew, and then the folder when it is empty."""
+    for part in _parts_of(folder):
         if part.name == CHECKS:
             part.rmdir()
         else:
             part.unlink()
-    folder.rmdir()
+    try:
+        folder.rmdir()
+    except OSError as exc:
+        raise _NotNowError(
+            f'its content is gone, and the folder itself could not be deleted: {exc}'
+        ) from exc
