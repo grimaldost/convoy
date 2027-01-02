@@ -235,6 +235,8 @@ class Pruned:
     store: Path
     # ``None``: every run is kept.
     keep_days: int | None
+    # The file that sets it, or ``None`` for the default.
+    limit_from: Path | None = None
     removed: tuple[Path, ...] = ()
     # How many run folders are within the limit.
     kept: int = 0
@@ -256,26 +258,27 @@ class _StaysError(Exception):
 def prune(env: Mapping[str, str]) -> Pruned:
     """Delete for good the run folders of the store that are older than ``store_keep_days``.
 
+    The default limit applies where the account has no file or its file does not have the key.
     The age of a run is that of the newest line of its ``results.jsonl``, else that of its folder.
     Raises, with nothing deleted: :class:`AccountFileError` for an account's file that cannot be
-    used or that sets no limit, since the default is no decision of its owner; :class:`StoreError`
-    for a store that is a link, belongs to another account or cannot be read.
+    used; :class:`StoreError` when the place of that file is not known, and for a store that is a
+    link, belongs to another account or cannot be read.
     """
     settings = read_account(env)
     store = store_of(env, settings)
-    if _KEEP_KEY not in settings.written:
-        path = settings.path or f'{ACCOUNT_FILE}, in a folder that is not known,'
-        raise AccountFileError(
-            f'{path} does not set {_KEEP_KEY}, so nothing was deleted: a run folder goes '
-            f'for good, and only under a limit written there. The default is {_KEEP_DAYS} days: '
-            f'write {_KEEP_KEY} = {_KEEP_DAYS} to use it, or "{FOREVER}" to keep every run'
+    if settings.path is None:
+        # Not the same as no file: the one that cannot be looked for may keep every run.
+        raise StoreError(
+            f'the folder of {ACCOUNT_FILE} is not known, so nothing was deleted: the file may set '
+            f'{_KEEP_KEY}. Set CONVOY_HOME to that folder'
         )
     days = settings.store_keep_days
+    limit_from = settings.path if _KEEP_KEY in settings.written else None
     try:
         place = store.place()
         fault = fault_of(place, 'folder')
         if fault is None:
-            return Pruned(place, days)
+            return Pruned(place, days, limit_from)
         if fault:
             raise StoreError(
                 f'{store.name}: {place} {fault}, so nothing was deleted; name the folder itself'
@@ -302,7 +305,7 @@ def prune(env: Mapping[str, str]) -> Pruned:
             found.left.append((folder, f'it could not be read or deleted whole: {exc}'))
         else:
             found.removed.append(folder)
-    return Pruned(place, days, tuple(found.removed), found.kept, tuple(found.left))
+    return Pruned(place, days, limit_from, tuple(found.removed), found.kept, tuple(found.left))
 
 
 def _parts_of(folder: Path) -> list[Path]:

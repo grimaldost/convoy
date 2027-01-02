@@ -1913,7 +1913,7 @@ processes with it, by a job object, a control group or its process group, which 
 **Change.** Every gate, the hook's included, records in a store of its account (`~/.convoy/store`, or
 where `config.toml` or `CONVOY_GATE_LOG_ROOT` says), with a line of `results.jsonl` for each run of a
 repeated check. `config.toml` can switch the record off, and `convoy store prune` deletes run folders
-older than the limit it states.
+older than `store_keep_days`, 90 days by default.
 
 **Status.** Built; unreleased.
 

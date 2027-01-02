@@ -87,8 +87,9 @@ only ones many projects have. It still prints nothing of the record, since the m
 the line of its log names the folder, and has the advisory when there is none.
 
 **A command deletes old run folders, and no gate does.** `convoy store prune` deletes those older than
-`store_keep_days`, when somebody calls it and only under a limit the account's file states: the default,
-90, is told and not applied, because what goes is gone for good and may be the only copy of a failure.
+`store_keep_days`, 90 days where the account's file does not set it, and only when somebody calls it.
+What goes is gone for good and may be the only copy of a failure, so the command says which limit it
+used and whether the file or the default gave it, and with a wrong value there it deletes nothing.
 It answers the objection of this record, that a wrong rule for what is old destroys evidence: it takes a
 folder for a run only by its name and by all it holds, leaves everything else and one that is still being
 written, follows no link and says what it left.
@@ -131,4 +132,4 @@ Those marked with (a) changed with the amendment.
 - **Detached gates with a status tool, as `convoy_run` has.** Two more surfaces for what a
   background shell and a folder already give.
 - **Deleting old folders.** It needs a rule for what is old, and a wrong one destroys evidence. No
-  gate does it. The amendment adds a command with such a rule, which its caller has to state.
+  gate does it. The amendment adds a command with such a rule, which runs only when somebody calls it.

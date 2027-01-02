@@ -748,6 +748,7 @@ def test_prune_removes_the_run_folders_older_than_the_limit(aged: _Project) -> N
     assert (report['kept'], report['left']) == (1, [])
     assert report['store'] == str(_store())
     assert str(old) in stderr
+    assert f'store_keep_days is 10, from {_home() / "config.toml"}' in stderr
     assert list(_store().iterdir()) == [young]
 
     result = CliRunner().invoke(cli.app, ['store', 'prune'])
@@ -763,17 +764,22 @@ def test_a_gate_and_a_hook_remove_nothing(aged: _Project) -> None:
     assert len(list(_store().iterdir())) == 4
 
 
-def test_the_age_of_a_run_is_that_of_its_newest_line(aged: _Project, tmp_path: Path) -> None:
+@pytest.mark.parametrize(('days', 'goes'), [(9.9, False), (10.1, True)])
+def test_the_age_of_a_run_is_that_of_its_newest_line(
+    aged: _Project, days: float, goes: bool
+) -> None:
+    """Not of its last line, nor of its folder, whose time says the opposite."""
     aged.check('two')
     folder = _run(aged, 50)
     lines = _lines(folder)
-    lines[0]['ts'] = datetime.now(UTC).isoformat()
+    lines[0]['ts'] = (datetime.now(UTC) - timedelta(days=days)).isoformat()
     (folder / 'results.jsonl').write_text(
         ''.join(json.dumps(line) + '\n' for line in lines), encoding='utf-8'
     )
-    os.utime(folder, (0, 0))
+    then = time.time() if goes else 0
+    os.utime(folder, (then, then))
     _, report, _ = _prune()
-    assert (report['removed'], report['kept']) == ([], 1)
+    assert (report['removed'], report['kept']) == (([str(folder)], 0) if goes else ([], 1))
 
 
 @pytest.mark.parametrize('lines', ['none', 'of an earlier version', 'one cut short'])
@@ -960,19 +966,54 @@ def test_a_store_that_is_a_link_is_refused(aged: _Project, tmp_path: Path) -> No
     assert (target / folder.name / 'envelope.json').is_file()
 
 
-def test_without_a_limit_of_its_own_an_account_loses_nothing(aged: _Project) -> None:
-    """The default is told and not applied: what goes is gone for good."""
+def _prunes_by_the_default(project: _Project) -> None:
+    old, young = _run(project, 90.1), _run(project, 89.9)
+    code, report, stderr = _prune()
+    assert (code, report['outcome']) == (EXIT_OK, 'pruned')
+    assert report['store_keep_days'] == 90
+    assert (report['removed'], report['kept']) == ([str(old)], 1)
+    assert list(_store().iterdir()) == [young]
+    assert 'store_keep_days is 90, the default' in stderr
+
+
+def test_an_account_without_a_file_prunes_by_the_default_limit(project: _Project) -> None:
+    project.check('ok')
+    assert not (_home() / 'config.toml').exists()
+    _prunes_by_the_default(project)
+
+
+def test_a_file_without_the_key_prunes_by_the_default_limit(project: _Project) -> None:
+    project.check('ok')
+    _config('record = true\n')
+    _prunes_by_the_default(project)
+
+
+@pytest.mark.parametrize(
+    'text', ['store_keep_days = 0\n', 'store_keep_days = "90"\n', 'store_keep_day = 9999\n']
+)
+def test_a_limit_that_is_written_wrong_deletes_nothing_by_the_default(
+    aged: _Project, text: str
+) -> None:
     folder = _run(aged, 5000)
-    for text in (None, 'record = true\n'):
-        if text is None:
-            (_home() / 'config.toml').unlink()
-        else:
-            _config(text)
-        code, report, _ = _prune()
-        assert (code, report['outcome']) == (EXIT_USAGE, 'usage')
-        assert 'store_keep_days' in report['error']
-        assert '90' in report['error']
-        assert folder.is_dir()
+    _config(text)
+    code, report, _ = _prune()
+    assert (code, report['outcome']) == (EXIT_USAGE, 'usage')
+    assert 'store_keep_day' in report['error']
+    assert (folder / 'envelope.json').is_file()
+
+
+def test_an_account_whose_file_cannot_be_looked_for_loses_nothing(
+    aged: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its file may say "forever", so it is not taken for one that is absent."""
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(tmp_path / 'variable'))
+    folder = _run(aged, 5000)
+    monkeypatch.delenv('CONVOY_HOME')
+    monkeypatch.setattr(os.path, 'expanduser', lambda path: path)
+    code, report, _ = _prune()
+    assert (code, report['outcome']) == (EXIT_USAGE, 'usage')
+    assert 'CONVOY_HOME' in report['error']
+    assert (folder / 'envelope.json').is_file()
 
 
 def test_a_limit_of_more_days_than_a_clock_can_count_keeps_every_run(aged: _Project) -> None:
@@ -985,10 +1026,11 @@ def test_a_limit_of_more_days_than_a_clock_can_count_keeps_every_run(aged: _Proj
 
 def test_an_account_that_keeps_its_runs_forever_loses_none(aged: _Project) -> None:
     folder = _run(aged, 5000)
-    _config('store_keep_days = "forever"\n')
-    code, report, _ = _prune()
+    path = _config('store_keep_days = "forever"\n')
+    code, report, stderr = _prune()
     assert (code, report['outcome'], report['removed']) == (EXIT_OK, 'pruned', [])
     assert (report['store_keep_days'], report['kept']) == ('forever', 1)
+    assert f'store_keep_days is "forever", from {path}' in stderr
     assert folder.is_dir()
 
 

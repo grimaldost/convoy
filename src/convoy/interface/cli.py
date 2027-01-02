@@ -1633,9 +1633,9 @@ def store_prune(
 
     The store is the folder ``CONVOY_GATE_LOG_ROOT`` names, else ``store`` in the account's
     ``config.toml`` (in ``CONVOY_HOME``, default ``~/.convoy``), else ``store/`` beside that file.
-    The limit is ``store_keep_days`` there, a number of days or "forever", and has to be written:
-    without it nothing is deleted and the command is refused. No gate deletes anything, so a
-    store grows until this is run.
+    The limit is ``store_keep_days`` there, a number of days or "forever", and 90 days where the
+    file or the key is absent; stderr says which limit was used and whether the file or the default
+    gave it. No gate deletes anything, so a store grows until this is run.
 
     A run folder is one a gate made, by its name and by holding nothing else than a gate puts in
     one. Its age is that of the newest line of its ``results.jsonl``, else that of the folder.
@@ -1644,8 +1644,8 @@ def store_prune(
     link is followed.
 
     Prints ``pruned``, also when nothing was old enough. Exit codes: 0, or 3 with nothing deleted:
-    an unknown key or a wrong value in ``config.toml``, no limit in it, or a store that is a link or
-    a junction, belongs to another account or cannot be read.
+    an unknown key or a wrong value in ``config.toml``, a folder of that file that is not known, or
+    a store that is a link or a junction, belongs to another account or cannot be read.
     """
     try:
         done = prune(os.environ)
@@ -1670,14 +1670,14 @@ def store_prune(
 
 
 def _prune_lines(done: Pruned) -> list[str]:
-    """What ``convoy store prune`` says on stderr: what went, what was left and why, and a sum."""
-    limit = f'store_keep_days is "{FOREVER}"'
-    if done.keep_days is not None:
-        limit = f'not older than {done.keep_days} day(s)'
+    """What ``convoy store prune`` says on stderr: the limit, what went and what stayed."""
+    limit = f'"{FOREVER}"' if done.keep_days is None else done.keep_days
+    origin = 'the default' if done.limit_from is None else f'from {done.limit_from}'
     return [
+        f'store_keep_days is {limit}, {origin}',
         *(f'deleted {folder}' for folder in done.removed),
         *(f'left {path}: {reason}' for path, reason in done.left),
-        f'{done.store}: {len(done.removed)} run folder(s) deleted, {done.kept} kept ({limit})',
+        f'{done.store}: {len(done.removed)} run folder(s) deleted, {done.kept} kept',
     ]
 
 
