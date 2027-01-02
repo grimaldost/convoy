@@ -1070,7 +1070,8 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
 - **The age** of a run is that of the newest `ts` in its `results.jsonl`, else, as for lines of an
   earlier version or for none, that of the folder's own modification time.
 - **The oldest goes first**, by that age, so a command that is stopped in the middle leaves no older run
-  without the newer ones.
+  without the newer ones. Each folder is looked at again right before it is deleted, and one that is no
+  longer older than the limit is kept.
 - **A run folder** is one a gate made: it lies directly in the store, has the name `convoy-gate-` with
   eight letters, digits or `_` after it, and holds `results.jsonl` and nothing else than the files
   listed above. Whatever else is in the store stays, whatever its age: a file, a folder of another

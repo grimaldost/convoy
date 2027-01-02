@@ -7,6 +7,7 @@ the test made.
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -1237,10 +1238,10 @@ def test_prune_deletes_the_oldest_run_first(
     between = _named(_run(aged, 200), 'mmmmmmmm')
     delete = verdict_store._delete
 
-    def interrupted(folder: Path) -> None:
+    def interrupted(folder: Path, *arguments: Any) -> None:
         if not oldest.exists():
             raise KeyboardInterrupt
-        delete(folder)
+        delete(folder, *arguments)
 
     with monkeypatch.context() as patched:
         patched.setattr(verdict_store, '_delete', interrupted)
@@ -1266,8 +1267,8 @@ def test_an_interrupted_prune_turns_no_red_into_a_green(
     _age(red, 100)
     delete = verdict_store._delete
 
-    def one(folder: Path) -> None:
-        delete(folder)
+    def one(folder: Path, *arguments: Any) -> None:
+        delete(folder, *arguments)
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patched:
@@ -1407,14 +1408,14 @@ def test_what_another_prune_deletes_is_told_as_left_by_neither(
     real = getattr(verdict_store, at)
     others: list[verdict_store.Pruned] = []
 
-    def meets_the_other(folder: Path) -> Any:
+    def meets_the_other(folder: Path, *arguments: Any) -> Any:
         if not others:
             monkeypatch.setattr(verdict_store, at, real)
             if when == 'half deleted':
                 # The other one is at this folder too, and had begun with it.
                 (folder / 'envelope.json').unlink()
             others.append(verdict_store.prune(os.environ))
-        return real(folder)
+        return real(folder, *arguments)
 
     monkeypatch.setattr(verdict_store, at, meets_the_other)
     _, report, stderr = _prune()
@@ -1443,3 +1444,77 @@ def test_a_folder_that_another_prune_has_open_for_a_moment_is_tried_again(
         _, report, _ = _prune()
     assert not refusals
     assert (report['removed'], report['left']) == ([str(folder)], [])
+
+
+def test_a_fresh_run_in_an_old_empty_folder_is_kept(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gate was given the folder after the pruning had looked at it, and ended before its turn."""
+    older = _run(aged, 400)
+    empty = _store() / 'convoy-gate-named123'
+    empty.mkdir()
+    then = time.time() - 20 * 86400
+    os.utime(empty, (then, then))
+    delete = verdict_store._delete
+
+    def meets_a_gate(folder: Path, *arguments: Any) -> None:
+        if folder == older:
+            assert aged.gate('--log-dir', empty)[0] == EXIT_OK
+        delete(folder, *arguments)
+
+    monkeypatch.setattr(verdict_store, '_delete', meets_a_gate)
+    _, report, _ = _prune()
+    assert (report['removed'], report['kept'], report['left']) == ([str(older)], 1, [])
+    assert (empty / 'envelope.json').is_file()
+
+
+def test_a_fresh_run_that_takes_the_place_of_an_old_one_before_a_retry_is_kept(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _run(aged, 400)
+    unlink, sleep = Path.unlink, time.sleep
+    refusals = [PermissionError(13, 'used by another process')]
+
+    def busy_once(path: Path, *arguments: Any, **options: Any) -> None:
+        if path == folder / 'envelope.json' and refusals:
+            monkeypatch.setattr(time, 'sleep', replaced)
+            raise refusals.pop()
+        unlink(path, *arguments, **options)
+
+    def replaced(seconds: float) -> None:
+        monkeypatch.setattr(time, 'sleep', sleep)
+        shutil.rmtree(folder)
+        assert aged.gate('--log-dir', folder)[0] == EXIT_OK
+
+    monkeypatch.setattr(Path, 'unlink', busy_once)
+    _, report, _ = _prune()
+    assert not refusals
+    assert (report['removed'], report['kept'], report['left']) == ([], 1, [])
+    assert (folder / 'envelope.json').is_file()
+
+
+@pytest.mark.parametrize('part', ['envelope.json', 'results.jsonl', '.'])
+def test_a_retry_takes_no_folder_for_fresh_since_the_pruning_changed_it(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch, part: str
+) -> None:
+    """The age of these is the time of the folder, which the first deletions in it set anew."""
+    folder = _run(aged)
+    (folder / 'results.jsonl').write_bytes(b'')
+    then = time.time() - 400 * 86400
+    os.utime(folder, (then, then))
+    refusals = [PermissionError(13, 'used by another process')]
+
+    def once(real: Any) -> Any:
+        def act(path: Path, *arguments: Any, **options: Any) -> None:
+            if path == folder / part and refusals:
+                raise refusals.pop()
+            real(path, *arguments, **options)
+
+        return act
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, 'unlink', once(Path.unlink))
+        patched.setattr(Path, 'rmdir', once(Path.rmdir))
+        _, report, _ = _prune()
+    assert not refusals
+    assert (report['removed'], report['left'], report['kept']) == ([str(folder)], [], 0)

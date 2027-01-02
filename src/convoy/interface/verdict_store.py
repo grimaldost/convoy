@@ -18,6 +18,7 @@ with the oldest run, since a later red answers an older green (``convoy verify``
 the middle leaves no older result without the newer ones.
 """
 
+import contextlib
 import json
 import os
 import stat
@@ -307,27 +308,48 @@ def prune(env: Mapping[str, str], tell: Callable[[str], None] = lambda _: None) 
     tell(f'{_KEEP_KEY} is {limit}, {origin}')
     oldest = None if days is None else time.time() - min(days, _MOST_DAYS) * _SECONDS_OF_A_DAY
     written: dict[Path, float] = {}
+    # The time of each folder after a deletion in it that failed, which set that time anew.
+    changed: dict[Path, float] = {}
     removed: list[Path] = []
+    fresh: list[Path] = []
 
     def is_old(then: float) -> bool:
         return oldest is not None and then < oldest
 
-    def look(folder: Path) -> None:
-        is_empty = not _parts_of(folder)
-        then = os.lstat(folder).st_mtime if is_empty else _last_written(folder)
-        if is_empty and not is_old(then):
-            raise _StaysError('it is empty, and may be the folder of a gate that is starting')
-        written[folder] = then
+    def look(folder: Path) -> tuple[list[Path], float]:
+        """What is to be deleted of *folder*, and its age, which is read last."""
+        parts = _parts_of(folder)
+        then = _last_written(folder) if parts else os.lstat(folder).st_mtime
+        if then == changed.get(folder):
+            then = written[folder]
+        if not parts and not is_old(then):
+            # Or of one that another pruning has just emptied, and is gone at the next try.
+            raise _NotNowError('it is empty, and may be the folder of a gate that is starting')
+        return parts, then
+
+    def note(folder: Path) -> None:
+        written[folder] = look(folder)[1]
 
     def delete(folder: Path) -> None:
-        _delete(folder)
+        # Looked at anew, and at each try: a gate may have been given the folder meanwhile.
+        parts, then = look(folder)
+        if not is_old(then):
+            fresh.append(folder)
+            return
+        try:
+            _delete(folder, parts)
+        except OSError:
+            with contextlib.suppress(OSError):
+                changed[folder] = os.lstat(folder).st_mtime
+            raise
         removed.append(folder)
         tell(f'deleted {folder}')
 
-    left = _for_each((place / name for name in sorted(names)), look)
+    left = _for_each((place / name for name in sorted(names)), note)
     old = [folder for folder, then in written.items() if is_old(then)]
-    kept = len(written) - len(old)
     left |= _for_each(sorted(old, key=lambda folder: (written[folder], folder.name)), delete)
+    # Another pruning may have emptied one meanwhile, whose time was then new for a moment.
+    kept = len(written) - len(old) + sum(not _is_gone(folder) for folder in fresh)
     there = tuple((folder, left[folder]) for folder in sorted(left) if not _is_gone(folder))
     for folder, reason in there:
         tell(f'left {folder}: {reason}')
@@ -445,9 +467,9 @@ def _last_written(folder: Path) -> float:
     return os.lstat(folder).st_mtime if newest is None else newest.timestamp()
 
 
-def _delete(folder: Path) -> None:
-    """Delete what a gate left in *folder*, looked at anew, and then the folder when it is empty."""
-    for part in _parts_of(folder):
+def _delete(folder: Path, parts: list[Path]) -> None:
+    """Delete *parts*, all that a gate left in *folder*, and then the folder when it is empty."""
+    for part in parts:
         if part.name == CHECKS:
             part.rmdir()
         else:
