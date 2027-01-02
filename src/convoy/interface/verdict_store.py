@@ -14,8 +14,9 @@ What a check prints may carry secrets, and the store holds all of it.
 Only :func:`prune` deletes from a store, and for good. So it takes nothing for granted: it deletes a
 folder that has the name of a run folder and holds nothing but what a gate puts in one, and leaves
 everything else and says why. It follows no link, and trusts no age that it cannot read. It begins
-with the oldest run, since a later red answers an older green (``convoy verify``): one that stops in
-the middle leaves no older result without the newer ones.
+with the oldest run, since a later red answers an older green (``convoy verify``), and ends at one
+that it cannot delete: wherever it stops, no run went before an older one that had to go too. Only
+what is not to be deleted, or has no age that it can read, stays without the newer ones.
 """
 
 import contextlib
@@ -24,7 +25,7 @@ import os
 import stat
 import time
 import tomllib
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -257,7 +258,10 @@ class _StaysError(Exception):
 
 
 class _NotNowError(OSError):
-    """A run folder cannot be deleted now, and may be when it is tried again; says why."""
+    """A run folder cannot be deleted now, and may be when it is tried again; says why.
+
+    It holds no result that could answer for a tree, so it holds up no newer run either.
+    """
 
 
 # How often a folder is tried that could not be read or deleted, and the seconds between two tries.
@@ -271,9 +275,9 @@ def prune(env: Mapping[str, str], tell: Callable[[str], None] = lambda _: None) 
 
     The default limit applies where the account has no file or its file does not have the key.
     The age of a run is that of the newest line of its ``results.jsonl``, else that of its folder,
-    and the oldest goes first. *tell* is given a line for the limit, one for each folder as soon as
-    it is deleted, and at the end one for each that was left. What another pruning takes away
-    meanwhile is not told as left.
+    and the oldest goes first. One that cannot be deleted ends the pruning, and the newer ones stay
+    with it. *tell* is given a line for the limit, and one for each folder as soon as it is deleted
+    or left. What another pruning takes away meanwhile is not told as left.
 
     Raises, with nothing deleted: :class:`AccountFileError` for an account's file that cannot be
     used; :class:`StoreError` when the place of that file is not known, and for a store that is a
@@ -312,6 +316,7 @@ def prune(env: Mapping[str, str], tell: Callable[[str], None] = lambda _: None) 
     changed: dict[Path, float] = {}
     removed: list[Path] = []
     fresh: list[Path] = []
+    left: dict[Path, str] = {}
 
     def is_old(then: float) -> bool:
         return oldest is not None and then < oldest
@@ -345,21 +350,37 @@ def prune(env: Mapping[str, str], tell: Callable[[str], None] = lambda _: None) 
         removed.append(folder)
         tell(f'deleted {folder}')
 
-    left = _for_each((place / name for name in sorted(names)), note)
+    def leave(folders: Mapping[Path, str]) -> None:
+        for folder in sorted(folders):
+            if not _is_gone(folder):
+                left[folder] = folders[folder]
+                tell(f'left {folder}: {folders[folder]}')
+
+    stay, unread = _for_each([place / name for name in names], note)
+    leave(stay | unread)
     old = [folder for folder, then in written.items() if is_old(then)]
-    left |= _for_each(sorted(old, key=lambda folder: (written[folder], folder.name)), delete)
+    old.sort(key=lambda folder: (written[folder], folder.name))
+    for position, folder in enumerate(old, start=1):
+        stay, stuck = _for_each([folder], delete)
+        leave(stay | stuck)
+        if stuck:
+            reason = f'its turn comes after {folder.name}, which could not be deleted'
+            leave(dict.fromkeys(old[position:], reason))
+            break
     # Another pruning may have emptied one meanwhile, whose time was then new for a moment.
     kept = len(written) - len(old) + sum(not _is_gone(folder) for folder in fresh)
-    there = tuple((folder, left[folder]) for folder in sorted(left) if not _is_gone(folder))
-    for folder, reason in there:
-        tell(f'left {folder}: {reason}')
-    return Pruned(place, days, limit_from, tuple(removed), kept, there)
+    return Pruned(place, days, limit_from, tuple(removed), kept, tuple(sorted(left.items())))
 
 
-def _for_each(folders: Iterable[Path], act: Callable[[Path], None]) -> dict[Path, str]:
-    """Do *act* for each of *folders* in order; the reason of each where that was not possible."""
+def _for_each(
+    folders: list[Path], act: Callable[[Path], None]
+) -> tuple[dict[Path, str], dict[Path, str]]:
+    """Do *act* for each of *folders*, and again a few times where it fails.
+
+    The reason of each that stays, and that of each that could not be read or deleted.
+    """
     stay: dict[Path, str] = {}
-    failed: dict[Path, str] = {}
+    failed: dict[Path, Exception] = {}
     for tries_left in reversed(range(_TRIES)):
         failed = {}
         for folder in folders:
@@ -367,15 +388,20 @@ def _for_each(folders: Iterable[Path], act: Callable[[Path], None]) -> dict[Path
                 act(folder)
             except _StaysError as exc:
                 stay[folder] = str(exc)
-            except _NotNowError as exc:
-                failed[folder] = str(exc)
             except (OSError, ValueError) as exc:
-                failed[folder] = f'it could not be read or deleted whole: {exc}'
+                failed[folder] = exc
         folders = [folder for folder in failed if not _is_gone(folder)]
         if not folders or not tries_left:
             break
         time.sleep(_BETWEEN_TRIES_SECONDS)
-    return stay | failed
+    stuck: dict[Path, str] = {}
+    for folder in folders:
+        exc = failed[folder]
+        if isinstance(exc, _NotNowError):
+            stay[folder] = str(exc)
+        else:
+            stuck[folder] = f'it could not be read or deleted whole: {exc}'
+    return stay, stuck
 
 
 def _is_gone(folder: Path) -> bool:

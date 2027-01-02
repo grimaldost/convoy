@@ -1642,11 +1642,12 @@ def store_prune(
 
     A run folder is one a gate made, by its name and by holding nothing else than a gate puts in
     one, or nothing at all. Its age is that of the newest line of its ``results.jsonl``, else that
-    of the folder. The oldest goes first, and stderr names each as soon as it is deleted. Anything
-    else in the store stays, as does a run a gate is still writing, one that holds another file, or
-    one with a part that is a link or belongs to another account, and stderr says why. No link is
-    followed. ``convoy verify`` then answers by what stayed: an older green that was left stands
-    alone once the later red is deleted.
+    of the folder. The oldest goes first, and stderr names each as soon as it is deleted. One that
+    cannot be deleted ends the work: the newer ones stay, and stderr names the one to look at.
+    Anything else in the store stays, as does a run a gate is still writing, one that holds another
+    file, or one with a part that is a link or belongs to another account, and stderr says why. No
+    link is followed. ``convoy verify`` then answers by what stayed: an older green that was left
+    stands alone once the later red is deleted.
 
     Prints ``pruned``, also when nothing was old enough. Exit codes: 0, or 3 with nothing deleted:
     an unknown key or a wrong value in ``config.toml``, a folder of that file that is not known, or

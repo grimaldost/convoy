@@ -29,7 +29,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   limit it used and where that came from. It deletes only what has the name of a run folder and
   holds nothing but what a gate puts in one, or nothing at all, leaves a run that is still being
   written, follows no link, begins with the oldest, and tells each folder as it deletes it, and what it
-  left and why. What it leaves is what `convoy verify` then answers by. It prints `pruned`, also as `--json`
+  left and why. At one that it cannot delete it ends, and leaves the newer ones too. What it
+  leaves is what `convoy verify` then answers by. It prints `pruned`, also as `--json`
   (`removed`, `kept`, `left`), and refuses with exit 3, deleting nothing, a store that is a link,
   belongs to another account or cannot be read, and where the per-user directory, so the file, is
   not known.

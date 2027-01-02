@@ -1518,3 +1518,97 @@ def test_a_retry_takes_no_folder_for_fresh_since_the_pruning_changed_it(
         _, report, _ = _prune()
     assert not refusals
     assert (report['removed'], report['left'], report['kept']) == ([str(folder)], [], 0)
+
+
+def _refuse_to_delete(patched: pytest.MonkeyPatch, method: str, refused: Path) -> None:
+    real = getattr(Path, method)
+
+    def act(path: Path, *arguments: Any, **options: Any) -> None:
+        if path == refused:
+            raise PermissionError(13, 'Permission denied', str(path))
+        real(path, *arguments, **options)
+
+    patched.setattr(Path, method, act)
+
+
+def test_no_newer_run_goes_before_one_that_cannot_be_deleted(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mark = tmp_path / 'mark'
+    project.check('ok', f'import os, sys\nsys.exit(os.path.exists({str(mark)!r}))')
+    _commit(project.workspace)
+    oldest, green = (Path(project.gate()[1]['log_dir']) for _ in range(2))
+    mark.touch()
+    red = Path(project.gate()[1]['log_dir'])
+    for folder, days in ((oldest, 102), (green, 101), (red, 100)):
+        _age(folder, days)
+    with monkeypatch.context() as patched:
+        _refuse_to_delete(patched, 'unlink', green / 'envelope.json')
+        code, report, stderr = _prune()
+    assert (code, report['removed'], report['kept']) == (EXIT_OK, [str(oldest)], 0)
+    left = _left(report)
+    assert sorted(left) == sorted([green.name, red.name])
+    assert 'Permission denied' in left[green.name]
+    assert green.name in left[red.name], 'the folder to look at'
+    told = [stderr.index(f'{did}') for did in (f'deleted {oldest}', f'left {green}', f'left {red}')]
+    assert told == sorted(told)
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+    assert _prune()[1]['removed'] == [str(green), str(red)]
+
+
+@pytest.mark.parametrize('why', ['foreign', 'emptied', 'running'])
+def test_a_folder_that_holds_up_no_newer_run_is_left_alone(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """One that stays by what it holds, and one without a result that could answer for a tree."""
+    oldest, folder, newest = _run(aged, 402), _run(aged, 401), _run(aged, 400)
+    locks: list[int] = []
+    delete = verdict_store._delete
+
+    def meets(other: Path, *arguments: Any) -> None:
+        if other == oldest and why == 'foreign':
+            (folder / 'note.txt').touch()
+        if other == oldest and why == 'running':
+            locks.append(gate_record._mark_running(folder))
+        delete(other, *arguments)
+
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(verdict_store, '_delete', meets)
+            if why == 'emptied':
+                _refuse_to_delete(patched, 'rmdir', folder)
+            _, report, _ = _prune()
+    finally:
+        for lock in locks:
+            release(lock)
+    assert report['removed'] == [str(oldest), str(newest)]
+    reason = {'foreign': 'note.txt', 'emptied': 'its content is gone', 'running': 'still'}[why]
+    assert list(_left(report)) == [folder.name]
+    assert reason in _left(report)[folder.name]
+
+
+def test_an_interrupted_prune_has_told_what_it_left(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    foreign, late, newest = _run(aged, 402), _run(aged, 401), _run(aged, 400)
+    (foreign / 'note.txt').touch()
+    parts_of = verdict_store._parts_of
+    seen: list[Path] = []
+
+    def changes(folder: Path) -> list[Path]:
+        if folder == late and folder in seen:
+            (folder / 'late.txt').touch()
+        seen.append(folder)
+        return parts_of(folder)
+
+    def interrupted(folder: Path, *arguments: Any) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(verdict_store, '_parts_of', changes)
+        patched.setattr(verdict_store, '_delete', interrupted)
+        result = CliRunner().invoke(cli.app, ['store', 'prune'])
+    assert result.exit_code != EXIT_OK
+    assert newest.is_dir()
+    assert f"left {foreign}: it holds 'note.txt'" in result.stderr
+    assert f"left {late}: it holds 'late.txt'" in result.stderr
