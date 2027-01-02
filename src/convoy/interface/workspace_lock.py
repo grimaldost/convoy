@@ -19,12 +19,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from convoy.interface.fs_probe import open_regular
+from convoy.interface.fs_probe import create_new, open_regular
 from convoy.interface.proc import process_is_alive
 
 _LOCK_NAME = 'convoy-run.lock'
-
-_CREATE_NEW = os.O_CREAT | os.O_EXCL | os.O_WRONLY
 
 # Windows refuses to delete a file another process has open, and a waiter reads the lock to
 # learn its owner. The read takes microseconds, so a release retries for up to a second.
@@ -200,7 +198,7 @@ def _remove_if_stale(path: Path) -> bool:
     """Remove the lock at *path* when its holder is gone; return whether it did.
 
     Two waiters can find the same stale lock, so the removal happens under ``<name>.break``,
-    taken with the same ``O_EXCL`` create, and looks again there: a waiter that arrives
+    taken with the same exclusive create, and looks again there: a waiter that arrives
     after another has already replaced the lock sees a different pid and leaves the new
     holder alone. The break file records no pid, so one that outlives its waiter (killed
     between the create and the cleanup) is told by its age and removed, or the lock it
@@ -214,7 +212,7 @@ def _remove_if_stale(path: Path) -> bool:
     if age is not None and age > _ORPHAN_AFTER_SECONDS:
         _unlink(breaker)
     try:
-        os.close(os.open(breaker, _CREATE_NEW))
+        os.close(create_new(breaker))
     except OSError:
         return False  # another waiter is removing it; the next poll sees the result
     try:
@@ -235,7 +233,7 @@ def _refuse_what_is_no_lock_file(path: Path) -> None:
         # One question, so that a lock whose holder deletes it meanwhile is not taken for one.
         strange = not stat.S_ISREG(path.stat().st_mode)
     except FileNotFoundError:
-        strange = path.is_symlink()
+        strange = path.is_symlink() or path.is_junction()
     except OSError:
         return
     if strange:
@@ -274,7 +272,7 @@ def judge_lock(path: Path, *, wait_seconds: float, poll_seconds: float) -> Gener
     :func:`remove_stale_lock` and the verbs built on them read ``convoy-run.lock`` only, so
     a held judge lock never reads as a driven workspace.
 
-    The file is created with ``O_CREAT | O_EXCL`` and records the holder's pid. A waiter
+    The file is made new (``fs_probe.create_new``) and records the holder's pid. A waiter
     tries again every *poll_seconds*; once *wait_seconds* have passed it raises
     :class:`JudgeBusyError`, naming the file and the pid it records. A lock whose recorded
     process is gone (a firing killed at the hook timeout never reaches its ``finally``), or
@@ -289,12 +287,13 @@ def judge_lock(path: Path, *, wait_seconds: float, poll_seconds: float) -> Gener
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
-            fd = os.open(path, _CREATE_NEW)
+            fd = create_new(path)
         except (FileExistsError, PermissionError) as refused:
             if path.is_dir():
                 _refuse_what_is_no_lock_file(path)
             there = isinstance(refused, FileExistsError)
-            if there and _remove_if_stale(path):
+            # At a junction that leads to nothing Windows answers as at a folder.
+            if (there or path.is_junction()) and _remove_if_stale(path):
                 continue
             if time.monotonic() >= deadline:
                 _refuse_what_is_no_lock_file(path)

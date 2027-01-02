@@ -242,7 +242,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `hook.log.lock` or `judge.lock`, and waited until Claude Code ended it with nothing said. Such a
   thing is not opened any more. A log that is none is told on stderr, and the verdict stands. What
   stands in the place of a lock goes by its age, as a lock that names no process does, and a folder
-  there is a gate that could not run, which says what to remove. A lock file that holds no text no
+  there is a gate that could not run, which says what to remove. On Windows a judge lock is no longer
+  made at the target of a symbolic link that leads to nothing. A lock file that holds no text no
   longer ends the hook in an error, and neither does one that became a folder while a gate ran.
 - **A pipe behind the `.git` file of the judged agent's tree no longer keeps the hook (CONV-B109).** The
   `.git` of a worktree names a folder whose `commondir` and `gitdir` the guard of the plugin and the

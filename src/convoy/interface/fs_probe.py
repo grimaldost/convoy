@@ -16,14 +16,36 @@ too, and :func:`working_tree_of` names the repository a folder lies in. :func:`o
 a file in a place where the judged agent may have put something else.
 """
 
+import ctypes
 import errno
 import os
 import stat
+import sys
 from contextlib import suppress
 from pathlib import Path
 
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
+
+if sys.platform == 'win32':
+    import msvcrt
+
+    _GENERIC_WRITE = 0x40000000
+    _SHARE_READ_WRITE = 0x00000003
+    _CREATE_NEW = 1
+    _NO_LINK = 0x00000080 | 0x00200000  # an ordinary file, and FILE_FLAG_OPEN_REPARSE_POINT
+    _NO_HANDLE = ctypes.c_void_p(-1).value
+    _CreateFile = ctypes.WinDLL('kernel32', use_last_error=True).CreateFileW
+    _CreateFile.restype = ctypes.c_void_p
+    _CreateFile.argtypes = (
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+        ctypes.c_void_p,
+    )
 
 
 def lies_inside(place: Path, workspace: Path) -> bool:
@@ -71,6 +93,24 @@ def open_regular(path: str, flags: int) -> int:
         os.close(fd)
         raise
     return fd
+
+
+def create_new(path: Path) -> int:
+    """Make *path*, which must not be there, and return it open for writing.
+
+    Whatever is there is a ``FileExistsError``, or on Windows a ``PermissionError`` when it is a
+    folder, and so is a link that leads to nothing. ``O_EXCL`` says that on POSIX. On Windows
+    it follows a link, and would make the file somebody chose to have made.
+    """
+    if sys.platform != 'win32':
+        return os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    handle = _CreateFile(
+        str(path), _GENERIC_WRITE, _SHARE_READ_WRITE, None, _CREATE_NEW, _NO_LINK, None
+    )
+    if handle == _NO_HANDLE:
+        error = ctypes.get_last_error()
+        raise OSError(0, ctypes.FormatError(error), str(path), error)
+    return msvcrt.open_osfhandle(handle, os.O_WRONLY)
 
 
 def read_regular(path: Path) -> bytes:

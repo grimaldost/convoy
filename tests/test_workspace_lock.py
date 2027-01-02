@@ -342,8 +342,26 @@ def _put_a_link_to_nothing(path: Path) -> None:
     path.symlink_to(path.parent / 'absent')
 
 
+def _put_a_junction_to_nothing(path: Path) -> None:
+    """The link of Windows that an ordinary account may make."""
+    if sys.platform != 'win32':
+        pytest.skip('a junction is a thing of Windows')
+    import _winapi
+
+    target = path.parent / 'absent'
+    target.mkdir()
+    _winapi.CreateJunction(str(target), str(path))
+    target.rmdir()
+
+
 @pytest.mark.parametrize(
-    ('put', 'waited'), [(Path.mkdir, 0), (put_a_pipe, 600), (_put_a_link_to_nothing, 600)]
+    ('put', 'waited'),
+    [
+        (Path.mkdir, 0),
+        (put_a_pipe, 600),
+        (_put_a_link_to_nothing, 600),
+        (_put_a_junction_to_nothing, 600),
+    ],
 )
 def test_what_is_no_lock_file_is_named_and_not_taken_for_a_holder(
     tmp_path: Path,
@@ -368,14 +386,17 @@ def test_what_is_no_lock_file_is_named_and_not_taken_for_a_holder(
 
     assert clock.now == waited
     assert refused.value.filename == str(path)
+    assert not (path.parent / 'absent').exists(), 'the lock was made through the link'
 
 
+@pytest.mark.parametrize('put', [_put_a_link_to_nothing, _put_a_junction_to_nothing])
 def test_a_link_to_nothing_in_the_place_of_the_lock_is_removed_once_it_has_aged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, put: Callable[[Path], None]
 ) -> None:
+    """The link itself: what it leads to is not made, which ``O_EXCL`` does on Windows."""
     path = tmp_path / 'judge.lock'
     try:
-        _put_a_link_to_nothing(path)
+        put(path)
     except OSError:
         pytest.skip('this account may make no links')
     clock = script_the_lock_clock(monkeypatch)
@@ -383,6 +404,7 @@ def test_a_link_to_nothing_in_the_place_of_the_lock_is_removed_once_it_has_aged(
     clock.wall = lambda: made + 3600
 
     assert _take(path, 0) == str(os.getpid())
+    assert not list(tmp_path.iterdir())
 
 
 def test_a_lock_that_is_no_text_names_no_pid(tmp_path: Path) -> None:
