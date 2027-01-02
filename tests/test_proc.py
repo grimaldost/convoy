@@ -7,6 +7,7 @@ timeout fires we speak to it, and the connection must be dead rather than answer
 tree-kill reached the grandchild and it was not orphaned.
 """
 
+import ctypes
 import os
 import re
 import signal
@@ -843,12 +844,74 @@ def test_a_process_that_has_exited_is_not_alive() -> None:
     assert process_is_alive(pid) is False
 
 
-def test_a_nonsense_pid_is_not_alive() -> None:
-    # 0 and negatives address a process GROUP on POSIX, never a process, so they can only
-    # ever be a caller mistake -- answering them without asking the OS keeps a stray -1 from
-    # reaching a signal call.
-    assert process_is_alive(0) is False
-    assert process_is_alive(-1) is False
+@pytest.mark.parametrize('pid', [0, -1, 2**31, 2**32, 2**32 + os.getpid(), 2**70])
+def test_a_number_no_process_can_have_is_not_alive(pid: int) -> None:
+    """0 and negatives address a GROUP on POSIX, so they never reach a signal call.
+
+    One above what the system keeps a pid in names no process either, and not the one whose pid
+    it would be cut down to.
+    """
+    assert process_is_alive(pid) is False
+
+
+def test_a_process_that_ended_with_the_code_of_a_running_one_is_not_alive() -> None:
+    """259 is what Windows answers when it is asked for the exit code of one that still runs."""
+    child = subprocess.Popen([_PY, '-c', 'import sys; sys.exit(259)'], stdin=subprocess.DEVNULL)
+    child.wait()
+
+    # The open handle of ``child`` keeps the ended process known to the system.
+    assert process_is_alive(child.pid) is False
+
+
+def test_liveness_is_asked_without_starting_a_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A program that never ends would keep the judge lock, ``status`` and ``unlock`` waiting."""
+    gone = subprocess.Popen([_PY, '-c', 'pass'], stdin=subprocess.DEVNULL)
+    gone.wait()
+
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError('a program was started')
+
+    monkeypatch.setattr(subprocess, 'Popen', refused)
+    assert process_is_alive(os.getpid()) is True
+    assert process_is_alive(gone.pid) is False
+
+
+def test_a_process_this_account_may_not_ask_about_is_alive() -> None:
+    """The one the system starts first: the kernel's own on Windows, ``init`` elsewhere."""
+    assert process_is_alive(4 if sys.platform == 'win32' else 1) is True
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='the questions are those of Windows')
+@pytest.mark.parametrize(
+    ('handle', 'error', 'waited', 'alive'),
+    [
+        (None, 87, None, False),  # no process has the pid
+        (None, 5, None, True),  # access denied
+        (None, 8, None, True),  # the system is short of memory
+        (7, 0, 0, False),  # the process has ended
+        (7, 0, 258, True),  # it runs
+        (7, 0, 0xFFFFFFFF, True),  # the wait failed
+    ],
+)
+def test_only_an_answer_of_the_system_makes_a_process_dead(
+    monkeypatch: pytest.MonkeyPatch,
+    handle: int | None,
+    error: int,
+    waited: int | None,
+    alive: bool,
+) -> None:
+    closed: list[int] = []
+
+    def open_process(_access: int, _inherit: bool, _pid: int) -> int | None:
+        ctypes.set_last_error(error)
+        return handle
+
+    monkeypatch.setattr(proc_module, '_OpenProcess', open_process)
+    monkeypatch.setattr(proc_module, '_WaitForSingleObject', lambda _handle, _ms: waited)
+    monkeypatch.setattr(proc_module, '_CloseHandle', closed.append)
+
+    assert process_is_alive(1234) is alive
+    assert closed == ([] if handle is None else [handle])
 
 
 # ---------------------------------------------------------------------------

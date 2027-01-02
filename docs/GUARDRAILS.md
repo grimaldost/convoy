@@ -107,14 +107,14 @@ git invocation carries the hermetic flags (`core.fsmonitor=false`,
 git background daemon holding an inherited pipe — hangs the client forever.
 
 *Enforced by:* per-site discipline in each module that starts a child (`interface/proc.py`
-for gate checks, the kill helper and the `tasklist` query, `interface/git.py`,
+for gate checks and the kill helper, `interface/git.py`,
 `interface/tree_probe.py`, `interface/scaffold.py`, `interface/headless_spawn.py`,
 `interface/hook_guard.py`, and `interface/detached.py` for the run a server starts and
 leaves). Gate checks, git, the tree probe and the scaffold are verified end-to-end by
 `tests/test_mcp_stdio_integration.py`, which drives the tools over a real stdio server
 subprocess and asserts they return. It calls `convoy_run` only as a dry run, so it reaches
 no agent spawn and no detached run, and no check in it times out, so it reaches no kill
-helper: that one and the `tasklist` query are held by review. For the detached run,
+helper: that one is held by review. For the detached run,
 `tests/test_detached.py` reads the arguments of its launch. For the spawn,
 `tests/test_headless_spawn.py` runs a stub agent that reads its stdin to the end and
 asserts that it finishes; the spawn itself asserts that the pipe is there before it closes

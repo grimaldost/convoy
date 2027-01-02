@@ -129,45 +129,29 @@ def end_process_tree(
 
 
 def process_is_alive(pid: int) -> bool:
-    """Whether process ``pid`` currently exists. Never signals it, never raises.
+    """Whether process ``pid`` currently exists. Never signals it, never waits, never raises.
 
-    Deliberately NOT ``os.kill(pid, 0)`` on every platform: on Windows CPython implements
-    ``os.kill`` as ``TerminateProcess``, so the POSIX idiom for "does this exist" would kill
-    the process it was asked about. Windows therefore asks ``tasklist`` and POSIX uses the
-    null signal, where it means what it says.
+    The system itself is asked, and no other program, which could fail, or never end. On Windows
+    that is not ``os.kill(pid, 0)``: CPython implements it there as ``TerminateProcess``, so the
+    POSIX idiom for "does this exist" would kill the process it was asked about.
 
-    Fails **safe rather than certain**: when liveness cannot be established — no
-    ``tasklist``, a refused query, a nonsense pid — the answer is ``True``. The caller is a
-    status reader deciding whether to call a run dead, and wrongly reporting a live run dead
-    would send an operator to restart work that is still going; wrongly reporting it alive
-    is the state that reader already had.
+    Fails **safe rather than certain**: the answer is ``False`` only when the system says that
+    there is no such process or that it has ended, and for a number that no process can have: 0, a
+    negative one, which names a group on POSIX, and one larger than the system keeps a pid in.
+    When it cannot say, as when access to the process is denied, the answer is ``True``. The
+    callers decide whether to take over a lock or to call a run dead, and wrongly reporting a live
+    process dead would put two at work in one tree.
+
+    A pid the system has given to another process since reads as alive, and so does, on POSIX, a
+    process that has ended and that its parent has not waited for.
     """
     if pid <= 0:
         return False
     if sys.platform == 'win32':
-        try:
-            listed = subprocess.run(
-                ['tasklist', '/FI', f'PID eq {pid}', '/NH', '/FO', 'CSV'],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding=TEXT_ENCODING,
-                errors=TEXT_ERRORS,
-                check=False,
-            )
-        except OSError:
-            return True  # cannot ask, so cannot claim it is gone
-        # A filter that matches nothing prints an INFO line, not a CSV row; a match prints
-        # ``"image","pid",...``. Compare the quoted pid field rather than searching the whole
-        # output, so a pid appearing inside an image name never reads as a match.
-        return any(
-            row.split(',')[1].strip('"') == str(pid)
-            for row in listed.stdout.splitlines()
-            if row.count(',') >= 1
-        )
+        return pid <= _LARGEST_PID and _windows_process_is_alive(pid)
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
+    except ProcessLookupError, OverflowError:
         return False
     except OSError:
         return True  # it exists (or cannot be asked about), it is simply not ours to signal
@@ -421,12 +405,33 @@ if sys.platform == 'win32':
     )
     _CloseHandle = _kernel32.CloseHandle
     _CloseHandle.argtypes = (ctypes.c_void_p,)
+    _WaitForSingleObject = _kernel32.WaitForSingleObject
+    _WaitForSingleObject.restype = ctypes.c_uint32
+    _WaitForSingleObject.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
     _nt_resume = ctypes.WinDLL('ntdll').NtResumeProcess
     _nt_resume.argtypes = (ctypes.c_void_p,)
 
     def _NtResumeProcess(process: int) -> bool:  # noqa: N802
         """Let a process that was started suspended go on."""
         return _nt_resume(process) == 0
+
+    _LARGEST_PID = 2**32 - 1
+    _SYNCHRONIZE = 0x00100000  # the right to wait for the end of a process
+    _NO_SUCH_PROCESS = 87  # ERROR_INVALID_PARAMETER, what a pid that nothing has is answered with
+    _HAS_ENDED = 0  # WAIT_OBJECT_0
+
+    def _windows_process_is_alive(pid: int) -> bool:
+        """Whether *pid* runs: a wait of no time at all for its end.
+
+        Not its exit code: a process that runs is given 259 there, and one may end with 259.
+        """
+        process = _OpenProcess(_SYNCHRONIZE, False, pid)
+        if not process:
+            return ctypes.get_last_error() != _NO_SUCH_PROCESS
+        try:
+            return _WaitForSingleObject(process, 0) != _HAS_ENDED
+        finally:
+            _CloseHandle(process)
 
     class _Accounting(ctypes.Structure):
         """``JOBOBJECT_BASIC_ACCOUNTING_INFORMATION``."""

@@ -220,6 +220,14 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   before the stamp stay known to a file without it: `[env]`, and on a check `phases_from`, `env`,
   `timeout_seconds` and `pins`.
 
+### Fixed
+
+- **Whether a process still runs is asked of the system itself (CONV-B109).** On Windows convoy
+  asked `tasklist`, with no limit, so the judge lock, `convoy status` and `convoy unlock` could wait
+  for ever; and when that program failed, or the name of the process held a comma, a live process
+  read as dead, and a second gate took the judge lock of the first. A process that cannot be asked
+  about now counts as alive.
+
 ## [0.21.0] - 2026-12-27
 
 **Minor**, by the test in `docs/design/02-formats.md`: twelve entries below carry
