@@ -1085,8 +1085,9 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
 - **What stays holds back the newer runs of its tree.** The runs go in the order in which they ended, and
   none goes while something in the store stays that has an older result of the same tree: a run that could
   not be renamed, one that the next two rules leave, a young one, a folder or a `.json` file of another name,
-  or what a link leads to. A file or folder that cannot be opened may have a result of any tree, so it holds
-  back every newer run, and every one when its age is not known either. The command names with each run
+  or what a link leads to. A file or folder that cannot be opened may have a result of any tree, and so may a
+  link whose target is away, as on a drive that is not connected. It holds back every newer run, and every
+  one when its age is not known either. The command names with each run
   that it leaves so the folder that holds it back. A run without an envelope, or whose envelope names no
   tree, answers nothing: it holds back no other and is not held back.
 - **A run folder** is one a gate made: it lies directly in the store, has the name `convoy-gate-` with

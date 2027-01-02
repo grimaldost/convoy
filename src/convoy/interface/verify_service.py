@@ -13,6 +13,7 @@ import errno
 import io
 import json
 import os
+import stat
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
@@ -244,8 +245,10 @@ class _Reader:
                     folders.append(path)
                 elif entry.is_file():
                     files.append(entry.name)
-                elif _is_json(entry.name) or entry.is_symlink() or entry.is_junction():
-                    # Opening a pipe would wait for somebody to write into it.
+                elif (is_link := entry.is_symlink() or entry.is_junction()) or _is_json(entry.name):
+                    # Opening a pipe would wait for somebody to write into it. What a link leads to
+                    # may only be away.
+                    self.unopened += is_link
                     self._leave(path, 'not a file or folder that can be opened')
             except OSError as exc:
                 self._leave_unopened(path, exc)
@@ -307,15 +310,18 @@ def read_results(
 def ends_in(path: Path) -> list[tuple[str, float] | None]:
     """The tree and the end of each gate that *path*, a file or a folder, may be evidence of.
 
-    Found and read as :func:`read_results` does. ``None`` when something there cannot be opened.
+    Found and read as :func:`read_results` does. ``None`` when something there cannot be opened, as
+    a link whose target is away.
     """
-    if path.is_dir():
-        reader = _Reader(path, None)
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return [None]
+    reader = _Reader(path if stat.S_ISDIR(mode) else path.parent, None)
+    if stat.S_ISDIR(mode):
         reader.read()
-    else:
-        reader = _Reader(path.parent, None)
-        if _is_json(path.name) and path.is_file():
-            reader.read_envelope('', path.name, beside=False)
+    elif stat.S_ISREG(mode) and _is_json(path.name):
+        reader.read_envelope('', path.name, beside=False)
     ends: list[tuple[str, float] | None] = [
         (gate.tree, gate.ended.timestamp()) for gate in reader.gates if isinstance(gate.tree, str)
     ]

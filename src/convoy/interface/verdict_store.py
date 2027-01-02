@@ -478,10 +478,16 @@ def _alone(place: Path, tell: Callable[[str], None]) -> Generator[None]:
 
 def _trees_in(folder: Path, place: Path, then: float) -> _Trees:
     """What ``convoy verify`` may read in *folder*, whose time is *then* where it cannot be read."""
-    is_link = folder.is_symlink() or folder.is_junction()
-    if is_link and Path(os.path.realpath(folder)).is_relative_to(place):
-        return []  # What it leads to is looked at in its own place.
+    if _is_link(folder):
+        target = Path(os.path.realpath(folder))
+        # What is in the store is looked at in its own place. Links in a circle lead nowhere.
+        if target.is_relative_to(place) and not _is_link(target):
+            return []
     return [(None, then) if end is None else end for end in ends_in(folder)]
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
 
 
 def _set_aside(folder: Path) -> Path:

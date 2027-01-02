@@ -1671,11 +1671,45 @@ def test_what_cannot_be_read_holds_back_every_run_that_names_a_tree(
     assert 'cannot be read' in _left(report)[run.name]
 
 
+@pytest.mark.parametrize('link', ['archive', 'mine/archive', 'mine/old.json'])
+def test_a_link_whose_target_is_away_holds_back_every_run_that_names_a_tree(
+    project: _Project, judged: Callable[..., Path], tmp_path: Path, link: str
+) -> None:
+    """As on a drive that is not connected: its green would answer once it is back."""
+    green, red = judged(101).rename(tmp_path / 'green'), judged(100, red=True)
+    (_store() / 'mine').mkdir()
+    _link(_store() / link, green)
+    away = green.rename(tmp_path / 'away')
+    _, report, _ = _prune()
+    assert report['removed'] == []
+    holder = link.split('/', maxsplit=1)[0]
+    assert f'held back by {holder}, which stays and cannot be read' in _left(report)[red.name]
+    away.rename(green)
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+
+
+def test_links_that_lead_to_each_other_hold_back_every_run_that_names_a_tree(
+    judged: Callable[..., Path],
+) -> None:
+    run = judged(100)
+    one, two = _store() / 'one', _store() / 'two'
+    # Windows makes a junction only to what is there, and lets it go away after.
+    two.mkdir()
+    _link(one, two)
+    two.rmdir()
+    _link(two, one)
+    _, report, _ = _prune()
+    assert report['removed'] == []
+    assert 'cannot be read' in _left(report)[run.name]
+
+
 def test_a_link_to_a_run_of_the_same_store_holds_nothing_back(judged: Callable[..., Path]) -> None:
     run = judged(100)
     _link(_store() / 'latest', run)
     _link(_store() / 'all', _store())
     assert _prune()[1]['removed'] == [str(run)]
+    later = judged(100)
+    assert _prune()[1]['removed'] == [str(later)], 'nor once the run it led to is gone'
 
 
 def test_the_runs_of_a_tree_go_in_the_order_in_which_they_ended(
