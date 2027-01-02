@@ -3433,3 +3433,30 @@ def test_what_stands_in_the_place_of_the_judge_lock_reaches_the_orchestrator(
     script_the_lock_clock(monkeypatch)
 
     assert 'not a regular file' in _stopped_twice_and_told(tmp_path, project, worktree, env)
+
+
+@pytest.mark.parametrize('what', ['red', 'no event', 'no log'])
+def test_a_stderr_nobody_reads_leaves_the_hook_its_exit_code(tmp_path: Path, what: str) -> None:
+    """A write into it fails once more as Python ends, which made the exit code 120."""
+    root, env = _red_project(tmp_path)
+    if what == 'no log':
+        (root / '.convoy' / 'hook.log').mkdir()
+    event = b'no event' if what == 'no event' else _writer_stop(tmp_path, root, 'agent-a')
+    reader, writer = os.pipe()
+    os.close(reader)
+    try:
+        ended = subprocess.run(
+            [sys.executable, '-m', 'convoy', 'hook'],
+            input=event,
+            stdout=subprocess.PIPE,
+            stderr=writer,
+            env={**os.environ, **env},
+            timeout=HANG_GUARD_SECONDS,
+            check=False,
+        )
+    finally:
+        os.close(writer)
+
+    assert (ended.returncode, ended.stdout) == (HOOK_EXIT_FEEDBACK, b'')
+    if what == 'red':
+        assert _log_lines(root)[0]['exit_code'] == HOOK_EXIT_FEEDBACK

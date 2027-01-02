@@ -127,7 +127,6 @@ whoever opens it waiting: only a regular file is opened (``fs_probe.open_regular
 import hashlib
 import json
 import re
-import sys
 import time
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
@@ -172,6 +171,7 @@ from convoy.interface.proc import (
     TEXT_ERRORS,
     kill_seconds,
 )
+from convoy.interface.streams import say
 from convoy.interface.verdict_store import gate_recorder
 from convoy.interface.workspace_lock import JudgeBusyError, judge_lock, lock_path
 
@@ -1357,7 +1357,7 @@ def run_hook(raw: bytes, env: Mapping[str, str]) -> int:
     """
     payload = parse_event(raw)
     if isinstance(payload, str):
-        sys.stderr.write(f'convoy hook: {payload}\n')
+        say(f'convoy hook: {payload}')
         return HOOK_EXIT_FEEDBACK
 
     with ExitStack() as held:
@@ -1368,7 +1368,7 @@ def run_hook(raw: bytes, env: Mapping[str, str]) -> int:
         if result.record is not None and result.log_path is not None:
             failure = append_log(result.log_path, result.record)
             if failure is not None:
-                sys.stderr.write(failure)
+                say(failure.removesuffix('\n'))
     if result.stderr:
-        sys.stderr.write(result.stderr)
+        say(result.stderr.removesuffix('\n'))
     return result.exit_code

@@ -268,6 +268,8 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 - **A JSON text nested very deep, and half a character, no longer end the hook in an error
   (CONV-B109).** Such a line of a transcript is passed over, as in the hook log, such an event is
   none, and half a character that an event names is logged as JSON escapes it.
+- **The hook keeps its exit code when nobody reads its stderr any more (CONV-B109).** It ended with
+  exit 120, which Claude Code does not read as a refusal, while its log line said 2.
 - **Whether a process still runs is asked of the system itself (CONV-B109).** On Windows convoy
   asked `tasklist`, with no limit, so the judge lock, `convoy status` and `convoy unlock` could wait
   for ever; and when that program failed, or the name of the process held a comma, a live process
