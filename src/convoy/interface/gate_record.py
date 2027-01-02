@@ -8,8 +8,9 @@ run in a folder of its own, outside the workspace:
   ``<NN>-<name>.run<K>.log`` that of its K-th run when it was repeated;
 - ``results.jsonl``: one line per finished run of a check, written before the next one starts;
 - ``envelope.json``: the full envelope, absent when the gate did not reach its end;
-- ``running.lock``: in a folder of the store, locked while the gate writes there and gone once it
-  has ended. One that a stopped gate left is locked by nobody.
+- ``running.lock``: in a folder that has the name of one in the store, whoever named it, locked
+  while the gate writes there and gone once it has ended. One that a stopped gate left is locked by
+  nobody.
 
 The folder is a new one in the store of the account (``convoy.interface.verdict_store``, which
 says where that is and prunes it), or the one a caller named. The record serves the reader and
@@ -189,7 +190,7 @@ class GateRecorder:
         if self._unrecorded:
             return (self._advise(f'the gate leaves no record: {self._unrecorded}'),)
         if self._named is not None:
-            self._folder = _named_folder(self._named, Path(workspace))
+            self._folder, self._running = _named_folder(self._named, Path(workspace))
         elif isinstance(self._store, str):
             return (self._advise(f'the gate runs without a record: {self._store}'),)
         else:
@@ -321,8 +322,12 @@ class GateRecorder:
             self._tell(f'gate record: {message}')
 
 
-def _named_folder(named: Path, workspace: Path) -> Path:
-    """The folder the caller named, made ready for one run, or a refusal."""
+def _named_folder(named: Path, workspace: Path) -> tuple[Path, int | None]:
+    """The folder the caller named, made ready for one run, or a refusal.
+
+    One with the name of a run folder may lie in a store, where a pruning would take it for one. So
+    it has the same lock, and any other has no file that is not of the record.
+    """
     try:
         folder = from_home(named).resolve()
         if lies_inside(folder, workspace):
@@ -336,12 +341,16 @@ def _named_folder(named: Path, workspace: Path) -> Path:
                 f'the log dir {named} is not empty; name a new folder, so that one run never '
                 f'mixes with another'
             )
-        _lay_out(folder)
+        running = None
+        if RUN_FOLDER.fullmatch(folder.name):
+            running = _begin(folder)
+        else:
+            _lay_out(folder)
     except LogDirError:
         raise
     except (OSError, ValueError) as exc:
         raise LogDirError(f'the log dir {named} cannot be used: {exc}') from exc
-    return folder
+    return folder, running
 
 
 def from_home(folder: Path) -> Path:
@@ -377,12 +386,10 @@ def _new_folder(store: Store, workspace: Path) -> tuple[Path, int]:
     parent.mkdir(mode=0o777 if sys.platform == 'win32' else 0o700, exist_ok=True)
     folder = _make_run_folder(parent)
     try:
-        _lay_out(folder)
-        return folder, _mark_running(folder)
+        return folder, _begin(folder)
     except OSError:
         # It holds nothing yet, and nobody was told of it.
         for path, take_away in (
-            (folder / RUNNING, Path.unlink),
             (folder / RESULTS, Path.unlink),
             (folder / CHECKS, Path.rmdir),
             (folder, Path.rmdir),
@@ -409,6 +416,21 @@ def _make_run_folder(parent: Path) -> Path:
         else:
             return folder
     raise AssertionError('the last try returns or raises')
+
+
+def _begin(folder: Path) -> int:
+    """Lock *folder* and make what the checks will write into; the descriptor of the lock.
+
+    The lock comes first, so that no pruning meets the lines of a run without it.
+    """
+    running = _mark_running(folder)
+    try:
+        _lay_out(folder)
+    except OSError:
+        with contextlib.suppress(OSError):
+            remove(running, folder / RUNNING)
+        raise
+    return running
 
 
 def _mark_running(folder: Path) -> int:

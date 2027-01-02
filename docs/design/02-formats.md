@@ -932,7 +932,7 @@ account writes one, not even one that `--log-dir` names, and an advisory of kind
 | `checks/<NN>-<name>.run<K>.log` | The same for the K-th run, from 2, of a check the gate repeated |
 | `results.jsonl` | One line per finished run of a check, and one for a check whose command did not run ("A line of `results.jsonl`" below). Each is written before anything else starts |
 | `envelope.json` | The full envelope, also when the caller asked for the brief one or for no JSON. It appears whole or not at all, once the gate has ended |
-| `running.lock` | In a folder of the store alone: locked while the gate writes there, and gone once it has ended. One that a stopped gate left is locked by nobody |
+| `running.lock` | In a folder with the name of a run folder ("Pruning the store" below), a named one included, and in no other: locked while the gate writes there, and gone once it has ended. One that a stopped gate left is locked by nobody |
 
 - `NN` is the check's position in the selection, from `01`. The name keeps ASCII letters, digits,
   `.`, `_` and `-`, has every other character replaced by `_`, and is cut at 60 characters.

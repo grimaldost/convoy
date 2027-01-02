@@ -1204,3 +1204,61 @@ def test_prune_looks_where_gates_record(
     _, report, _ = _prune()
     assert report['removed'] == [str(other)]
     assert own.is_dir()
+
+
+@pytest.mark.parametrize('name', ['convoy-gate-named123', 'my-run'])
+def test_a_named_folder_in_the_store_stays_while_its_gate_writes(
+    aged: _Project, tmp_path: Path, name: str
+) -> None:
+    """One whose name no pruning takes for a run has no file more than it always had."""
+    ready, over = tmp_path / 'ready', tmp_path / 'over'
+    folder = _store() / name
+    aged.check(
+        'two',
+        f'import pathlib, time\npathlib.Path({str(ready)!r}).touch()\n'
+        f'end = time.monotonic() + {HANG_GUARD_SECONDS}\n'
+        f'while not pathlib.Path({str(over)!r}).exists() and time.monotonic() < end:\n'
+        '    time.sleep(0.05)\n',
+    )
+    process = subprocess.Popen(
+        [sys.executable, '-m', 'convoy', *aged.arguments('--log-dir', folder)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for_file(ready, process)
+        files = ['checks', 'results.jsonl']
+        if name != 'my-run':
+            files.append('running.lock')
+        assert sorted(path.name for path in folder.iterdir()) == files
+        _age(folder, 400)
+        _, report, _ = _prune()
+        assert report['removed'] == []
+        assert ('still' if name != 'my-run' else 'named') in _left(report)[name]
+        over.touch()
+        assert process.wait(HANG_GUARD_SECONDS) == EXIT_OK
+    finally:
+        over.touch()
+        process.kill()
+        process.wait(HANG_GUARD_SECONDS)
+    assert sorted(path.name for path in folder.iterdir()) == [
+        'checks',
+        'envelope.json',
+        'results.jsonl',
+    ]
+
+
+def test_a_named_folder_that_cannot_be_marked_is_refused_and_left_empty(
+    project: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(folder: Path) -> int:
+        raise OSError(28, 'No space left on device', str(folder / 'running.lock'))
+
+    monkeypatch.setattr(gate_record, '_mark_running', refused)
+    project.check('ok')
+    folder = _store() / 'convoy-gate-named123'
+    code, told = project.gate('--log-dir', folder)
+    assert (code, told['outcome']) == (EXIT_USAGE, 'usage')
+    assert 'No space left' in told['error']
+    assert list(folder.iterdir()) == [], 'the next gate may be given the same folder'
