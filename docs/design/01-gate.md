@@ -265,7 +265,8 @@ The limits of the file count each check once, and so do `convoy validate`, the g
 time plan of the hook, the last three over the checks a hook may run: those judged at `attempt`
 with no `reads`. A repeat starts only in what is left: with a caller's deadline, as the hook
 has, only when what is left before it holds the limit of this check and of every selected check
-after it, blocking or not, each with its own limit, and for each of them the time a kill takes;
+after it, blocking or not, each with its own limit, for each of them the time a kill takes, and in a
+hook the 10 s it keeps to ask git about the tree after the last check;
 otherwise the result says `not repeated: no time left`. A repeat therefore takes no time that a
 first run of a later check may need. A gate the hook does not run has no deadline, so its repeats
 always start, and it may take that much longer than the sum of its limits.

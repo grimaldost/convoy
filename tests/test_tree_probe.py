@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, let_the_kill_finish, refuse_the_kill
+from clocks import HANG_GUARD_SECONDS, LockClock, SlowGit, let_the_kill_finish, refuse_the_kill
 from survivors import surviving_process, wait_for_file
 
 from convoy.core.spec import Check, GateSpec
@@ -251,9 +251,9 @@ def _git_hangs(
 ) -> None:
     """A git that never answers. The kill waits until *ready* returns, and then as it needs."""
 
-    def kill(pid: int) -> None:
+    def kill(pid: int, limit: float | None = None) -> None:
         ready()
-        kill_process_tree(pid)
+        kill_process_tree(pid, limit)
 
     let_the_kill_finish(monkeypatch, drain_seconds=drain)
     monkeypatch.setattr(tree_probe, 'DRAIN_LIMIT_SECONDS', drain)
@@ -321,6 +321,32 @@ def test_a_kill_that_cannot_start_leaves_the_answer_open_and_ends_git_itself(
     assert is_clean(tmp_path) is None
     (git,) = started
     assert git.wait(timeout=HANG_GUARD_SECONDS) != 0
+
+
+def test_a_git_that_hangs_is_ended_by_the_time_its_caller_gives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Long before its own limit, and past that time none is started."""
+    real_popen = subprocess.Popen
+    started: list[subprocess.Popen[str]] = []
+
+    def popen(argv: list[str], **kwargs: object) -> subprocess.Popen[str]:
+        child = real_popen(argv, **kwargs)
+        if argv[0] == _PY:
+            started.append(child)
+        return child
+
+    sleep = f'import time; time.sleep({10 * HANG_GUARD_SECONDS})'
+    monkeypatch.setattr(tree_probe, 'GIT', (_PY, '-c', sleep))
+    monkeypatch.setattr(tree_probe, 'GIT_LIMIT_SECONDS', 5 * HANG_GUARD_SECONDS)
+    monkeypatch.setattr(subprocess, 'Popen', popen)
+    began = time.monotonic()
+    assert is_clean(tmp_path, by=began + 3) is None
+    assert time.monotonic() - began < HANG_GUARD_SECONDS
+    (git,) = started
+    assert git.wait(timeout=HANG_GUARD_SECONDS) != 0
+    assert is_clean(tmp_path, by=time.monotonic()) is None
+    assert started == [git]
 
 
 @pytest.mark.parametrize('name', ['', '--all', '-q', '^HEAD', 'HEAD..HEAD', 'nope', 'HEAD\x00'])
@@ -399,7 +425,7 @@ def test_a_mark_git_cannot_say_after_the_checks_leaves_the_answer_open(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     answers = iter([False, None])
-    monkeypatch.setattr(tree_probe, 'looks_away', lambda workspace: next(answers))
+    monkeypatch.setattr(tree_probe, 'looks_away', lambda *asked, **limit: next(answers))
     assert _gate(repo).clean is None
 
 
@@ -416,7 +442,7 @@ def test_a_name_that_looks_like_a_mark_is_none(repo: Path) -> None:
 def test_what_git_does_not_answer_before_the_checks_leaves_the_answer_open(
     repo: Path, monkeypatch: pytest.MonkeyPatch, question: str
 ) -> None:
-    monkeypatch.setattr(tree_probe, question, lambda *asked: None)
+    monkeypatch.setattr(tree_probe, question, lambda *asked, **limit: None)
     outcome = _gate(repo)
     assert outcome.clean is None
     assert outcome.tree == _git(repo, 'rev-parse', 'HEAD^{tree}')
@@ -427,8 +453,20 @@ def test_a_head_git_cannot_name_after_the_checks_leaves_the_answer_open(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     watch = TreeWatch(repo, _git(repo, 'rev-parse', 'HEAD'))
-    monkeypatch.setattr(tree_probe, 'resolve_object', lambda workspace, name: None)
+    monkeypatch.setattr(tree_probe, 'resolve_object', lambda *asked, **limit: None)
     assert watch.clean() is None
+
+
+def test_a_gate_that_is_no_hook_gives_git_its_whole_limit_for_every_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    git = SlowGit(monkeypatch, LockClock(), 29)
+    spec = GateSpec(
+        id='s', checks=(Check(name='a', run='exit 0', blocking=True),), timeout_seconds=60
+    )
+    outcome = run_gate(spec, tmp_path, tree_facts=True, deadline=1000.0)
+    assert (outcome.tree, outcome.clean) == ('a' * 40, True)
+    assert [given for _, _, given in git.asked] == [30.0] * 8
 
 
 def test_a_tree_changed_before_the_gate_is_not_clean(repo: Path) -> None:

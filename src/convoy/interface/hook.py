@@ -85,20 +85,27 @@ line's ``left_out`` and judges the others (``gate_service.hook_selection``). Whe
 blocking check to run, it refuses nothing: it writes a ``not_judged`` line and lets the agent
 stop, and the messenger says nothing of it.
 
+The gate also asks git which tree it judges and whether that is clean, before its first check and
+after its last, since its record is evidence for ``convoy verify`` only with both. All that is asked
+in one of the two looks takes at most ``gate_service.LOOK_LIMIT_SECONDS``, the second also no longer
+than until the deadline below. What git has not answered by then is ``null`` in the record, and no
+verdict changes. With ``record = false`` git is asked for ``HEAD`` alone.
+
 Both waits come out of one time plan. A firing may wait only for what the hook timeout leaves
-after the margin, the sum of the limits of every check of the file that a hook may run (judged
-at ``attempt``, with no ``reads``), also when a marker scopes the gate, the time it takes to end
-each of them when it passes its limit, and the time already spent (:func:`time_to_spare`). Of
+after the margin, the two looks, the sum of the limits of every check of the file that a hook may
+run (judged at ``attempt``, with no ``reads``), also when a marker scopes the gate, the time it
+takes to end each of them when it passes its limit, and the time already spent
+(:func:`time_to_spare`). Of
 that the judge lock is left ``gate_service.JUDGE_MIN_WAIT_SECONDS``, or half when there is not
 twice as much, and the slot gets the rest. So a gate at the full budget
 (``gate_service.GATE_BUDGET_SECONDS``, which the scaffold fits and ``convoy validate`` warns past
 for a gate-only file) with five checks waits about a minute and a half for a slot, and one whose
 worst case fills the timeout takes only what is free at its first look. The checks and their repeats
 draw on the same deadline, the timeout less the margin counted from the start of the firing: a plan
-counts each check once, and a repeat starts only when it and the checks still to run fit before the
-deadline, with the time to end each of them. The judge lock orders judges. It does not make
-concurrent writers safe: subagents that edit one tree at the same time need a tree each (a worktree
-per agent), because each gate judges whatever the others have half-written.
+counts each check once, and a repeat starts only when it, the checks still to run and the second
+look fit before the deadline, with the time to end each of them. The judge lock orders judges. It
+does not make concurrent writers safe: subagents that edit one tree at the same time need a tree
+each (a worktree per agent), because each gate judges whatever the others have half-written.
 
 Attestation: one JSON line per firing is appended to ``.convoy/hook.log`` under the
 project root, or a worktree's anchor (the scaffold gitignores it): the leg, the event, the
@@ -133,6 +140,7 @@ from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
     JUDGE_MIN_WAIT_SECONDS,
+    LOOK_LIMIT_SECONDS,
     GateOutcome,
     HomeUnknownError,
     find_gate_spec,
@@ -455,14 +463,15 @@ def time_to_spare(worst_case: float, checks: int, spent: float = 0.0) -> float:
 
     The waits and the gate run one after the other under one hook timeout, and Claude Code
     kills a hook that outlasts it without a word. So this is what the timeout leaves after
-    ``HOOK_MARGIN_SECONDS``, the *worst_case* (the sum of the checks' limits), the kill limit
-    and the drain time once for each check, since every one of them may pass its limit, and the
-    seconds already *spent*. Zero when nothing is left.
+    ``HOOK_MARGIN_SECONDS``, ``LOOK_LIMIT_SECONDS`` for what git is asked before the checks and
+    again for what it is asked after them, the *worst_case* (the sum of the checks' limits), the
+    kill limit and the drain time once for each check, since every one of them may pass its limit,
+    and the seconds already *spent*. Zero when nothing is left.
     """
     if worst_case >= HOOK_TIMEOUT_SECONDS:
         return 0.0
-    ending = kill_seconds(checks)
-    return max(0.0, HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS - worst_case - ending - spent)
+    own = HOOK_MARGIN_SECONDS + 2 * LOOK_LIMIT_SECONDS
+    return max(0.0, HOOK_TIMEOUT_SECONDS - own - worst_case - kill_seconds(checks) - spent)
 
 
 def slot_wait_seconds(spare: float) -> float:
@@ -639,6 +648,7 @@ def _gate(
             tree_facts=recorder.records,
             turn=turn,
             deadline=waits.deadline(),
+            look_seconds=LOOK_LIMIT_SECONDS,
         )
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError) as exc:
         return _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted, recorder)

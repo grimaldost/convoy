@@ -6,10 +6,13 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
 
+import convoy.interface.gate_service as gate_service
 import convoy.interface.proc as proc_module
+import convoy.interface.tree_probe as tree_probe
 import convoy.interface.workspace_lock as lock_module
 
 # Ends a test that hangs; no verdict depends on it.
@@ -54,6 +57,45 @@ def script_the_lock_clock(monkeypatch: pytest.MonkeyPatch) -> LockClock:
     clock = LockClock()
     monkeypatch.setattr(lock_module, 'time', clock)
     return clock
+
+
+class SlowGit:
+    """Stands in for the git that is asked about a tree: each answer takes *seconds* of *clock*.
+
+    The answers are those of a clean tree. A git that is given less time than that is ended, which
+    takes all the time it may, and a process it left holds its output. ``asked`` has for each
+    question what was asked, when, and how long git was given.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, clock: LockClock, seconds: float) -> None:
+        self._clock = clock
+        self._seconds = seconds
+        self.asked: list[tuple[str, float, float]] = []
+        monkeypatch.setattr(gate_service, 'time', clock)
+        monkeypatch.setattr(tree_probe, 'time', clock)
+        stand_in = {'Popen': self._start, 'TimeoutExpired': subprocess.TimeoutExpired}
+        stand_in |= {'PIPE': subprocess.PIPE, 'DEVNULL': subprocess.DEVNULL}
+        monkeypatch.setattr(tree_probe, 'subprocess', SimpleNamespace(**stand_in))
+        monkeypatch.setattr(tree_probe, 'end_process_tree', self._end)
+
+    def _start(self, argv: list[str], **_: object) -> SimpleNamespace:
+        question = next(word for word in ('status', 'ls-files', 'rev-parse') if word in argv)
+        ended = []
+
+        def communicate(timeout: float) -> tuple[str, str]:
+            if not ended:
+                self.asked.append((question, self._clock.now, timeout))
+            if ended or self._seconds > timeout:
+                ended.append(True)
+                self._clock.now += timeout
+                raise subprocess.TimeoutExpired(argv, timeout)
+            self._clock.now += self._seconds
+            return ('a' * 40 if '--verify' in argv else ''), ''
+
+        return SimpleNamespace(communicate=communicate, returncode=0)
+
+    def _end(self, _child: object, limit: float | None = None) -> None:
+        self._clock.now += proc_module.KILL_LIMIT_SECONDS if limit is None else limit
 
 
 def start_timeouts_when(monkeypatch: pytest.MonkeyPatch, ready: Callable[[], object]) -> None:

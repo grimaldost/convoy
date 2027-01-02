@@ -22,11 +22,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from clocks import HANG_GUARD_SECONDS, LockClock, script_the_lock_clock
+from clocks import HANG_GUARD_SECONDS, LockClock, SlowGit, script_the_lock_clock
 from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
 import convoy.interface.gate_scaffold as gate_scaffold
+import convoy.interface.gate_service as gate_service
 import convoy.interface.hook as hook_module
 from convoy import __version__
 from convoy.core.spec import DEFAULT_GATE_TIMEOUT_SECONDS, Check, load_gate_spec
@@ -37,6 +38,7 @@ from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
     JUDGE_MIN_WAIT_SECONDS,
+    LOOK_LIMIT_SECONDS,
     machine_slots,
     trust_project,
 )
@@ -1374,8 +1376,10 @@ def test_the_waits_and_the_slowest_gate_together_fit_the_hook_timeout(
     slot, judge = _plan(limits, spent)
     assert slot >= 0 and judge >= 0
     gate = sum(limit + KILL_LIMIT_SECONDS + DRAIN_LIMIT_SECONDS for limit in limits)
-    if spent + gate + HOOK_MARGIN_SECONDS <= hook_module.HOOK_TIMEOUT_SECONDS:
-        total = HOOK_MARGIN_SECONDS + spent + slot + judge + gate
+    # git is asked about the tree before the checks and after them.
+    own = HOOK_MARGIN_SECONDS + 2 * LOOK_LIMIT_SECONDS
+    if spent + gate + own <= hook_module.HOOK_TIMEOUT_SECONDS:
+        total = own + spent + slot + judge + gate
         assert total <= hook_module.HOOK_TIMEOUT_SECONDS
     else:
         assert (slot, judge) == (0, 0)
@@ -1387,13 +1391,13 @@ def test_a_gate_that_fills_the_hook_timeout_leaves_no_time_to_wait(limits: list[
 
 
 def test_the_judge_lock_is_left_its_least_wait_or_half_of_the_time() -> None:
-    # One check of 300 s leaves 1455 s, of which the judge lock keeps its 270.
-    assert _plan([300]) == (1455 - JUDGE_MIN_WAIT_SECONDS, JUDGE_MIN_WAIT_SECONDS)
-    # Five of them leave 195 s, about a minute and a half for each wait.
-    assert _plan([300] * 5) == (97.5, 97.5)
+    # One check of 300 s leaves 1435 s, of which the judge lock keeps its 270.
+    assert _plan([300]) == (1435 - JUDGE_MIN_WAIT_SECONDS, JUDGE_MIN_WAIT_SECONDS)
+    # Five of them leave 175 s, about a minute and a half for each wait.
+    assert _plan([300] * 5) == (87.5, 87.5)
     # On both sides of twice the least wait.
-    assert _plan([1770 - 15 - 541]) == (271, 270)
-    assert _plan([1770 - 15 - 539]) == (269.5, 269.5)
+    assert _plan([1750 - 15 - 541]) == (271, 270)
+    assert _plan([1750 - 15 - 539]) == (269.5, 269.5)
     # What the slot did not use is there for the judge lock, up to its own bound.
     assert hook_module.judge_wait_seconds(hook_module.time_to_spare(300, 1)) == 600
 
@@ -1458,7 +1462,7 @@ def test_the_gate_budget_leaves_the_margin_and_the_minimum_wait() -> None:
 @pytest.mark.parametrize('checks', [1, 5, 10])
 def test_a_gate_at_the_budget_leaves_a_firing_time_for_both_waits(checks: int) -> None:
     slot, judge = _plan([GATE_BUDGET_SECONDS // checks] * checks)
-    assert slot >= 60 and judge >= 60
+    assert slot >= 50 and judge >= 50
 
 
 def _six_check_scaffold(
@@ -2865,6 +2869,90 @@ def test_the_deadline_of_a_firing_is_its_timeout_less_the_margin_from_its_start(
         waits = hook_module._FiringWaits({}, held)
         monkeypatch.setattr(hook_module.time, 'monotonic', lambda: 1500.0)
         assert waits.deadline() == 1000.0 + HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS
+
+
+# --- what git is asked about the tree, and the time of a firing ----------------------------------
+
+
+def _recorded(env: dict[str, str]) -> dict[str, Any]:
+    (folder,) = Path(env['CONVOY_HOME'], 'store').iterdir()
+    return json.loads((folder / 'envelope.json').read_text(encoding='utf-8'))
+
+
+@pytest.mark.parametrize(
+    ('seconds', 'tree', 'clean'),
+    [(0.5, 'a' * 40, True), (3, 'a' * 40, None), (29, None, None), (600, None, None)],
+)
+def test_a_slow_git_takes_no_more_of_a_firing_than_its_plan_keeps_for_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: LockClock,
+    seconds: float,
+    tree: str | None,
+    clean: bool | None,
+) -> None:
+    """Of the eight questions each had its own 30 s, and the plan of the firing had none of them."""
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    git = SlowGit(monkeypatch, clock, seconds)
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    assert git.asked
+    assert clock.now <= 2 * LOOK_LIMIT_SECONDS == 20
+    (line,) = _log_lines(root)
+    assert line['outcome'] == 'completed'
+    envelope = _recorded(env)
+    assert (envelope['tree'], envelope['clean']) == (tree, clean)
+
+
+@pytest.mark.parametrize(
+    ('left', 'clean'), [(LOOK_LIMIT_SECONDS, True), (4, None), (1, None), (0, None), (-100, None)]
+)
+def test_the_look_after_the_checks_ends_by_the_deadline_of_the_firing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: LockClock,
+    left: float,
+    clean: bool | None,
+) -> None:
+    """Every question takes a second, and the checks have left less than a look may take."""
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    git = SlowGit(monkeypatch, clock, 1)
+    deadline = HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS
+    run = gate_service.SubprocessGateRunner.run
+
+    def late(runner: Any, *arguments: Any) -> Any:
+        results = run(runner, *arguments)
+        git.asked.clear()
+        clock.now = deadline - left
+        return results
+
+    monkeypatch.setattr(gate_service.SubprocessGateRunner, 'run', late)
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    assert clock.now <= deadline - min(left, 0)
+    assert bool(git.asked) == (left > 1)
+    envelope = _recorded(env)
+    assert (envelope['tree'], envelope['clean']) == ('a' * 40, clean)
+
+
+def test_the_repeats_of_the_checks_leave_the_last_look_its_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: LockClock
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('ok', _OK))
+    env = _env_trusting(tmp_path, root)
+    given: list[float] = []
+
+    class Told(gate_service.SubprocessGateRunner):
+        def __init__(self, *arguments: Any, deadline: float, **options: Any) -> None:
+            given.append(deadline)
+            super().__init__(*arguments, deadline=deadline, **options)
+
+    monkeypatch.setattr(gate_service, 'SubprocessGateRunner', Told)
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_SILENT
+    assert given == [HOOK_TIMEOUT_SECONDS - HOOK_MARGIN_SECONDS - LOOK_LIMIT_SECONDS]
 
 
 # --- checks that are outside a hook's scope -----------------------------------------------------

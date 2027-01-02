@@ -227,7 +227,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     clock is not a value to pin), and ``head`` through a monkeypatched probe.
     """
     _pin_host(monkeypatch)
-    monkeypatch.setattr(gate_service, 'head_commit', lambda workspace: 'f' * 40)
+    monkeypatch.setattr(gate_service, 'head_commit', lambda workspace, **limit: 'f' * 40)
     spec = _spec(
         _check('a', _OK),
         _check('bad', _RED, phases=('core',)),

@@ -42,6 +42,7 @@ from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
+    LOOK_LIMIT_SECONDS,
     TRUST_FILE,
     advisory_only_detail,
     convoy_home,
@@ -357,9 +358,10 @@ def _gate_budget_warning(spec: GateSpec) -> str:
         consequence = killed
     else:
         ending = kill_seconds(count)
+        looks = 2 * LOOK_LIMIT_SECONDS
         consequence = (
-            f'the hook needs {HOOK_MARGIN_SECONDS} s for itself and {ending:g} s to end checks '
-            'that pass their limit, so '
+            f'the hook needs {HOOK_MARGIN_SECONDS} s for itself, {looks} s for what it asks git '
+            f'about the tree and {ending:g} s to end checks that pass their limit, so '
         )
         if spare:
             consequence += (
@@ -373,7 +375,7 @@ def _gate_budget_warning(spec: GateSpec) -> str:
                 'a firing does not wait: it gives up, with no check run, when another gate holds '
                 'the slot of the machine or another firing gates the same tree'
             )
-        if HOOK_MARGIN_SECONDS + worst_case + ending > HOOK_TIMEOUT_SECONDS:
+        if HOOK_MARGIN_SECONDS + looks + worst_case + ending > HOOK_TIMEOUT_SECONDS:
             consequence += (
                 '; when its checks pass their limits it may outlast the timeout, and ' + killed
             )
@@ -1549,7 +1551,8 @@ def hook() -> None:
     when none came free, unless ``hook_waits_for_slot`` is false in ``machine.toml``. Both are
     logged ``busy``, and the subagent's next stop that ends so is let through, logged
     ``not_judged``. A ``[convoy-phase: <tag>]`` marker in the
-    subagent's brief scopes the gate. A gate leaves its record in the store of the account, as
+    subagent's brief scopes the gate. git is asked about the tree before the checks and after them,
+    at most 10 s each time. A gate leaves its record in the store of the account, as
     ``convoy gate`` does; an unknown key or a wrong value in the account's ``config.toml`` is a gate
     that cannot run. Every firing appends one JSON line to
     ``.convoy/hook.log`` (a worktree's, to its anchor's), which names that record. Exit codes

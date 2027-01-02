@@ -349,8 +349,8 @@ def test_the_budget_warning_adds_up_the_limits_of_the_checks() -> None:
 @pytest.mark.parametrize(
     ('checks', 'timeout', 'says'),
     [
-        (1, 1600, ['15 s to end', '155 s in all', '77.5 s for a slot', 'at least 77.5 s']),
-        (5, 330, ['75 s to end', '45 s in all', '22.5 s for a slot', 'at least 22.5 s']),
+        (1, 1600, ['15 s to end', '135 s in all', '67.5 s for a slot', 'at least 67.5 s']),
+        (5, 330, ['75 s to end', '25 s in all', '12.5 s for a slot', 'at least 12.5 s']),
         (100, 16, ['1500 s to end', 'does not wait']),
         (6, 300, ['90 s to end', 'does not wait']),
     ],
@@ -361,17 +361,17 @@ def test_the_budget_warning_says_how_long_a_firing_can_wait_with_the_checks_of_t
     warning = cli._gate_budget_warning(load_gate_spec(_wide_gate_toml(checks, timeout)))
     assert [text for text in says if text not in warning] == [], warning
     # What the hook needs may be more than the limits leave, so it is not said to fit there.
-    assert 'the hook needs 30 s for itself' in warning
+    assert 'the hook needs 30 s for itself, 20 s for what it asks git about the tree' in warning
 
 
 @pytest.mark.parametrize(
     ('checks', 'timeout', 'killed'),
     [
-        (6, 300, True),  # 1800 s of limits, 90 s to end the checks, 30 s for the hook
-        (40, 30, True),  # 1830 s, inside the budget
-        (1, 1756, True),  # 1801 s
-        (1, 1755, False),  # 1800 s
-        (47, 22, False),  # 1769 s
+        (6, 300, True),  # 1800 s of limits, 90 s to end the checks, 50 s for the hook and git
+        (40, 30, True),  # 1850 s, inside the budget
+        (1, 1736, True),  # 1801 s
+        (1, 1735, False),  # 1800 s
+        (47, 22, False),  # 1789 s
         (7, 300, True),  # the limits alone are too much
     ],
 )
@@ -388,10 +388,10 @@ def test_the_budget_warning_says_when_claude_code_may_kill_the_hook(
     ('checks', 'timeout', 'says'),
     [
         (40, 30, ['1200 s', 'within the 1500 s', '600 s to end', 'does not wait']),
-        (47, 22, ['1034 s', 'within the 1500 s', '705 s to end', '31 s in all']),
-        (18, 81, ['1458 s', 'within the 1500 s', '270 s to end', '42 s in all']),
-        (10, 150, []),  # 120 s
-        (15, 99, []),  # 60 s
+        (47, 22, ['1034 s', 'within the 1500 s', '705 s to end', '11 s in all']),
+        (18, 81, ['1458 s', 'within the 1500 s', '270 s to end', '22 s in all']),
+        (10, 150, []),  # 100 s
+        (13, 115, []),  # 60 s
     ],
 )
 def test_validate_warns_when_many_short_checks_leave_a_firing_no_time_to_wait(

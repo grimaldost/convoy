@@ -84,16 +84,16 @@ PROCESS_TREE = 'process tree'
 _LOOK_SECONDS = 0.02
 
 
-def kill_process_tree(pid: int) -> None:
+def kill_process_tree(pid: int, limit: float | None = None) -> None:
     """Kill process ``pid`` and ALL its descendants.
 
     Windows uses ``taskkill /F /T /PID <pid>`` (``/T`` walks the child tree); POSIX kills
     the process group with ``SIGKILL`` via ``os.killpg``. Best-effort — never raises if the
     process (or group) is already gone.
 
-    Waits at most ``KILL_LIMIT_SECONDS`` for ``taskkill``. One that is slower is left to
-    finish: ending it would leave alive the tree it was about to kill. It writes to no pipe,
-    so nobody waits for its output.
+    Waits at most *limit* seconds for ``taskkill``, without one ``KILL_LIMIT_SECONDS``. One that
+    is slower is left to finish: ending it would leave alive the tree it was about to kill. It
+    writes to no pipe, so nobody waits for its output.
     """
     if sys.platform == 'win32':
         killer = subprocess.Popen(
@@ -103,22 +103,26 @@ def kill_process_tree(pid: int) -> None:
             stderr=subprocess.DEVNULL,
         )
         with contextlib.suppress(subprocess.TimeoutExpired):
-            killer.wait(timeout=KILL_LIMIT_SECONDS)
+            killer.wait(timeout=KILL_LIMIT_SECONDS if limit is None else limit)
         return
     # Already reaped, or the group is gone — best-effort, so a missing process is fine.
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(os.getpgid(pid), signal.SIGKILL)
 
 
-def end_process_tree(child: subprocess.Popen[bytes] | subprocess.Popen[str]) -> None:
+def end_process_tree(
+    child: subprocess.Popen[bytes] | subprocess.Popen[str], limit: float | None = None
+) -> None:
     """Kill ``child`` and all its descendants, or ``child`` alone where that cannot start.
+
+    *limit* is that of :func:`kill_process_tree`.
 
     On Windows the tree kill is a program of its own, and a system short of memory may refuse
     to start it. What ``child`` had started then lives on. Never raises: a caller whose time
     limit has passed still has its answer to give.
     """
     try:
-        kill_process_tree(child.pid)
+        kill_process_tree(child.pid, limit)
     except OSError:
         with contextlib.suppress(OSError):
             child.kill()

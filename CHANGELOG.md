@@ -37,7 +37,11 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   outputs and envelope like `convoy gate`, and prints nothing of it. Each line of the hook log that
   tells of a gate has `log_dir` and `run_id`, and its `advisories` say why there is no record. In a
   clean tree such a record is evidence for `convoy verify --results <store>`, which did not see the
-  hook's verdicts before; so its red counts there too.
+  hook's verdicts before; so its red counts there too. For that the hook asks git which tree it judges
+  and whether it is clean, which it did not before: before the first check and after the last, at most
+  10 s each time. A git that does not answer by then leaves those fields `null` and changes no verdict.
+  The time plan of the hook keeps those 20 s, so a firing waits that much less for its turn, and the
+  budget warning of `convoy validate` counts them.
 - **(consumer-affecting) New fields (CONV-B108).** `run_id`, the name of the run folder, in the
   envelope, beside `log_dir`. In each of the `runs` of a check entry, `output_path` now names the log
   of that run, where it was `null`.

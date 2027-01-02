@@ -425,7 +425,7 @@ def test_output_that_comes_between_the_limit_and_the_end_is_kept(
         encoding='utf-8',
     )
 
-    def kill(pid: int) -> None:
+    def kill(*_: object) -> None:
         limit.touch()
 
     without_a_container(monkeypatch)
@@ -456,7 +456,7 @@ def test_a_command_that_outlives_the_kill_with_its_output_closed_is_a_survivor(
         f'open({str(closed)!r}, "w", encoding="utf-8").close(); time.sleep({HANG_GUARD_SECONDS})'
     )
     let_the_kill_finish(monkeypatch, drain_seconds=0.5)
-    monkeypatch.setattr(proc_module, 'kill_process_tree', lambda pid: None)
+    monkeypatch.setattr(proc_module, 'kill_process_tree', lambda *_: None)
     start_timeouts_when(monkeypatch, lambda: wait_for_file(closed))
     child = _start([sys._base_executable, '-c', quiet])
     try:

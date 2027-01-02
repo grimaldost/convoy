@@ -526,7 +526,7 @@ whose checks together exceed the hook timeout is killed by Claude Code — the o
 which nothing is said. Only the checks a hook may run count, those judged at `attempt` with no
 `reads`. Keep their sum within 1500 s, the gate budget, which leaves 30 s for
 the hook itself (on an armed firing uv starts twice: once for the guard, once for `convoy
-hook`), 15 s a check to end one that passes its limit, and the rest for a firing to wait its
+hook`), 20 s for what it asks git about the tree, 15 s a check to end one that passes its limit, and the rest for a firing to wait its
 turns (below). `convoy gate --init` scaffolds inside it, and for a gate-only file, not for a full
 series, `convoy validate` warns past it or when a firing has less than 60 s to wait. Plugin hooks live under the config directory, and convoy's own spawns run under config isolation, so the plugin's
 hooks never fire inside a governed run; a hook a project wires in its own
@@ -534,7 +534,7 @@ hooks never fire inside a governed run; a hook a project wires in its own
 refusal above is what keeps it from gating a driven tree.
 
 A firing takes two turns, a slot of the machine as any gate and then the tree. The two waits share
-what the 1800 s leave after the margin, the limits of all the file's checks a hook may run,
+what the 1800 s leave after the margin, those 20 s for git, the limits of all the file's checks a hook may run,
 whatever a marker selects, and those 15 s a check; the tree is left
 270 s of it, or half when there is not twice as much. So a gate of one 300 s check waits almost
 twenty minutes for a slot, or `wait_seconds` when that is less, one of five checks about a minute

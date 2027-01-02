@@ -38,6 +38,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 import tomllib
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -132,15 +133,21 @@ HOOK_TIMEOUT_SECONDS = 1800
 # not part of the gate's worst case. On an armed firing the start-up runs uv twice: once for
 # the plugin's guard (``hook_guard.py``), once more for ``convoy hook`` it delegates to.
 # Not in here: a check that times out may take up to ``proc.KILL_LIMIT_SECONDS`` plus
-# ``proc.DRAIN_LIMIT_SECONDS`` past its own limit, which the hook's plan counts for each check.
+# ``proc.DRAIN_LIMIT_SECONDS`` past its own limit, which the hook's plan counts for each check, and
+# the two looks at the tree, which it counts too.
 HOOK_MARGIN_SECONDS = 30
+
+# How long all that a hook asks git in one look at the tree may take, the end of a git that hangs
+# included. It looks twice, before the first check and after the last (``tree_probe.TreeWatch``).
+LOOK_LIMIT_SECONDS = 10
 
 # How much of the hook timeout a gate's worst case (the sum of the limits of the checks a hook
 # may run) may take:
 # five checks at the default 300 s, what ``convoy gate --init`` scaffolds for a Python
-# project. The rest holds the margin, the time to end each check that passes its limit, and
-# what that leaves for the two waits of a firing: for a slot of the machine and for another
-# firing's gate in the same tree. Many short checks inside the budget may leave them nothing.
+# project. The rest holds the margin, the two looks at the tree, the time to end each check that
+# passes its limit, and what that leaves for the two waits of a firing: for a slot of the machine
+# and for another firing's gate in the same tree. Many short checks inside the budget may leave
+# them nothing.
 # The scaffold fits its checks inside it, and ``convoy validate`` warns past it, and when the
 # waits get too little, for a gate-only file.
 GATE_BUDGET_SECONDS = 1500
@@ -915,7 +922,7 @@ class GateOutcome:
         return bool(self.names)
 
 
-def head_commit(workspace: Path) -> str | None:
+def head_commit(workspace: Path, *, by: float | None = None) -> str | None:
     """The workspace's ``HEAD`` commit sha, or ``None`` when git cannot say.
 
     ``None`` outside a git work tree, in a repository with no commit, when ``git`` is not
@@ -923,9 +930,10 @@ def head_commit(workspace: Path) -> str | None:
     surfaces build the envelope outside any handler, and a record field must not turn a
     finished gate into an exception. It is asked of the repository *workspace* lies in,
     whatever ``GIT_DIR`` says. It names the commit the work stands on, not whether
-    the tree is clean, which :class:`~convoy.interface.tree_probe.TreeWatch` answers.
+    the tree is clean, which :class:`~convoy.interface.tree_probe.TreeWatch` answers. *by* is that
+    of ``tree_probe``.
     """
-    return resolve_object(workspace, 'HEAD')
+    return resolve_object(workspace, 'HEAD', by=by)
 
 
 def _utc_now() -> str:
@@ -1268,6 +1276,7 @@ def run_gate(
     tree_facts: bool = False,
     turn: Callable[[str, Path], AbstractContextManager[Turn]] | None = None,
     deadline: float | None = None,
+    look_seconds: float | None = None,
 ) -> GateOutcome:
     """Select ``spec``'s checks for ``phases`` or ``names``, run them in ``workspace``, judge once.
 
@@ -1329,7 +1338,10 @@ def run_gate(
     as being written until the caller has handed the recorder the envelope, or this raises.
 
     With *tree_facts* the outcome says which tree was judged and whether it was clean, for a
-    surface that reports them. A hook that leaves no record does not, and is spared the look.
+    surface that reports them. A hook that leaves no record does not, and git is asked for ``HEAD``
+    alone. Each question has the limit of ``tree_probe``. *look_seconds*, which a hook gives, is one
+    for all the questions before the checks and one for all those after them, and the second look
+    ends by the *deadline* too. What git has not answered by then is ``None``.
 
     The checks run inside *turn*, entered with the series id and the workspace after every
     refusal and after the folder is made, and before any time of the gate is taken: a wait in it
@@ -1337,8 +1349,8 @@ def run_gate(
 
     A check a limit killed is repeated as often as ``[gate] repeat_after_kill`` says, and a
     ``product`` red as often as the check's ``reruns``, all inside *turn*. With a *deadline*, a
-    value of ``time.monotonic()``, a repeat starts only when it and the checks still to run fit
-    before it (:class:`~convoy.interface.gate_runner.SubprocessGateRunner`).
+    value of ``time.monotonic()``, a repeat starts only when it, the checks still to run and the
+    second look fit before it (:class:`~convoy.interface.gate_runner.SubprocessGateRunner`).
     A *runner* the caller brings repeats what the caller made it repeat, and gives its checks
     what the caller made it give: the variables of a ``reads`` check reach it in the command alone.
     """
@@ -1373,6 +1385,9 @@ def run_gate(
         _released_by_an_error(recorder),
         (turn or _no_turn)(spec.id, workspace) as granted,
     ):
+        checks_by = deadline
+        if deadline is not None and look_seconds is not None:
+            checks_by = deadline - look_seconds
         gate_runner = runner or SubprocessGateRunner(
             spec.timeout_seconds,
             recorder,
@@ -1380,15 +1395,19 @@ def run_gate(
             isolation_class=SEAL,
             repeat_after_kill=spec.repeat_after_kill,
             rerun_red=True,
-            deadline=deadline,
+            deadline=checks_by,
             judge_env=told,
         )
-        head = head_commit(workspace)
-        watch = TreeWatch(workspace, head) if tree_facts else None
+        by = None if look_seconds is None else time.monotonic() + look_seconds
+        head = head_commit(workspace, by=by)
+        watch = TreeWatch(workspace, head, by=by) if tree_facts else None
         started_at = _utc_now()
         verdict = decide(gate_runner.run(workspace, selected))
         finished_at = _utc_now()
-        clean = None if watch is None else watch.clean()
+        if look_seconds is not None:
+            by = time.monotonic() + look_seconds
+            by = by if deadline is None else min(by, deadline)
+        clean = None if watch is None else watch.clean(by=by)
     if recorder is not None:
         record_advisories += recorder.close()
     exit_code = EXIT_BLOCKED if verdict.blocking_red else EXIT_OK

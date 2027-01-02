@@ -1156,7 +1156,9 @@ neither has the hook log.
   file there that takes the `--json` output, is such an untracked file: put it outside, or where git
   ignores it.
 - The looks write nothing, the index included, and a git that fails or takes longer than 30 seconds
-  to answer changes no verdict. They, and `head`, are about the repository the workspace lies in,
+  to answer changes no verdict. In a hook all the questions of one look have 10 seconds together, the end
+  of a git that hangs included, and the second look ends by the deadline of the firing too; what is not
+  answered by then is `null`. They, and `head`, are about the repository the workspace lies in,
   also when a git hook that started the gate names another in `GIT_DIR` or a variable like it; where
   only such variables name a repository, all are `null`. The checks still inherit those variables.
   git is told to fetch nothing, so what a partial clone lacks leaves the answer open; a git too old
