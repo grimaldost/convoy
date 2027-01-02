@@ -939,7 +939,7 @@ account writes one, not even one that `--log-dir` names, and an advisory of kind
 - The names convoy makes have a longest length, whatever a check is called and however often it is
   repeated. The name of a run folder in the store has 20 characters, and that of a log never more than
   80, for which the check's name is cut further if need be. So no path in the store is more than
-  109 characters longer than that of the store. One that the system does not take all the same, as
+  109 characters longer than that of the store, and two more in a folder that is being pruned. One that the system does not take all the same, as
   Windows takes none of 260 or more unless long paths are switched on, is a file that could not be
   written: a `record` advisory names it and says how long its path is.
 - All three are UTF-8 with `\n` line endings on every platform. A check's output is decoded as
@@ -1012,7 +1012,8 @@ isolation, which `convoy gate` and `convoy_gate` refuse before the first check; 
 `false` for each. An `asset` removed after that refusal gives an entry of class `seal` whose `detail`
 begins with `isolation failed`.
 
-A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
+A named folder that is the workspace or lies inside it, that is not empty, that has the name of a
+pruned run ("Pruning the store" below), or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
 any other reason leaves no folder. The one exception is a gate that ends while it waits for its
 slot, or a firing of the hook that ends `busy`: its folder stays, with an empty `results.jsonl` and no
@@ -1066,45 +1067,55 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
 `config.toml`. Nothing calls it by itself.
 
 - **The limit** is 90 days where the file or the key is absent. The command says on stderr which limit
-  it used, and whether the file or the default gave it. With `"forever"` it deletes nothing.
+  it used, and whether the file or the default gave it. With `"forever"` every run stays.
 - **The age** of a run is that of the newest `ts` in its `results.jsonl`, else, as for lines of an
   earlier version or for none, that of the folder's own modification time.
-- **The oldest goes first**, by that age, and no newer run goes before one that cannot be deleted. Such a
-  folder is tried a few times within half a second, since another pruning may have it open for a moment.
-  Then the command ends there: it leaves every newer run too, and names the folder to look at. So a
-  command that stops anywhere leaves no older run without the newer ones, but for the run folders that it
-  passes over by the next two rules. Each folder is looked at again right before it is deleted, and one
-  that is no longer older than the limit is kept.
+- **No answer changes but to "never run".** What `convoy verify` answers from the store for a check on a
+  platform is the same after a pruning, or nothing is left that answers it. That holds wherever the
+  command stops, and by two rules, the next two. Ask `verify` before or after a pruning, not during one.
+- **A run goes whole or not at all.** Right before its turn a folder is looked at again, and one that is no
+  longer older than the limit is kept. Then its `envelope.json` is renamed to `envelope.json.tmp` and the
+  folder to `convoy-pruned-` with the same eight letters, or others where that name is taken. From there on
+  it is no run: no command of convoy reads it, and an earlier version, which reads every `.json` file in the
+  store, finds none. Its content is deleted after that. What cannot be deleted stays under that name, is
+  told with its path, and is deleted by the next pruning whatever its age and the limit. A folder that
+  cannot be renamed, as on Windows while a program has a file in it open or works in it, is tried a few times
+  within half a second and then stays as it was. A command that is killed between the two renames leaves a
+  run without an envelope, which answers nothing.
+- **What stays holds back the newer runs of its tree.** The runs go in the order in which they ended, and
+  none goes while something in the store stays that has an older result of the same tree: a run that could
+  not be renamed, one that the next two rules leave, a young one, a folder or a `.json` file of another name,
+  or what a link leads to. A file or folder that cannot be opened may have a result of any tree, so it holds
+  back every newer run, and every one when its age is not known either. The command names with each run
+  that it leaves so the folder that holds it back. A run without an envelope, or whose envelope names no
+  tree, answers nothing: it holds back no other and is not held back.
 - **A run folder** is one a gate made: it lies directly in the store, has the name `convoy-gate-` with
   eight letters, digits or `_` after it, and holds `results.jsonl` and nothing else than the files
   listed above. Whatever else is in the store stays, whatever its age: a file, a folder of another
   name, a run folder that holds another file, one with a line that cannot be read, so that its age is
   not known, and one that a gate is still writing, however old its last line. A folder that cannot be
-  read at all has no known age either. All these are passed over, and the newer runs go.
-- **An empty folder** of that name goes too once its modification time is older than the limit. It is what
-  is left when the content of a run folder could be deleted and the folder itself could not, as on
-  Windows while a program works in it: the command then says that its content is gone, and goes on. A younger
-  one stays, since a gate may be starting in it.
-- **What is passed over then answers alone.** `convoy verify` reads what the store holds. When an older
-  green is passed over, as for a foreign file in its folder, and the later red of the same tree is
-  deleted, the answer for that tree turns from `uncovered` to `covered`. Look at what the command says it
-  left before asking again.
-- **Two at once** do no harm: what the other one deletes is not told as left.
-- **Links and other accounts.** No link or junction is followed, nor is what it leads to touched: one
+  read at all has no known age either.
+- **An empty folder** of that name goes too once its modification time is older than the limit. A younger
+  one stays, since a gate may be starting in it. A gate that begins in an old one before it is renamed keeps
+  it, and one that comes later makes a new folder.
+- **One pruning at a time** works in a store. It holds the lock of `prune.lock` there, a file that is gone
+  when it ends, and another waits for it and says so. One that is killed gives the lock back.
+- **Links and other accounts.** Nothing behind a link or a junction is deleted or changed: one
   in the store stays, and so does a run folder of which a part is one. A folder or a part that belongs
   to another account, and neither to this one nor to the system's own, stays too.
 - **What refuses the whole command**, with nothing deleted: a store that is a link or a junction
-  itself, through which gates do record (name the folder it leads to), belongs to another account, is no folder or cannot be read;
-  a `config.toml` that cannot be used, as for a wrong limit or a misspelt key; and a per-user directory
+  itself, through which gates do record (name the folder it leads to), belongs to another account,
+  is no folder, or cannot be read or written; a `config.toml` that cannot be used, as for a wrong limit or a misspelt key; and a per-user directory
   that is not known, where that file may keep every run. A store that is not there yet is no fault.
 
 It prints `pruned`, and on stderr the limit and where it came from, each folder as soon as it is deleted
-or left, with the reason, so that a command that is stopped has told what is gone, and at the end how many
-run folders the limit keeps. Exit codes: `0`, also when nothing was old enough or something could not be deleted;
-`3` for a refusal. `--json` prints one object: `ok`, `outcome` (`pruned`, or `usage` with `error`),
+or left, with the reason, so that a command that is stopped has told what is gone, but for the one it was
+at, which the next one deletes and tells. At the end it says how many run folders the
+limit keeps. Exit codes: `0`, also when nothing was old enough or something could not be deleted; `3`
+for a refusal. `--json` prints one object: `ok`, `outcome` (`pruned`, or `usage` with `error`),
 `store`, `store_keep_days` (a number or `"forever"`), `removed` (the folders deleted, by absolute
-path, the oldest first), `kept` (how many run folders are within the limit), `left` (each `{path, reason}`) and
-`exit_code`.
+path, in the order they went), `kept` (how many run folders are within the limit), `left` (each
+`{path, reason}`) and `exit_code`. Each file and folder of the store is in one of the three.
 
 ## The class of a red
 
@@ -1214,9 +1225,12 @@ blocking entry that did not pass and `completed` with none. Apart from `results.
 another name is neither read nor reported.
 
 **The answer is of what `DIR` holds now.** A result that was deleted is not missed: where a later red is
-gone and an older green of the same tree stays, the tree is `covered`. `convoy store prune` deletes the
-oldest first and none before an older one that it cannot delete, but a run folder that it passes over, as
-for a foreign file in it, then answers for the tree alone ("Pruning the store" above).
+gone and an older green of the same tree stays, the tree is `covered`. `convoy store prune` takes care
+that this does not happen by it, in the store: it deletes no run while an older one of the same tree
+stays ("Pruning the store" above). A red that it deletes no longer stands beside a green of another
+platform, as a platform without results does not count. What lies in a folder that a pruning took out of
+the store and has yet to delete, `convoy-pruned-` and eight letters, digits or `_`, is neither read nor
+reported.
 
 In an envelope that counts, an entry is evidence for the check of the same `name` and `definition`, with
 two exceptions. Its command did not run (`duration_s` `null`), as after a failed pin. Or the check did

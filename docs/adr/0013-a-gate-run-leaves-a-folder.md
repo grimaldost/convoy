@@ -92,7 +92,11 @@ What goes is gone for good and may be the only copy of a failure, so the command
 used and whether the file or the default gave it, and with a wrong value there it deletes nothing.
 It answers the objection of this record, that a wrong rule for what is old destroys evidence: it takes a
 folder for a run only by its name and by all it holds, leaves everything else and one that is still being
-written, follows no link and says what it left.
+written, deletes nothing behind a link and says what it left. And it changes no answer of `convoy verify`
+([ADR-0015](0015-verify-answers-for-a-tree.md)) for a check on a platform but to "never run", wherever it is stopped. A run folder
+leaves the store in one step, by a name that no reader looks at, before anything in it is deleted, and no
+run goes while an older one of the same tree stays. So one folder that cannot go keeps the newer runs of
+its tree beyond the limit, and the command says which.
 
 **With `record = false` in `config.toml` a gate writes nothing, also not in a folder a caller named.** The
 account decides what its machine keeps, and a caller may not know that it did. So a named folder is not

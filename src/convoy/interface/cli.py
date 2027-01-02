@@ -985,7 +985,8 @@ def verify(
             help=(
                 'The folder with the recorded gates. Every .json file under it is read, at any '
                 'depth: the store, where gates and the hook record (~/.convoy/store by default), '
-                'the folders of --log-dir, or saved --json output. Keep it outside the repository '
+                'the folders of --log-dir, or saved --json output. What convoy store prune has yet '
+                'to delete is passed over. Keep it outside the repository '
                 'or where git ignores it: otherwise it is itself a change of the tree, and the '
                 'gate does not count. '
                 'Required.'
@@ -1642,16 +1643,19 @@ def store_prune(
 
     A run folder is one a gate made, by its name and by holding nothing else than a gate puts in
     one, or nothing at all. Its age is that of the newest line of its ``results.jsonl``, else that
-    of the folder. The oldest goes first, and stderr names each as soon as it is deleted. One that
-    cannot be deleted ends the work: the newer ones stay, and stderr names the one to look at.
-    Anything else in the store stays, as does a run a gate is still writing, one that holds another
-    file, or one with a part that is a link or belongs to another account, and stderr says why. No
-    link is followed. ``convoy verify`` then answers by what stayed: an older green that was left
-    stands alone once the later red is deleted.
+    of the folder. Anything else in the store stays, as does a run a gate is still writing, one that
+    holds another file, or one with a part that is a link or belongs to another account. Nothing
+    behind a link is deleted. Stderr names each folder as soon as it is deleted, or left and why.
+
+    No answer of ``convoy verify`` for a check on a platform changes but to never_run, wherever
+    this is stopped. A run folder is renamed to ``convoy-pruned-...``, which ``verify`` passes over,
+    before anything in it is deleted; what cannot be deleted then goes with the next pruning. And a
+    run that is old stays while an older one of the same tree does, or something that cannot be
+    read: stderr names what holds it back. A second pruning of the store waits for the first.
 
     Prints ``pruned``, also when nothing was old enough. Exit codes: 0, or 3 with nothing deleted:
     an unknown key or a wrong value in ``config.toml``, a folder of that file that is not known, or
-    a store that is a link or a junction, belongs to another account or cannot be read.
+    a store that is a link or a junction, belongs to another account or cannot be read or written.
     """
     try:
         done = prune(os.environ, say)

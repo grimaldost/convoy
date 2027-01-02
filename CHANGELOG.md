@@ -28,12 +28,14 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `store_keep_days` of `config.toml`, 90 days where the file or the key is absent; stderr says which
   limit it used and where that came from. It deletes only what has the name of a run folder and
   holds nothing but what a gate puts in one, or nothing at all, leaves a run that is still being
-  written, follows no link, begins with the oldest, and tells each folder as it deletes it, and what it
-  left and why. At one that it cannot delete it ends, and leaves the newer ones too. What it
-  leaves is what `convoy verify` then answers by. It prints `pruned`, also as `--json`
+  written, deletes nothing behind a link, and tells each folder as it deletes it, and what it left and
+  why. Wherever it stops, no answer of `convoy verify` for a check on a platform changes but to
+  `never_run`: a folder leaves the store in one step, under the name `convoy-pruned-…`, which `verify`
+  passes over and `--log-dir` refuses, before anything in it is deleted, and no run goes while an
+  older one of the same tree stays. A second pruning of the store waits for the first. It prints `pruned`, also as `--json`
   (`removed`, `kept`, `left`), and refuses with exit 3, deleting nothing, a store that is a link,
-  belongs to another account or cannot be read, and where the per-user directory, so the file, is
-  not known.
+  belongs to another account or cannot be read or written, and where the per-user directory, so the
+  file, is not known.
 - **(consumer-affecting) The hook records its gates (CONV-B108)**, in the store of the account, whole
   outputs and envelope like `convoy gate`, and prints nothing of it. Each line of the hook log that
   tells of a gate has `log_dir` and `run_id`, and its `advisories` say why there is no record. In a
