@@ -7,11 +7,15 @@ the test made.
 import asyncio
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
+import threading
 import time
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,11 +28,13 @@ from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
 import convoy.interface.mcp.server as srv
+from convoy.core.coverage import Question, cover
 from convoy.core.exit_codes import EXIT_BLOCKED, EXIT_OK, EXIT_USAGE
 from convoy.interface import gate_record, machine, verdict_store
 from convoy.interface.file_lock import open_file, release, try_lock
 from convoy.interface.hook import HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT, run_hook
 from convoy.interface.verdict_store import read_account
+from convoy.interface.verify_service import read_results, read_series
 
 _PY = Path(sys.executable).as_posix()
 
@@ -1191,28 +1197,6 @@ def test_a_folder_that_cannot_be_read_stays(aged: _Project) -> None:
     assert (hidden / 'envelope.json').is_file()
 
 
-def test_a_folder_that_could_not_be_deleted_is_told_and_keeps_its_lines(
-    aged: _Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    folder, other = _run(aged, 400), _run(aged, 401)
-    unlink = Path.unlink
-
-    def refused(path: Path, *arguments: Any, **options: Any) -> None:
-        if path == folder / 'envelope.json':
-            raise PermissionError(13, 'Permission denied', str(path))
-        unlink(path, *arguments, **options)
-
-    # Not ``undo``, which would take the home of the test away too, before something is pruned.
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, 'unlink', refused)
-        code, report, _ = _prune()
-    assert code == EXIT_OK
-    assert 'Permission denied' in _left(report)[folder.name]
-    assert report['removed'] == [str(other)]
-    assert (folder / 'results.jsonl').is_file(), 'the next pruning still knows it'
-    assert _prune()[1]['removed'] == [str(folder)]
-
-
 def test_prune_looks_where_gates_record(
     aged: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1238,19 +1222,20 @@ def test_prune_deletes_the_oldest_run_first(
     between = _named(_run(aged, 200), 'mmmmmmmm')
     delete = verdict_store._delete
 
-    def interrupted(folder: Path, *arguments: Any) -> None:
-        if not oldest.exists():
+    def interrupted(folder: Path) -> None:
+        if not between.exists():
             raise KeyboardInterrupt
-        delete(folder, *arguments)
+        delete(folder)
 
     with monkeypatch.context() as patched:
         patched.setattr(verdict_store, '_delete', interrupted)
         result = CliRunner().invoke(cli.app, ['store', 'prune', '--json'])
-    assert sorted(_store().iterdir()) == [newest, between]
+    aside = _pruned(between)
+    assert sorted(_store().iterdir()) == [newest, aside]
     assert result.exit_code != EXIT_OK
     assert result.stdout == ''
     assert f'deleted {oldest}' in result.stderr, 'what is gone for good was not told'
-    assert _prune()[1]['removed'] == [str(between), str(newest)]
+    assert _prune()[1]['removed'] == [str(aside), str(newest)]
 
 
 def test_an_interrupted_prune_turns_no_red_into_a_green(
@@ -1267,45 +1252,27 @@ def test_an_interrupted_prune_turns_no_red_into_a_green(
     _age(red, 100)
     delete = verdict_store._delete
 
-    def one(folder: Path, *arguments: Any) -> None:
-        delete(folder, *arguments)
+    def one(folder: Path) -> None:
+        delete(folder)
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patched:
         patched.setattr(verdict_store, '_delete', one)
         CliRunner().invoke(cli.app, ['store', 'prune'])
+    assert not green.exists()
     assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
 
 
-def test_an_emptied_folder_that_stays_is_told_so_and_goes_with_a_later_prune(
-    aged: _Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """As where another program works in the folder, which Windows then does not delete."""
-    folder = _run(aged, 400)
-    rmdir = Path.rmdir
-
-    def refused(path: Path) -> None:
-        if path == folder:
-            raise PermissionError(13, 'used by another process', str(path))
-        rmdir(path)
-
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, 'rmdir', refused)
-        _, report, _ = _prune()
-    assert report['removed'] == []
-    (reason,) = _left(report).values()
-    assert 'its content is gone' in reason
-    assert 'used by another process' in reason
-    assert list(folder.iterdir()) == []
-
-    _, report, _ = _prune()
-    assert (report['removed'], report['kept']) == ([], 0)
-    assert 'starting' in _left(report)[folder.name], 'it is younger than the limit'
+def test_an_empty_folder_goes_when_it_is_old_by_its_own_time(aged: _Project) -> None:
+    empty = _store() / 'convoy-gate-nolines0'
+    empty.mkdir(parents=True)
     for days, goes in ((9.9, False), (10.1, True)):
         then = time.time() - days * 86400
-        os.utime(folder, (then, then))
-        assert _prune()[1]['removed'] == ([str(folder)] if goes else [])
-    assert not folder.exists()
+        os.utime(empty, (then, then))
+        _, report, _ = _prune()
+        assert report['removed'] == ([str(empty)] if goes else [])
+        assert goes or 'starting' in _left(report)[empty.name]
+    assert not empty.exists()
 
 
 def test_an_empty_folder_stays_when_every_run_is_kept(aged: _Project) -> None:
@@ -1398,193 +1365,74 @@ def test_a_run_folder_whose_files_cannot_be_made_keeps_no_lock_file(
     assert list(_store().iterdir()) == ([folder] if named else [])
 
 
-@pytest.mark.parametrize('when', ['looked at', 'deleted', 'half deleted'])
-def test_what_another_prune_deletes_is_told_as_left_by_neither(
-    aged: _Project, monkeypatch: pytest.MonkeyPatch, when: str
+@pytest.mark.parametrize(
+    ('function', 'name'),
+    [
+        ('replace', 'envelope.json'),
+        ('rename', 'convoy-gate-named123'),
+        ('unlink', 'results.jsonl'),
+        ('rmdir', 'convoy-pruned-named123'),
+    ],
+)
+def test_what_is_refused_for_a_moment_is_tried_again(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch, function: str, name: str
 ) -> None:
-    """The other one runs whole at that moment of the first."""
-    old = {str(_run(aged, days)) for days in (400, 401, 402)}
-    at = '_last_written' if when == 'looked at' else '_delete'
-    real = getattr(verdict_store, at)
-    others: list[verdict_store.Pruned] = []
-
-    def meets_the_other(folder: Path, *arguments: Any) -> Any:
-        if not others:
-            monkeypatch.setattr(verdict_store, at, real)
-            if when == 'half deleted':
-                # The other one is at this folder too, and had begun with it.
-                (folder / 'envelope.json').unlink()
-            others.append(verdict_store.prune(os.environ))
-        return real(folder, *arguments)
-
-    monkeypatch.setattr(verdict_store, at, meets_the_other)
-    _, report, stderr = _prune()
-    assert {str(path) for path in others[0].removed} == old
-    assert others[0].left == ()
-    assert (report['removed'], report['left'], report['kept']) == ([], [], 0)
-    assert 'left ' not in stderr
-    assert list(_store().iterdir()) == []
-
-
-def test_a_folder_that_another_prune_has_open_for_a_moment_is_tried_again(
-    aged: _Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Windows deletes no file that somebody reads, and the other one reads the lines."""
-    folder = _run(aged, 400)
-    unlink = Path.unlink
-    refusals = [PermissionError(13, 'used by another process')]
-
-    def busy_once(path: Path, *arguments: Any, **options: Any) -> None:
-        if path == folder / 'results.jsonl' and refusals:
-            raise refusals.pop()
-        unlink(path, *arguments, **options)
-
+    """Of a run without a time of its own, whose folder the first try changes."""
+    folder = _named(_run(aged), 'named123')
+    (folder / 'results.jsonl').write_bytes(b'')
+    os.utime(folder, (0, 0))
     with monkeypatch.context() as patched:
-        patched.setattr(Path, 'unlink', busy_once)
+        refused = _refuse(patched, function, lambda path: path.name == name, times=1)
         _, report, _ = _prune()
-    assert not refusals
-    assert (report['removed'], report['left']) == ([str(folder)], [])
-
-
-def test_a_fresh_run_in_an_old_empty_folder_is_kept(
-    aged: _Project, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A gate was given the folder after the pruning had looked at it, and ended before its turn."""
-    older = _run(aged, 400)
-    empty = _store() / 'convoy-gate-named123'
-    empty.mkdir()
-    then = time.time() - 20 * 86400
-    os.utime(empty, (then, then))
-    delete = verdict_store._delete
-
-    def meets_a_gate(folder: Path, *arguments: Any) -> None:
-        if folder == older:
-            assert aged.gate('--log-dir', empty)[0] == EXIT_OK
-        delete(folder, *arguments)
-
-    monkeypatch.setattr(verdict_store, '_delete', meets_a_gate)
-    _, report, _ = _prune()
-    assert (report['removed'], report['kept'], report['left']) == ([str(older)], 1, [])
-    assert (empty / 'envelope.json').is_file()
+    assert len(refused) == 1
+    assert (report['removed'], report['left'], report['kept']) == ([str(folder)], [], 0)
 
 
 def test_a_fresh_run_that_takes_the_place_of_an_old_one_before_a_retry_is_kept(
     aged: _Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = _run(aged, 400)
-    unlink, sleep = Path.unlink, time.sleep
-    refusals = [PermissionError(13, 'used by another process')]
-
-    def busy_once(path: Path, *arguments: Any, **options: Any) -> None:
-        if path == folder / 'envelope.json' and refusals:
-            monkeypatch.setattr(time, 'sleep', replaced)
-            raise refusals.pop()
-        unlink(path, *arguments, **options)
+    sleep = time.sleep
 
     def replaced(seconds: float) -> None:
         monkeypatch.setattr(time, 'sleep', sleep)
         shutil.rmtree(folder)
         assert aged.gate('--log-dir', folder)[0] == EXIT_OK
 
-    monkeypatch.setattr(Path, 'unlink', busy_once)
-    _, report, _ = _prune()
-    assert not refusals
+    with monkeypatch.context() as patched:
+        _refuse(patched, 'rename', lambda path: path == folder, times=1)
+        monkeypatch.setattr(time, 'sleep', replaced)
+        _, report, _ = _prune()
     assert (report['removed'], report['kept'], report['left']) == ([], 1, [])
     assert (folder / 'envelope.json').is_file()
 
 
-@pytest.mark.parametrize('part', ['envelope.json', 'results.jsonl', '.'])
-def test_a_retry_takes_no_folder_for_fresh_since_the_pruning_changed_it(
-    aged: _Project, monkeypatch: pytest.MonkeyPatch, part: str
-) -> None:
-    """The age of these is the time of the folder, which the first deletions in it set anew."""
-    folder = _run(aged)
-    (folder / 'results.jsonl').write_bytes(b'')
-    then = time.time() - 400 * 86400
-    os.utime(folder, (then, then))
-    refusals = [PermissionError(13, 'used by another process')]
-
-    def once(real: Any) -> Any:
-        def act(path: Path, *arguments: Any, **options: Any) -> None:
-            if path == folder / part and refusals:
-                raise refusals.pop()
-            real(path, *arguments, **options)
-
-        return act
-
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, 'unlink', once(Path.unlink))
-        patched.setattr(Path, 'rmdir', once(Path.rmdir))
-        _, report, _ = _prune()
-    assert not refusals
-    assert (report['removed'], report['left'], report['kept']) == ([str(folder)], [], 0)
-
-
-def _refuse_to_delete(patched: pytest.MonkeyPatch, method: str, refused: Path) -> None:
-    real = getattr(Path, method)
-
-    def act(path: Path, *arguments: Any, **options: Any) -> None:
-        if path == refused:
-            raise PermissionError(13, 'Permission denied', str(path))
-        real(path, *arguments, **options)
-
-    patched.setattr(Path, method, act)
-
-
-def test_no_newer_run_goes_before_one_that_cannot_be_deleted(
-    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mark = tmp_path / 'mark'
-    project.check('ok', f'import os, sys\nsys.exit(os.path.exists({str(mark)!r}))')
-    _commit(project.workspace)
-    oldest, green = (Path(project.gate()[1]['log_dir']) for _ in range(2))
-    mark.touch()
-    red = Path(project.gate()[1]['log_dir'])
-    for folder, days in ((oldest, 102), (green, 101), (red, 100)):
-        _age(folder, days)
-    with monkeypatch.context() as patched:
-        _refuse_to_delete(patched, 'unlink', green / 'envelope.json')
-        code, report, stderr = _prune()
-    assert (code, report['removed'], report['kept']) == (EXIT_OK, [str(oldest)], 0)
-    left = _left(report)
-    assert sorted(left) == sorted([green.name, red.name])
-    assert 'Permission denied' in left[green.name]
-    assert green.name in left[red.name], 'the folder to look at'
-    told = [stderr.index(f'{did}') for did in (f'deleted {oldest}', f'left {green}', f'left {red}')]
-    assert told == sorted(told)
-    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
-    assert _prune()[1]['removed'] == [str(green), str(red)]
-
-
-@pytest.mark.parametrize('why', ['foreign', 'emptied', 'running'])
-def test_a_folder_that_holds_up_no_newer_run_is_left_alone(
+@pytest.mark.parametrize('why', ['foreign', 'running'])
+def test_a_folder_that_stays_and_names_no_tree_holds_back_no_run(
     aged: _Project, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
-    """One that stays by what it holds, and one without a result that could answer for a tree."""
+    """Also when it became so after the pruning had looked at it."""
     oldest, folder, newest = _run(aged, 402), _run(aged, 401), _run(aged, 400)
     locks: list[int] = []
     delete = verdict_store._delete
 
-    def meets(other: Path, *arguments: Any) -> None:
-        if other == oldest and why == 'foreign':
+    def meets(other: Path) -> None:
+        if other == _pruned(oldest) and why == 'foreign':
             (folder / 'note.txt').touch()
-        if other == oldest and why == 'running':
+        elif other == _pruned(oldest):
             locks.append(gate_record._mark_running(folder))
-        delete(other, *arguments)
+        delete(other)
 
     try:
         with monkeypatch.context() as patched:
             patched.setattr(verdict_store, '_delete', meets)
-            if why == 'emptied':
-                _refuse_to_delete(patched, 'rmdir', folder)
             _, report, _ = _prune()
     finally:
         for lock in locks:
             release(lock)
     assert report['removed'] == [str(oldest), str(newest)]
-    reason = {'foreign': 'note.txt', 'emptied': 'its content is gone', 'running': 'still'}[why]
     assert list(_left(report)) == [folder.name]
-    assert reason in _left(report)[folder.name]
+    assert {'foreign': 'note.txt', 'running': 'still'}[why] in _left(report)[folder.name]
 
 
 def test_an_interrupted_prune_has_told_what_it_left(
@@ -1609,6 +1457,569 @@ def test_an_interrupted_prune_has_told_what_it_left(
         patched.setattr(verdict_store, '_delete', interrupted)
         result = CliRunner().invoke(cli.app, ['store', 'prune'])
     assert result.exit_code != EXIT_OK
-    assert newest.is_dir()
+    assert _pruned(newest).is_dir()
     assert f"left {foreign}: it holds 'note.txt'" in result.stderr
     assert f"left {late}: it holds 'late.txt'" in result.stderr
+
+
+def _refuse(
+    patched: pytest.MonkeyPatch, function: str, which: Callable[[Path], bool], times: int = 10**6
+) -> list[Path]:
+    """Let ``os.<function>`` fail for the paths *which* picks, that often; the paths refused."""
+    real, refused = getattr(os, function), []
+
+    def act(path: Any, *arguments: Any, **options: Any) -> Any:
+        if which(Path(path)) and len(refused) < times:
+            refused.append(Path(path))
+            raise PermissionError(13, 'used by another process', str(path))
+        return real(path, *arguments, **options)
+
+    patched.setattr(os, function, act)
+    return refused
+
+
+@pytest.fixture
+def judged(project: _Project, tmp_path: Path) -> Callable[..., Path]:
+    """Makes a run on the one tree of a repository, green or red, that ended *days* ago."""
+    mark = tmp_path / 'mark'
+    project.check('ok', f'import os, sys\nsys.exit(os.path.exists({str(mark)!r}))')
+    _config('store_keep_days = 10\n')
+    _commit(project.workspace)
+
+    def run(days: float, *, red: bool = False, lines: bool = True) -> Path:
+        mark.touch() if red else mark.unlink(missing_ok=True)
+        folder = Path(project.gate()[1]['log_dir'])
+        _end(folder, time.time() - days * 86400, lines=lines)
+        return folder
+
+    return run
+
+
+def _end(folder: Path, then: float, *, lines: bool = True, last_line: float = 0) -> None:
+    """Let the run of *folder* have ended at *then*, and its last line, if any, that much before."""
+    envelope = folder / 'envelope.json'
+    told = json.loads(envelope.read_text(encoding='utf-8'))
+    told['finished_at'] = datetime.fromtimestamp(then, UTC).isoformat()
+    envelope.write_text(json.dumps(told), encoding='utf-8')
+    if lines:
+        _age(folder, (time.time() - then + last_line) / 86400)
+    else:
+        (folder / 'results.jsonl').write_bytes(b'')
+    os.utime(folder, (then - last_line, then - last_line))
+
+
+def _pruned(run: Path) -> Path:
+    return run.with_name(run.name.replace('convoy-gate-', 'convoy-pruned-'))
+
+
+def _adds_up(report: dict[str, Any], entries: int) -> None:
+    assert len(report['removed']) + report['kept'] + len(report['left']) == entries
+
+
+@pytest.mark.parametrize('stuck', ['checks/01-ok.log', 'envelope.json.tmp', 'results.jsonl', '.'])
+def test_what_cannot_be_deleted_is_no_run_any_more_and_goes_with_the_next_prune(
+    project: _Project, judged: Callable[..., Path], monkeypatch: pytest.MonkeyPatch, stuck: str
+) -> None:
+    """The green has no time of its own and a folder that was changed just now."""
+    green, red = judged(101, lines=False), judged(100, red=True)
+    aside = _pruned(green)
+    with monkeypatch.context() as patched:
+        _refuse(patched, 'rmdir' if stuck == '.' else 'unlink', lambda path: path == aside / stuck)
+        _, report, stderr = _prune()
+    assert (report['removed'], report['kept']) == ([str(red)], 0)
+    _adds_up(report, 2)
+    assert list(_left(report)) == [aside.name]
+    for said in (green.name, 'used by another process'):
+        assert said in _left(report)[aside.name]
+    assert f'left {aside}' in stderr
+    assert list(_store().iterdir()) == [aside]
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'never_run'})
+
+    _, report, _ = _prune()
+    assert (report['removed'], report['kept'], report['left']) == ([str(aside)], 0, [])
+    assert list(_store().iterdir()) == []
+
+
+@pytest.mark.parametrize('lines', [True, False])
+def test_a_run_that_cannot_leave_the_store_is_whole_and_holds_back_the_newer_ones_of_its_tree(
+    project: _Project,
+    judged: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    lines: bool,
+) -> None:
+    oldest, green, red = judged(102), judged(101, lines=lines), judged(100, red=True)
+    (project.workspace / 'more.txt').touch()
+    _git(project.workspace, 'add', '.')
+    _git(project.workspace, 'commit', '-q', '-m', 'more')
+    other = judged(99)
+    _git(project.workspace, 'checkout', '-q', 'HEAD~')
+    before = {path: path.read_bytes() for path in green.rglob('*') if path.is_file()}
+    with monkeypatch.context() as patched:
+        refused = _refuse(patched, 'rename', lambda path: path == green)
+        for _ in range(2):
+            _, report, stderr = _prune()
+            assert 1 < len(refused) < 20
+            refused.clear()
+            assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+            assert {
+                path: path.read_bytes() for path in green.rglob('*') if path.is_file()
+            } == before
+            left = _left(report)
+            assert sorted(left) == sorted([green.name, red.name])
+            assert 'used by another process' in left[green.name]
+            assert f'held back by {green.name}' in left[red.name]
+            assert stderr.index(f'left {green}') < stderr.index(f'left {red}')
+    _adds_up(report, 2)
+    assert not oldest.exists()
+    assert not other.exists(), 'a run of another tree was held back'
+    _, report, _ = _prune()
+    assert report['removed'] == [str(green), str(red)]
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='POSIX renames a folder with an open file')
+@pytest.mark.parametrize('part', ['envelope.json', 'results.jsonl', 'checks/01-ok.log'])
+def test_a_file_that_somebody_has_open_keeps_the_run_whole(
+    project: _Project, judged: Callable[..., Path], part: str
+) -> None:
+    green, red = judged(101, lines=False), judged(100, red=True)
+    with (green / part).open('rb'):
+        for _ in range(2):
+            _, report, _ = _prune()
+            assert sorted(_left(report)) == sorted([green.name, red.name])
+            assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+    assert sorted(path.name for path in green.iterdir()) == [
+        'checks',
+        'envelope.json',
+        'results.jsonl',
+    ]
+    assert _prune()[1]['removed'] == [str(green), str(red)]
+
+
+@pytest.mark.parametrize(
+    'why', ['foreign', 'link', 'account', 'age', 'running', 'young', 'named', 'file', 'outside']
+)
+def test_whatever_verify_reads_and_stays_holds_back_the_newer_runs_of_its_tree(
+    project: _Project,
+    judged: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    why: str,
+) -> None:
+    green, red = judged(101), judged(100, red=True)
+    store, locks = _store(), []
+    if why == 'foreign':
+        (green / 'note.txt').touch()
+    elif why == 'link':
+        (green / 'checks' / '01-ok.log').unlink()
+        _link(green / 'checks' / '01-ok.log', tmp_path)
+    elif why == 'age':
+        (green / 'results.jsonl').write_text('{"ts": "yesterday"}\n', encoding='utf-8')
+    elif why == 'running':
+        locks.append(gate_record._mark_running(green))
+    elif why == 'young':
+        # Its clock was set back since: its last line is young, and its end is not.
+        _age(green, 1)
+    elif why == 'named':
+        green = green.rename(store / 'my-run')
+    elif why == 'file':
+        saved = (green / 'envelope.json').rename(store / 'saved.json')
+        shutil.rmtree(green)
+        green = saved
+    elif why == 'outside':
+        target = green.rename(tmp_path / 'elsewhere')
+        green = store / 'convoy-gate-alink000'
+        _link(green, target)
+    fault_of = machine.fault_of
+    if why == 'account':
+        monkeypatch.setattr(
+            verdict_store,
+            'fault_of',
+            lambda path, kind: (
+                'belongs to another account' if path.parent == green else fault_of(path, kind)
+            ),
+        )
+    try:
+        _, report, stderr = _prune()
+    finally:
+        for lock in locks:
+            release(lock)
+    assert (report['removed'], report['kept']) == ([], int(why == 'young'))
+    _adds_up(report, 2)
+    assert f'held back by {green.name}' in _left(report)[red.name]
+    assert f'left {red}: it is held back by {green.name}' in stderr
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+
+
+def test_what_cannot_be_read_holds_back_every_run_that_names_a_tree(
+    judged: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unfinished, run = judged(102), judged(100)
+    (unfinished / 'envelope.json').unlink()
+    strange = _store() / 'strange'
+    strange.mkdir()
+    scandir = os.scandir
+
+    def shut(path: Any = '.') -> Any:
+        if Path(path) == strange:
+            raise PermissionError(13, 'Permission denied', str(path))
+        return scandir(path)
+
+    monkeypatch.setattr(os, 'scandir', shut)
+    _, report, _ = _prune()
+    assert report['removed'] == [str(unfinished)], 'it answers for no tree'
+    assert 'held back by strange' in _left(report)[run.name]
+    assert 'cannot be read' in _left(report)[run.name]
+
+
+def test_a_link_to_a_run_of_the_same_store_holds_nothing_back(judged: Callable[..., Path]) -> None:
+    run = judged(100)
+    _link(_store() / 'latest', run)
+    _link(_store() / 'all', _store())
+    assert _prune()[1]['removed'] == [str(run)]
+
+
+def test_the_runs_of_a_tree_go_in_the_order_in_which_they_ended(
+    project: _Project, judged: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two gates at once: the red one ended last, and the green one had the last line."""
+    green, red = judged(100), judged(100, red=True)
+    now = time.time()
+    _end(green, now - 100 * 86400, last_line=1)
+    _end(red, now - 100 * 86400 + 5, last_line=60)
+    delete = verdict_store._delete
+
+    def one(folder: Path) -> None:
+        delete(folder)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(verdict_store, '_delete', one)
+        CliRunner().invoke(cli.app, ['store', 'prune'])
+    assert not green.exists()
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+
+
+def test_a_name_that_is_taken_gives_way_to_a_new_one(judged: Callable[..., Path]) -> None:
+    run = judged(100)
+    taken = _pruned(run)
+    taken.mkdir()
+    (taken / 'note.txt').touch()
+    _, report, _ = _prune()
+    assert report['removed'] == [str(run)]
+    assert list(_left(report)) == [taken.name]
+    assert 'note.txt' in _left(report)[taken.name]
+    assert list(_store().iterdir()) == [taken]
+    _adds_up(report, 2)
+
+
+@pytest.mark.parametrize('when', ['before', 'after'])
+@pytest.mark.parametrize('how', ['whole', 'running'])
+def test_a_gate_that_begins_in_an_old_empty_folder_keeps_it(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch, when: str, how: str
+) -> None:
+    """After the pruning had looked at it, and before or after it took the folder away."""
+    empty = _store() / 'convoy-gate-named123'
+    empty.mkdir(parents=True)
+    os.utime(empty, (0, 0))
+    set_aside, locks = verdict_store._set_aside, []
+
+    def begins(folder: Path) -> None:
+        if how == 'whole':
+            assert aged.gate('--log-dir', empty)[0] == EXIT_OK
+        else:
+            locks.append(gate_record._begin(folder))
+
+    def meets(folder: Path) -> Path:
+        monkeypatch.setattr(verdict_store, '_set_aside', set_aside)
+        if when == 'before':
+            begins(folder)
+            return set_aside(folder)
+        aside = set_aside(folder)
+        begins(aside)
+        return aside
+
+    monkeypatch.setattr(verdict_store, '_set_aside', meets)
+    try:
+        _, report, _ = _prune()
+    finally:
+        for lock in locks:
+            release(lock)
+    _adds_up(report, 1)
+    if sys.platform == 'win32' and (when, how) == ('after', 'running'):
+        # No gate knows the folder by that name. If one did, its open file would hold it there.
+        assert 'its name back' in _left(report)[empty.name]
+        return
+    assert (empty / 'results.jsonl').is_file()
+    if (when, how) == ('after', 'whole'):
+        # The gate found no folder of that name any more, and made one.
+        assert (report['removed'], report['left']) == ([str(empty)], [])
+    elif how == 'whole':
+        assert (report['removed'], report['kept'], report['left']) == ([], 1, [])
+    else:
+        assert 'still' in _left(report)[empty.name]
+    assert list(_store().iterdir()) == [empty]
+
+
+_SLOW_PRUNE = """
+import os, sys, time
+from convoy.interface import cli
+unlink = os.unlink
+def slow(path, *arguments, **options):
+    if 'convoy-pruned-' in str(path):
+        time.sleep(0.2)
+    unlink(path, *arguments, **options)
+os.unlink = slow
+print('ready', file=sys.stderr, flush=True)
+sys.stdin.readline()
+sys.argv[1:] = ['store', 'prune', '--json']
+cli.app()
+"""
+
+
+def test_two_prunes_at_once_tell_each_folder_once_and_none_as_left(aged: _Project) -> None:
+    """Each folder takes longer to delete than anything is tried again."""
+    old = {str(_run(aged, days)) for days in (400, 401, 402)}
+    for folder in old:
+        for number in range(2, 5):
+            Path(folder, 'checks', f'{number:02d}-ok.log').touch()
+    prunes = [
+        subprocess.Popen(
+            [sys.executable, '-c', _SLOW_PRUNE],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for _ in range(2)
+    ]
+    try:
+        for each in prunes:
+            assert each.stderr is not None
+            assert each.stderr.readline().strip() == b'ready'
+        for each in prunes:
+            assert each.stdin is not None
+            each.stdin.write(b'\n')
+            each.stdin.flush()
+        told = [each.communicate(timeout=HANG_GUARD_SECONDS) for each in prunes]
+    finally:
+        for each in prunes:
+            each.kill()
+            each.wait(HANG_GUARD_SECONDS)
+    reports = [json.loads(out) for out, _ in told]
+    assert sorted(path for report in reports for path in report['removed']) == sorted(old)
+    assert [(report['left'], report['kept']) for report in reports] == [([], 0)] * 2
+    assert b'another pruning is at work' in told[0][1] + told[1][1]
+    assert list(_store().iterdir()) == []
+
+
+@pytest.mark.parametrize('name', ['envelope.json', 'envelope.json.tmp'])
+def test_nobody_reads_a_folder_that_was_pruned(
+    project: _Project, judged: Callable[..., Path], name: str
+) -> None:
+    run = judged(1, red=True)
+    aside = run.rename(_pruned(run))
+    (aside / 'envelope.json').rename(aside / name)
+    asked = ['verify', str(project.file), '-w', str(project.workspace), '--json', '--results']
+    for place in (_store(), _store().parent, aside):
+        report = json.loads(CliRunner().invoke(cli.app, [*asked, str(place)]).stdout)
+        assert report['checks'][0]['state'] == 'never_run'
+        assert report['left_aside'] == []
+    code, told = project.gate('--log-dir', _store() / 'convoy-pruned-named123')
+    assert (code, told['outcome']) == (EXIT_USAGE, 'usage')
+    assert 'convoy-pruned-named123' in told['error']
+
+
+class _Killed(BaseException):
+    """What ends a pruning that is killed."""
+
+
+class _Steps:
+    """Every change of the files that ``os`` makes, in this process. It can end at one of them."""
+
+    _CHANGES = ('rename', 'replace', 'unlink', 'rmdir', 'utime')
+
+    def __init__(self, patched: pytest.MonkeyPatch) -> None:
+        self._left = threading.local()
+        # A function of ``os`` and the last part of the path that it is refused for.
+        self.refused: set[tuple[str, str]] = set()
+        for name in self._CHANGES:
+            patched.setattr(os, name, self._step(name, getattr(os, name)))
+
+    def _step(self, name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        def act(path: Any, *arguments: Any, **options: Any) -> Any:
+            left = getattr(self._left, 'steps', None)
+            if left == 0:
+                raise _Killed  # And at each later one: nothing tidies up after a kill.
+            if (name, Path(path).name) in self.refused:
+                raise PermissionError(13, 'used by another process', str(path))
+            if left is not None:
+                self._left.steps = left - 1
+            return real(path, *arguments, **options)
+
+        return act
+
+    def prune(self, stop_after: int | None = None) -> bool:
+        """Prune, and let it be killed after that many steps; whether it was."""
+        self._left.steps = stop_after
+        try:
+            verdict_store.prune(os.environ)
+        except _Killed:
+            return True
+        finally:
+            self._left.steps = None
+        return False
+
+
+def _as_0_21_reads(store: Path) -> set[str]:
+    """What ``convoy verify --results`` of version 0.21 reads: in any folder, whatever its name."""
+    return {path.parent.name for path in store.rglob('*.json', recurse_symlinks=True)}
+
+
+def test_a_prune_that_is_killed_anywhere_leaves_nothing_that_counts_but_whole_runs(
+    project: _Project,
+    judged: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nor for a convoy of an earlier version that reads the same store."""
+    green, red = judged(101, lines=False), judged(100, red=True)
+    shutil.copytree(_store(), tmp_path / 'copy')
+    monkeypatch.setattr(verdict_store, '_BETWEEN_TRIES_SECONDS', 0)
+    steps = _Steps(monkeypatch)
+    for stop in range(100):
+        killed = steps.prune(stop)
+        whole = {run.name for run in (green, red) if (run / 'envelope.json').is_file()}
+        assert _as_0_21_reads(_store()) == whole
+        assert whole in ({green.name, red.name}, {red.name}, set())
+        assert _verified(project)[1] == {'ok': 'red' if whole else 'never_run'}
+        steps.prune()
+        assert _as_0_21_reads(_store()) == set(), 'half a run passes for a young one'
+        if not killed:
+            break
+        shutil.rmtree(_store())
+        shutil.copytree(tmp_path / 'copy', _store())
+    assert 10 < stop < 99
+
+
+# --- the promise, at random ---------------------------------------------------------------
+
+_ROUNDS = 30
+_TREES = ('1' * 40, '2' * 40, '3' * 40)
+_OBSTACLES = ('note', 'link', 'line', 'locked', 'rename', 'log', 'folder', 'account', 'shut')
+
+
+def test_no_prune_changes_an_answer_but_to_never_run(
+    project: _Project,
+    judged: Callable[..., Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runs, obstacles and the steps at which a pruning is killed, at random.
+
+    The answers are those of the code that ``convoy verify`` decides by. The promise does not
+    depend on how that code decides between a green and a red of one tree: when its rule changes,
+    this test has to go on holding as it is, and the order of the pruning is what gives way.
+    """
+    chance = random.Random(20270102)
+    patterns = [judged(1, red=red).rename(tmp_path / f'red-{red}') for red in (False, True)]
+    spec = read_series(project.file, project.workspace, os.environ).spec
+    store, limit = _store(), 10 * 86400
+    fault_of, read_bytes = machine.fault_of, Path.read_bytes
+    strange: dict[str, str] = {}
+    pruning = False
+    seen: Counter[str] = Counter()
+    steps = _Steps(monkeypatch)
+
+    def fault(path: Path, kind: str) -> str | None:
+        if strange.get(path.parent.name) == 'account':
+            return 'belongs to another account'
+        return fault_of(path, kind)
+
+    def read(path: Path) -> bytes:
+        if pruning and path.name == 'envelope.json' and strange.get(path.parent.name) == 'shut':
+            raise PermissionError(13, 'Permission denied', str(path))
+        return read_bytes(path)
+
+    monkeypatch.setattr(verdict_store, '_BETWEEN_TRIES_SECONDS', 0)
+    monkeypatch.setattr(verdict_store, 'fault_of', fault)
+    monkeypatch.setattr(Path, 'read_bytes', read)
+
+    def recorded(tree: str) -> tuple[str, set[str]]:
+        """The answer for *tree*, and the folders it is taken from."""
+        gates, aside = read_results(store, Question(spec.id, tree))
+        (check,) = cover(spec.checks, gates, tree, (), aside).checks
+        return check.state, {gate.source.split('/')[0] for gate in gates}
+
+    def make(now: float) -> tuple[float, bool, str, Path]:
+        """A run of any tree: its end, whether it is young, its tree and its folder."""
+        folder = store / f'convoy-gate-{chance.getrandbits(32):08x}'
+        shutil.copytree(chance.choice(patterns), folder)
+        envelope, tree = folder / 'envelope.json', chance.choice(_TREES)
+        told = json.loads(envelope.read_text(encoding='utf-8'))
+        envelope.write_text(json.dumps({**told, 'tree': tree}), encoding='utf-8')
+        ended, last_line = now - chance.uniform(0.7, 1.6) * limit, chance.uniform(0, limit / 5)
+        _end(folder, ended, lines=chance.random() < 0.5, last_line=last_line)
+        return ended, ended - last_line >= now - limit, tree, folder
+
+    def obstruct(folder: Path, what: str) -> None:
+        strange[folder.name] = what
+        seen[what] += 1
+        if what == 'note':
+            (folder / 'note.txt').touch()
+        elif what == 'link':
+            _link(folder / 'checks' / '02-ok.log', tmp_path)
+        elif what == 'line':
+            (folder / 'results.jsonl').write_text('[]\n', encoding='utf-8')
+        elif what == 'locked':
+            locks.append(gate_record._mark_running(folder))
+        elif what == 'rename':
+            steps.refused.add(('rename', folder.name))
+        elif what == 'folder':
+            steps.refused.add(('rmdir', _pruned(folder).name))
+        elif what == 'log':
+            steps.refused.add(('unlink', '01-ok.log'))
+
+    for _ in range(_ROUNDS):
+        shutil.rmtree(store)
+        store.mkdir()
+        locks: list[int] = []
+        now = time.time()
+        made = [make(now) for _ in range(9)]
+        for *_, folder in chance.sample(made, 2):
+            obstruct(folder, chance.choice(_OBSTACLES))
+        last = {tree: recorded(tree)[0] for tree in _TREES}
+        for how in chance.choices(['killed', 'killed twice', 'two at once', 'whole'], k=3):
+            seen[how] += 1
+            pruning = True
+            if how == 'two at once':
+                # The one that goes first may be killed while the other waits.
+                with ThreadPoolExecutor(2) as both:
+                    list(both.map(steps.prune, (chance.randrange(30), None)))
+            elif how == 'whole':
+                steps.prune()
+            else:
+                for _ in range(1 + (how == 'killed twice')):
+                    steps.prune(chance.randrange(30))
+            pruning = False
+            for tree, before in last.items():
+                state, _ = recorded(tree)
+                assert state in (before, 'never_run'), (how, tree, strange)
+                seen[f'{before} to {state}'] += 1
+                last[tree] = state
+        for lock in locks:
+            release(lock)
+        odd = {tree for *_, tree, folder in made if folder.name in strange}
+        strange.clear()
+        steps.refused.clear()
+        steps.prune()
+        assert not list(store.glob('convoy-pruned-*'))
+        for tree in {*_TREES} - odd:
+            # What is young stays, and what ended after it: no run that lost a part passes for one.
+            runs = sorted(run for run in made if run[2] == tree)
+            first = next((at for at, run in enumerate(runs) if run[1]), len(runs))
+            assert recorded(tree)[1] == {run[3].name for run in runs[first:]}
+            seen['whole trees'] += 1
+    for each in (*_OBSTACLES, 'killed twice', 'two at once', 'whole trees'):
+        assert seen[each], seen
+    for state in ('red', 'green'):
+        assert seen[f'{state} to {state}'] > 20, seen
+        assert seen[f'{state} to never_run'] > 2, seen
