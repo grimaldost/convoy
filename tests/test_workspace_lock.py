@@ -4,10 +4,12 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from clocks import LockClock, script_the_lock_clock
+from pipes import needs_named_pipes, put_a_pipe, without_waiting
 
 from convoy.interface.workspace_lock import (
     JudgeBusyError,
@@ -307,3 +309,99 @@ def test_the_run_lock_is_released_while_a_reader_has_it_open(
     reader.close()
 
     assert not lock_path(ws).exists()
+
+
+# --- what another put in the place of a lock file ------------------------------------------
+
+
+@needs_named_pipes
+def test_a_pipe_in_the_place_of_a_lock_names_no_owner(tmp_path: Path) -> None:
+    ws = tmp_path / 'ws'
+    (ws / '.git').mkdir(parents=True)
+    put_a_pipe(lock_path(ws))
+
+    assert without_waiting(lambda: lock_owner_pid(ws)) is None
+
+
+def _take(path: Path, wait_seconds: float) -> str:
+    """The pid in *path* once the judge lock is taken there."""
+    with judge_lock(path, wait_seconds=wait_seconds, poll_seconds=1.0):
+        return path.read_text(encoding='utf-8')
+
+
+@needs_named_pipes
+def test_a_pipe_in_the_place_of_the_judge_lock_is_removed_once_it_has_aged(tmp_path: Path) -> None:
+    """The rule of a lock that names no pid: nobody's once it is some seconds old."""
+    path = put_a_pipe(tmp_path / 'judge.lock')
+    _age(path, 3600)
+
+    assert without_waiting(lambda: _take(path, 0)) == str(os.getpid())
+
+
+def _put_a_link_to_nothing(path: Path) -> None:
+    path.symlink_to(path.parent / 'absent')
+
+
+@pytest.mark.parametrize(
+    ('put', 'waited'), [(Path.mkdir, 0), (put_a_pipe, 600), (_put_a_link_to_nothing, 600)]
+)
+def test_what_is_no_lock_file_is_named_and_not_taken_for_a_holder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    put: Callable[[Path], object],
+    waited: float,
+) -> None:
+    """A folder is never removed, so nothing is waited for."""
+    path = tmp_path / 'judge.lock'
+    try:
+        put(path)
+    except OSError:
+        pytest.skip('this account may make no links')
+    if not os.path.lexists(path):
+        pytest.skip('this system has no named pipes')
+    clock = script_the_lock_clock(monkeypatch)
+    # As old as when it was put there, so that what can be removed stays too young for it.
+    clock.wall = lambda: path.lstat().st_mtime
+
+    with pytest.raises(OSError, match='not a regular file.*by hand') as refused:
+        without_waiting(lambda: _take(path, 600))
+
+    assert clock.now == waited
+    assert refused.value.filename == str(path)
+
+
+def test_a_link_to_nothing_in_the_place_of_the_lock_is_removed_once_it_has_aged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / 'judge.lock'
+    try:
+        _put_a_link_to_nothing(path)
+    except OSError:
+        pytest.skip('this account may make no links')
+    clock = script_the_lock_clock(monkeypatch)
+    made = path.lstat().st_mtime
+    clock.wall = lambda: made + 3600
+
+    assert _take(path, 0) == str(os.getpid())
+
+
+def test_a_lock_that_is_no_text_names_no_pid(tmp_path: Path) -> None:
+    path = tmp_path / 'judge.lock'
+    path.write_bytes(b'\xff\xfe\x00')
+    _age(path, 3600)
+
+    assert _take(path, 0) == str(os.getpid())
+
+
+def test_a_lock_that_became_a_folder_does_not_end_its_holder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A check the gate runs may do it, and the verdict is there by then."""
+    path = tmp_path / 'judge.lock'
+    script_the_lock_clock(monkeypatch)
+
+    with judge_lock(path, wait_seconds=0, poll_seconds=0.01):
+        path.unlink()
+        path.mkdir()
+
+    assert path.is_dir()

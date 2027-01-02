@@ -12,9 +12,14 @@ The filesystem work (resolving paths, containment, existence) lives here; the
 pure verdict in ``convoy.core.gate`` only ever sees pass/fail as data.
 
 :func:`lies_inside` is the containment question, which the run's record and the pinned files ask
-too, and :func:`working_tree_of` names the repository a folder lies in.
+too, and :func:`working_tree_of` names the repository a folder lies in. :func:`open_regular` opens
+a file in a place where the judged agent may have put something else.
 """
 
+import errno
+import os
+import stat
+from contextlib import suppress
 from pathlib import Path
 
 from convoy.core.gate import CheckResult
@@ -45,6 +50,32 @@ def _is_same(place: Path, workspace: Path) -> bool:
         return place.samefile(workspace)
     except OSError:
         return False  # most often a place that does not exist yet
+
+
+def open_regular(path: str, flags: int) -> int:
+    """An ``opener`` for ``open`` that takes a regular file, links followed, and nothing else.
+
+    The open of a pipe waits for whoever has its other end, which may be nobody, and that of a
+    device may do something to it. So what is there is asked before the open, and again of what
+    was opened, since it may have changed between the two; that open does not wait. Anything but
+    a regular file is an ``OSError`` that says so and names *path*. With the flag that makes a
+    file, a missing one is made.
+    """
+    with suppress(FileNotFoundError):
+        _refuse_unless_regular(os.stat(path), path)
+    # Windows has no such flag, and no pipe that a path in a folder could lead to.
+    fd = os.open(path, flags | getattr(os, 'O_NONBLOCK', 0), 0o666)
+    try:
+        _refuse_unless_regular(os.fstat(fd), path)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _refuse_unless_regular(found: os.stat_result, path: str) -> None:
+    if not stat.S_ISREG(found.st_mode):
+        raise OSError(errno.EINVAL, 'not a regular file', str(path))
 
 
 def _fail(check: Check, reason: str) -> CheckResult:

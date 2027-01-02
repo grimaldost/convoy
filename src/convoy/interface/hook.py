@@ -116,7 +116,9 @@ waited for a slot and what is wrong with the machine's settings, the spec's path
 workspace, the anchor, the agent's own tree and whether it was the one judged — so an
 experiment counts firings from the log rather than from transcripts, and the messenger
 finds the judge's verdict there. Each append holds ``.convoy/hook.log.lock``, so no two
-lines interleave. Writing the log is best-effort and never changes the verdict.
+lines interleave. Writing the log is best-effort and never changes the verdict. The judged agent
+can put something else in the place of the log or of a lock, such as a pipe, which would keep
+whoever opens it waiting: only a regular file is opened (``fs_probe.open_regular``).
 """
 
 import hashlib
@@ -135,6 +137,7 @@ from convoy import __version__
 from convoy.core.advisory import Advisory
 from convoy.core.gate import CAP, PRODUCT, SEAL, SILENT, GateUsageError, repair_brief, role_of
 from convoy.core.spec import GateSpec, SpecError
+from convoy.interface.fs_probe import open_regular
 from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
@@ -323,7 +326,7 @@ def read_transcript(path: Path) -> TranscriptFacts:
     model = ''
     mutated = False
     try:
-        with path.open(encoding=TEXT_ENCODING, errors=TEXT_ERRORS) as handle:
+        with open(path, encoding=TEXT_ENCODING, errors=TEXT_ERRORS, opener=open_regular) as handle:
             for line in handle:
                 try:
                     entry = json.loads(line)
@@ -562,10 +565,13 @@ def latest_stop_record(
     Keyed on the session as well as the agent: a ``hook.log`` is in-tree state, and a
     committed one cannot know the session id Claude Code assigned this run.
     """
-    if not agent_id or not log_path.is_file():
+    if not agent_id:
         return None
     try:
-        lines = log_path.read_text(encoding=TEXT_ENCODING, errors=TEXT_ERRORS).splitlines()
+        with open(
+            log_path, encoding=TEXT_ENCODING, errors=TEXT_ERRORS, opener=open_regular
+        ) as handle:
+            lines = handle.read().splitlines()
     except OSError:
         return None
     latest: dict[str, Any] | None = None
@@ -1256,7 +1262,7 @@ def append_log(log_path: Path, record: Mapping[str, Any]) -> str | None:
 
     Under ``hook.log.lock``: ``open('a')`` is not atomic across processes on Windows, and
     a firing that gave up on the judge lock writes its line while the holder may be
-    writing one.
+    writing one. A log that is no regular file is not opened, and the message says so.
     """
     try:
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1266,7 +1272,7 @@ def append_log(log_path: Path, record: Mapping[str, Any]) -> str | None:
                 wait_seconds=_APPEND_WAIT_SECONDS,
                 poll_seconds=_APPEND_POLL_SECONDS,
             ),
-            log_path.open('a', encoding='utf-8') as handle,
+            open(log_path, 'a', encoding='utf-8', opener=open_regular) as handle,
         ):
             handle.write(json.dumps(record, ensure_ascii=False) + '\n')
     except (OSError, JudgeBusyError) as exc:

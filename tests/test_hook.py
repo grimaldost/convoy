@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 from clocks import HANG_GUARD_SECONDS, LockClock, SlowGit, script_the_lock_clock
+from pipes import needs_named_pipes, put_a_pipe, without_waiting
 from typer.testing import CliRunner
 
 import convoy.interface.cli as cli
@@ -3080,3 +3081,74 @@ def test_a_hook_still_refuses_a_file_with_no_blocking_check(tmp_path: Path) -> N
     assert result.exit_code == HOOK_EXIT_FEEDBACK
     assert 'no blocking check' in result.stderr
     assert result.record is not None and result.record['outcome'] == 'usage'
+
+
+# --- what the judged agent may put in the place of the hook's files ------------------------
+
+
+def _red_project(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    root = tmp_path / 'proj'
+    _project(root, _check('bad', _RED))
+    return root, _env_trusting(tmp_path, root)
+
+
+@pytest.mark.parametrize(
+    'put', [Path.mkdir, pytest.param(put_a_pipe, marks=needs_named_pipes)], ids=['folder', 'pipe']
+)
+@pytest.mark.parametrize('name', ['hook.log', 'hook.log.lock'])
+def test_a_log_that_is_no_file_loses_the_line_and_not_the_verdict(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    put: Callable[[Path], object],
+) -> None:
+    root, env = _red_project(tmp_path)
+    put(root / '.convoy' / name)
+    event = _writer_stop(tmp_path, root, 'agent-a')
+    script_the_lock_clock(monkeypatch).wall = lambda: 0.0  # nothing is old enough to be removed
+
+    assert without_waiting(lambda: run_hook(event, env)) == HOOK_EXIT_FEEDBACK
+
+    said = capsys.readouterr().err
+    assert 'hook-red-marker' in said
+    assert 'could not append' in said and 'not a regular file' in said
+    # The messenger finds no line there and gates by itself.
+    told = without_waiting(lambda: decide(_payload(root), env))
+    assert told.exit_code == HOOK_EXIT_FEEDBACK and 'hook-red-marker' in told.stderr
+
+
+def test_a_folder_in_the_place_of_the_judge_lock_is_a_gate_that_could_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, env = _red_project(tmp_path)
+    lock = root / '.convoy' / hook_module.JUDGE_LOCK_NAME
+    lock.mkdir()
+    clock = script_the_lock_clock(monkeypatch)
+
+    first = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+    said = capsys.readouterr().err
+    retry = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
+
+    assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
+    assert 'could not run' in said and 'not a regular file' in said and 'judge.lock' in said
+    assert clock.now == 0
+
+
+@needs_named_pipes
+def test_a_pipe_in_the_place_of_the_judge_lock_does_not_keep_the_gate(tmp_path: Path) -> None:
+    root, env = _red_project(tmp_path)
+    lock = put_a_pipe(root / '.convoy' / hook_module.JUDGE_LOCK_NAME)
+    os.utime(lock, (1, 1))
+
+    fired = without_waiting(lambda: run_hook(_writer_stop(tmp_path, root, 'agent-a'), env))
+
+    assert fired == HOOK_EXIT_FEEDBACK
+    assert _log_lines(root)[0]['outcome'] == 'blocked'
+
+
+@needs_named_pipes
+def test_a_transcript_that_is_a_pipe_is_one_that_cannot_be_read(tmp_path: Path) -> None:
+    facts = without_waiting(lambda: read_transcript(put_a_pipe(tmp_path / 't.jsonl')))
+
+    assert facts.mutated is True and facts.readable is False

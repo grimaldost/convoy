@@ -222,6 +222,13 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **A pipe, a device or a folder in the place of a file of `.convoy/` no longer costs a verdict
+  (CONV-B109).** On POSIX the hook opened a pipe that the judged agent had put at `hook.log`,
+  `hook.log.lock` or `judge.lock`, and waited until Claude Code ended it with nothing said. Such a
+  thing is not opened any more. A log that is none is told on stderr, and the verdict stands. What
+  stands in the place of a lock goes by its age, as a lock that names no process does, and a folder
+  there is a gate that could not run, which says what to remove. A lock file that holds no text no
+  longer ends the hook in an error, and neither does one that became a folder while a gate ran.
 - **Whether a process still runs is asked of the system itself (CONV-B109).** On Windows convoy
   asked `tasklist`, with no limit, so the judge lock, `convoy status` and `convoy unlock` could wait
   for ever; and when that program failed, or the name of the process held a comma, a live process

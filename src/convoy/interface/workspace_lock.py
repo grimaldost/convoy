@@ -10,6 +10,7 @@ while one firing gates a tree. It waits instead of failing at once, and it never
 run lock's file name, so nothing that reads the run lock can mistake one for the other.
 """
 
+import errno
 import os
 import time
 from collections.abc import Generator
@@ -17,6 +18,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from convoy.interface.fs_probe import open_regular
 from convoy.interface.proc import process_is_alive
 
 _LOCK_NAME = 'convoy-run.lock'
@@ -60,14 +62,15 @@ def lock_owner_pid(workspace: Path) -> int | None:
 
 
 def _recorded_pid(path: Path) -> int | None:
-    """The pid a lock file at *path* records; ``None`` for every way there is not one."""
+    """The pid a lock file at *path* records; ``None`` for every way there is not one.
+
+    Anything but a regular file is one of them, and is not opened: the judged agent can put a
+    pipe there, and the open of one waits for ever.
+    """
     try:
-        recorded = path.read_text(encoding='utf-8').strip()
-    except OSError:
-        return None
-    try:
-        return int(recorded)
-    except ValueError:
+        with open(path, encoding='utf-8', opener=open_regular) as lock:
+            return int(lock.read())
+    except OSError, ValueError:  # ValueError: no number, or no text at all
         return None
 
 
@@ -154,20 +157,24 @@ def _unlink(path: Path) -> None:
     A failure that outlasts the retries is left in place rather than raised from a
     ``finally``: the file then names a process that is about to exit, and the next waiter
     removes it as stale. That holds for a lock file, which records a pid. A ``.break`` file
-    records none, and :func:`_remove_if_stale` removes it by its age.
+    records none, and :func:`_remove_if_stale` removes it by its age. What cannot be removed at
+    all, such as a folder somebody put in the place of the file, is left too.
     """
     for _ in range(_UNLINK_ATTEMPTS):
         try:
             path.unlink(missing_ok=True)
         except PermissionError:
             time.sleep(_UNLINK_RETRY_SECONDS)
+        except OSError:
+            return
         else:
             return
 
 
 def _seconds_old(path: Path) -> float | None:
+    """How old what is at *path* is, a link itself and not the file it leads to."""
     try:
-        return time.time() - path.stat().st_mtime
+        return time.time() - path.lstat().st_mtime
     except OSError:
         return None
 
@@ -221,6 +228,14 @@ def _remove_if_stale(path: Path) -> bool:
         _unlink(breaker)
 
 
+def _refuse_what_is_no_lock_file(path: Path) -> None:
+    """Raise for what no convoy made at *path*: a folder, a pipe, a device, a link to nothing."""
+    if os.path.lexists(path) and not path.is_file():
+        raise OSError(
+            errno.EINVAL, 'not a regular file, so no lock of convoy; remove it by hand', str(path)
+        )
+
+
 def _busy_message(path: Path, wait_seconds: float) -> str:
     """Why a judge lock stayed taken for the whole wait, and, for a dead holder, what removes it.
 
@@ -256,7 +271,10 @@ def judge_lock(path: Path, *, wait_seconds: float, poll_seconds: float) -> Gener
     :class:`JudgeBusyError`, naming the file and the pid it records. A lock whose recorded
     process is gone (a firing killed at the hook timeout never reaches its ``finally``), or
     that records none and has sat for seconds (killed before it wrote one), is removed and
-    taken. The file is removed on the way out, including when the block raises.
+    taken. Something else in the place of the file, which is never opened, records none either
+    and goes by its age too. When it is still there at the end of the wait that is an ``OSError``
+    naming it, and for a folder, which is never removed, at once.
+    The file is removed on the way out, including when the block raises.
     It is advisory: it orders the processes that take it and constrains nothing else.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -264,16 +282,19 @@ def judge_lock(path: Path, *, wait_seconds: float, poll_seconds: float) -> Gener
     while True:
         try:
             fd = os.open(path, _CREATE_NEW)
-        except FileExistsError:
-            if _remove_if_stale(path):
+        except (FileExistsError, PermissionError) as refused:
+            if path.is_dir():
+                _refuse_what_is_no_lock_file(path)
+            there = isinstance(refused, FileExistsError)
+            if there and _remove_if_stale(path):
                 continue
             if time.monotonic() >= deadline:
-                raise JudgeBusyError(_busy_message(path, wait_seconds)) from None
-        except PermissionError:
-            # Windows answers a create that races a delete with "access denied". A
-            # directory that is really not writable keeps answering it, and that error is
-            # raised once the wait runs out.
-            if time.monotonic() >= deadline:
+                _refuse_what_is_no_lock_file(path)
+                if there:
+                    raise JudgeBusyError(_busy_message(path, wait_seconds)) from None
+                # Windows answers a create that races a delete with "access denied". A
+                # directory that is really not writable keeps answering it, and that error is
+                # raised once the wait runs out.
                 raise
         else:
             break

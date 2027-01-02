@@ -7,14 +7,18 @@ exists — every other case fails closed with a failing ``CheckResult``, so the 
 verdict never runs a self-graded check as if it were independent.
 """
 
+import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from pipes import needs_named_pipes, put_a_pipe, without_waiting
 
+import convoy.interface.fs_probe as fs_probe
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
-from convoy.interface.fs_probe import isolation_result, lies_inside
+from convoy.interface.fs_probe import isolation_result, lies_inside, open_regular
 
 
 def _check(*, blocking: bool, independent: bool, asset: str = '') -> Check:
@@ -156,3 +160,54 @@ def test_a_place_lies_inside_by_the_folder_it_is_in_and_not_by_the_text_alone(
     assert lies_inside(workspace / 'new' / 'file', workspace) is True
     assert lies_inside(tmp_path / 'workspace-2' / 'file', workspace) is False
     assert lies_inside(tmp_path, workspace) is False
+
+
+# --- opening a file that another may have put something else in the place of ---------------
+
+
+def _read(path: Path | str) -> str:
+    with open(path, encoding='utf-8', opener=open_regular) as handle:
+        return handle.read()
+
+
+def test_a_regular_file_is_opened_as_ever(tmp_path: Path) -> None:
+    path = tmp_path / 'a.log'
+    for line in ('one', 'two'):
+        with open(path, 'a', encoding='utf-8', opener=open_regular) as handle:
+            handle.write(f'{line}\n')
+
+    assert _read(path) == 'one\ntwo\n'
+    with pytest.raises(FileNotFoundError):
+        _read(tmp_path / 'absent')
+
+
+@pytest.mark.parametrize('mode', ['r', 'a'])
+def test_a_device_or_a_folder_is_refused_by_name(tmp_path: Path, mode: str) -> None:
+    for path in (os.devnull, str(tmp_path)):
+        with (
+            pytest.raises(OSError, match='not a regular file') as refused,
+            open(path, mode, encoding='utf-8', opener=open_regular),
+        ):
+            pass
+        assert refused.value.filename == path
+
+
+@needs_named_pipes
+@pytest.mark.parametrize('mode', ['r', 'a'])
+@pytest.mark.parametrize('late', [False, True], ids=['before', 'between the two'])
+def test_a_pipe_is_refused_and_not_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, late: bool
+) -> None:
+    """Also one that is put there after the question and before the open."""
+    path = put_a_pipe(tmp_path / 'hook.log')
+    if late:
+        system = SimpleNamespace(**vars(os))
+        system.stat = lambda _path: os.stat(__file__)
+        monkeypatch.setattr(fs_probe, 'os', system)
+
+    def opened() -> None:
+        with open(path, mode, encoding='utf-8', opener=open_regular):
+            pass
+
+    with pytest.raises(OSError):
+        without_waiting(opened)
