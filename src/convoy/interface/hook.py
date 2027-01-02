@@ -103,8 +103,9 @@ per agent), because each gate judges whatever the others have half-written.
 Attestation: one JSON line per firing is appended to ``.convoy/hook.log`` under the
 project root, or a worktree's anchor (the scaffold gitignores it): the leg, the event, the
 verdict, the hook's exit code, the subagent's id, type and dated model, the phases, the
-retry flag, the per-check facts, the gate's wall-clock without the waits, the seconds waited
-for a slot and what is wrong with the machine's settings, the spec's path and hash, the
+retry flag, the per-check facts, the gate's wall-clock without the waits, the run folder the gate
+left in the store of the account (``convoy.interface.verdict_store``), why it left none, the seconds
+waited for a slot and what is wrong with the machine's settings, the spec's path and hash, the
 workspace, the anchor, the agent's own tree and whether it was the one judged — so an
 experiment counts firings from the log rather than from transcripts, and the messenger
 finds the judge's verdict there. Each append holds ``.convoy/hook.log.lock``, so no two
@@ -127,6 +128,7 @@ from convoy import __version__
 from convoy.core.advisory import Advisory
 from convoy.core.gate import CAP, PRODUCT, SEAL, SILENT, GateUsageError, repair_brief, role_of
 from convoy.core.spec import GateSpec, SpecError
+from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_service import (
     HOOK_MARGIN_SECONDS,
     HOOK_TIMEOUT_SECONDS,
@@ -134,6 +136,7 @@ from convoy.interface.gate_service import (
     GateOutcome,
     HomeUnknownError,
     find_gate_spec,
+    gate_envelope,
     gate_root,
     gated_tree,
     git_layout,
@@ -155,6 +158,7 @@ from convoy.interface.proc import (
     TEXT_ERRORS,
     kill_seconds,
 )
+from convoy.interface.verdict_store import gate_recorder
 from convoy.interface.workspace_lock import JudgeBusyError, judge_lock, lock_path
 
 # The hook protocol's exit codes — not convoy's. 0: nothing to say; 2: stderr is feedback
@@ -611,10 +615,14 @@ def _gate(
     a gate that could not run, but recorded as ``busy``, not ``usage``: nothing is wrong with the
     spec or the tree (:func:`_busy`). A gate that a hook's scope leaves with no
     blocking check runs nothing and waits for nothing (:func:`_nothing_to_judge`).
+
+    The gate records in the store of the account like any other, and says nothing of it: the line of
+    the log names the folder. An account's file that cannot be used is a file that does not load.
     """
     spec_path, workspace = tree.spec, tree.workspace
     started: float | None = None
     granted = Turn()
+    recorder: GateRecorder | None = None
 
     def gate_ms() -> int:
         return 0 if started is None else round((time.monotonic() - started) * 1000)
@@ -622,6 +630,7 @@ def _gate(
     try:
         # Loaded before the waits: how long a firing may wait depends on the checks of the file.
         spec = load_gate_spec_file(spec_path, env, root=tree.oracles_root)
+        recorder = gate_recorder(env)
         selected, left = hook_selection(spec, phases)
         if not selected:
             return _nothing_to_judge(payload, spec, phases, left)
@@ -634,16 +643,28 @@ def _gate(
                 started = time.monotonic()
                 yield granted
 
-        outcome = run_gate(spec, workspace, phases, hook=True, turn=turn, deadline=waits.deadline())
+        outcome = run_gate(
+            spec,
+            workspace,
+            phases,
+            hook=True,
+            recorder=recorder,
+            # They tie a record to a tree, so they are not asked for where there is none.
+            tree_facts=recorder.records,
+            turn=turn,
+            deadline=waits.deadline(),
+        )
     except (OSError, UnicodeDecodeError, SpecError, GateUsageError) as exc:
-        return _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+        return _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted, recorder)
     except NoSlotError as exc:
         granted = Turn(advisories=exc.advisories)
-        answer = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+        answer = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted, recorder)
         return _busy(answer, spec, 'slot', 'no slot of the machine came free')
     except JudgeBusyError as exc:
-        answer = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted)
+        answer = _could_not_run(payload, spec_path, phases, exc, gate_ms(), granted, recorder)
         return _busy(answer, spec, 'tree', 'another firing held the judge lock of the tree')
+    if lost := recorder.write_envelope(gate_envelope(spec, workspace, outcome)):
+        outcome = replace(outcome, record_advisories=(*outcome.record_advisories, *lost))
     return outcome, gate_ms(), spec
 
 
@@ -686,7 +707,7 @@ def _nothing_to_judge(
             checks=[],
             left_out=_left_out(left),
             gate_ms=0,
-            **_slot_fields(None, ()),
+            **_gate_fields(None, None, ()),
         ),
     )
 
@@ -703,6 +724,7 @@ def _could_not_run(
     exc: Exception,
     gate_ms: int,
     granted: Turn,
+    recorder: GateRecorder | None,
 ) -> HookResult:
     return HookResult(
         HOOK_EXIT_FEEDBACK,
@@ -713,14 +735,25 @@ def _could_not_run(
             error=str(exc),
             phases=list(phases),
             gate_ms=gate_ms,
-            **_slot_fields(granted.waited_s, granted.advisories),
+            **_gate_fields(
+                None if recorder is None else recorder.log_dir,
+                granted.waited_s,
+                granted.advisories,
+            ),
         ),
     )
 
 
-def _slot_fields(waited_s: float | None, advisories: Sequence[Advisory]) -> dict[str, Any]:
-    """What a log line says of the slot: the only place where the hook tells of it."""
-    return {'waited_s': waited_s, 'advisories': [asdict(advisory) for advisory in advisories]}
+def _gate_fields(
+    log_dir: str | None, waited_s: float | None, advisories: Sequence[Advisory]
+) -> dict[str, Any]:
+    """What a log line says of the record and of the slot: the only place where the hook does."""
+    return {
+        'log_dir': log_dir,
+        'run_id': None if log_dir is None else Path(log_dir).name,
+        'waited_s': waited_s,
+        'advisories': [asdict(advisory) for advisory in advisories],
+    }
 
 
 def _verdict_record(
@@ -766,7 +799,11 @@ def _verdict_record(
         left_out=_left_out(hook_selection(spec, phases)[1]),
         repair_brief=repair_brief(verdict),
         gate_ms=gate_ms,
-        **_slot_fields(outcome.waited_s, outcome.slot_advisories),
+        **_gate_fields(
+            outcome.log_dir,
+            outcome.waited_s,
+            (*outcome.record_advisories, *outcome.slot_advisories),
+        ),
     )
 
 
@@ -955,8 +992,10 @@ def _decide_dispatch(
             judged_spec=judged.get('spec'),
             judged_tree_mismatch=judged.get('tree_mismatch'),
         )
-        if 'left_out' in judged:
-            record['left_out'] = judged['left_out']
+        # With the folder in which the judge's gate recorded.
+        for key in ('left_out', 'log_dir', 'run_id'):
+            if key in judged:
+                record[key] = judged[key]
         line = _judged_line(judged.get('spec'), judged.get('workspace'))
         if judged['outcome'] == 'not_judged' and judged.get('nothing_left'):
             # Nothing of the agent's work was due a verdict here, so there is nothing to tell.

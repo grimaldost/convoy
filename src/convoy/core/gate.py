@@ -130,6 +130,8 @@ class CheckRun:
     # ``CheckResult``.
     killed_by: str | None = None
     survivor: bool | None = None
+    # The file with the whole output of this run; ``None`` when nothing recorded it.
+    output_path: str | None = None
 
 
 @dataclass(frozen=True)

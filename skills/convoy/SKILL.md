@@ -141,9 +141,11 @@ with the `run_id` it returns.
 - `base` (CLI `--base`) — the base commit, as git resolves it. A check that declares `reads`
   needs it, with `task` or `members`, and gets them as `CONVOY_BASE`, `CONVOY_TASK` and
   `CONVOY_MEMBER_TASKS`, in its environment and where its `run` names them as `${...}`.
-- `log_dir` (default: a new folder in `$CONVOY_GATE_LOG_ROOT`, else in the system's temporary
-  folder) — absolute path of the folder for the run's record. It must be empty or absent, and
-  outside the workspace, or the gate is refused.
+- `log_dir` (default: a new folder in the store of the account: `$CONVOY_GATE_LOG_ROOT`, else `store`
+  in `~/.convoy/config.toml`, else `~/.convoy/store`) — absolute path of the folder for the run's
+  record. It must be empty or absent, and outside the workspace, or the gate is refused. Where that
+  file says `record = false` nothing is written, here neither, and a `record` advisory says so; an
+  unknown key or a wrong value in it is a usage refusal for the operator.
 
 Each check is bounded by its own `timeout_seconds`, else by the file's
 `[governance] timeout_seconds`; one that reads `timed out after <n>s` ran past it, and its class is
@@ -164,8 +166,8 @@ settings).
 The hook's 1800 s timeout does not bound a file given only to
 `convoy_gate`, but an MCP client may drop a call that long: when the checks can sum past 30
 minutes, counting twice each one that a limit kills, since it is repeated once by default, run
-`convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves
-its finished checks in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped
+`convoy gate --log-dir <dir>` in a background shell. A dropped or stopped gate leaves a line for each
+finished run of a check in `results.jsonl` in that folder; pass `log_dir` to a call that may be dropped
 or is `brief`, because otherwise only the full answer names the folder.
 
 ### `convoy_status`
@@ -349,16 +351,18 @@ pin_failed, class, killed_by, survivor, runs, not_repeated, detail, command, def
 `pin_failed` (a pinned file changed, so the command did not run and the red is not about the
 work), `class` (of a red, who acts on it; `null` on a green: "The class of a red" below), `killed_by` and `survivor` (what ended a command at a limit,
 and whether a process of it is left; `null` when no limit ended it), `runs`
-(one object for each run of the command), `not_repeated` (why a repeat did not run), `detail` (the failure tail a repair can be briefed with), and the record of what
+(one object for each run of the command, each with its `output_path`), `not_repeated` (why a repeat did not run), `detail` (the failure tail a repair can be briefed with), and the record of what
 ran: `command` (the check's `run`), `definition` (a digest of its `run`, `independent`, `asset`,
 `pins` and environment names), `env_names` (the names the file set, never a value), `duration_s`
 (wall seconds, `null` for a command that did not run), `output_tail` (the labelled, bounded tails of
 its output, kept on a pass as on a red), `output_truncated` (that tail leaves output out: read the
 file instead) and `output_path` (the file with all of it, or `null`); the list is capped at 50 with
-a `truncated` report), `log_dir` (the run's folder, outside the workspace and never deleted by
-convoy, or `null`: those files under `checks/`, `results.jsonl` with every finished check and
-`envelope.json`; see
-[docs/design/02-formats.md](../../docs/design/02-formats.md)), `blocking_red`,
+a `truncated` report), `log_dir` (the run's folder, outside the workspace, or `null`: those files
+under `checks/`, `results.jsonl` with a line for every finished run of a check and `envelope.json`. No
+gate deletes one. It holds all that the checks
+printed, which may be a secret: quote the lines you need, and do not copy it into the repository; see
+[docs/design/02-formats.md](../../docs/design/02-formats.md)), `run_id` (the folder's name),
+`blocking_red`,
 `independent_red` (a blocking independent check has a `product` red), `repair_brief` (the
 failing-checks section ready to append to an
 implementer's brief — the same text convoy briefs its own fix spawn with, `''` when the
@@ -373,7 +377,7 @@ in a file with `phases_from`, about `[[prs]]` phases that differ only in case or
 changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL launcher (judged by the
 host's `PATH`, or by the one the file sets for the check) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
-the run has no folder or which of its files are missing; `slot` for a machine without the folder
+the run has no folder, `record = false` among it, or which of its files are missing; `slot` for a machine without the folder
 its accounts share, or with one the gate does not take, naming the path and why, for a gate that
 asked for a slot of the machine and got none, for one that a gate started by its checks cannot
 recognise, and for a wrong value in the machine's settings), `waited_s` (the seconds it waited
@@ -505,8 +509,9 @@ type and dated model (read from its transcript on the judge leg), the phases, th
 flag, per-check facts (`exit_code`, `timed_out`, `class`, `detail`, `killed_by` and `survivor` when
 a limit ended one, `pin_failed` when a selected
 check has pins, and `env_names` when one has variables), `left_out` (the checks the hook did not
-run, with why), the gate's wall-clock, its `waited_s` and `slot` `advisories`, the
-spec's path and hash, the workspace — so an experiment counts firings from the log;
+run, with why), the gate's wall-clock, `log_dir` and `run_id` (the run folder it left in the store
+of the account, which the hook names nowhere else), its `waited_s` and its `record` and `slot`
+`advisories`, the spec's path and hash, the workspace — so an experiment counts firings from the log;
 count the judge's lines, not both legs. Put `[convoy-phase: <tag>]` in a subagent's
 brief to scope the gate to that tag's checks (a tag the gate does not know is reported, not
 narrowed). Exit codes are the hook protocol's (0 silent, 2 feedback), not convoy's. Gate
@@ -593,7 +598,8 @@ engine that judged, which is what makes a stored verdict still interpretable onc
 envelopes under a folder which blocking checks the tree of a commit (`--commit`, default `HEAD`)
 passed: exit 0 `covered`, 1 `uncovered` (one is `red` or `never_run`), 5 `accepted` (no red but
 those signed for in `--accepted FILE`; `--pass-accepted` makes it 0), 3 `usage`. Gate committed
-work, with `--log-dir` under one folder, and ask from the folder that was gated: a result on a
+work, and ask from the folder that was gated, with the store as `DIR` or the folder that holds your
+`--log-dir` ones. What the hook recorded counts too: a result on a
 changed tree, of another folder, of a check whose `run` changed, or whose command did not run (a
 failed pin) does not count. A red on another platform stands; a platform without results is not told
 (`--platform` asks for it), nor is a changed timeout, environment value or tool. `unasked_reds`

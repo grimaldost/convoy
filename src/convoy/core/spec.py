@@ -732,7 +732,7 @@ def _nearest(name: str, known: frozenset[str]) -> str | None:
     return matches[0] if matches else None
 
 
-def _reject_unknown_keys(
+def reject_unknown_keys(
     data: Mapping[str, Any],
     known: frozenset[str],
     where: str,
@@ -872,7 +872,7 @@ def _refuse_by_the_stamp(data: Mapping[str, Any], read: frozenset[str]) -> None:
         elif label == '[[prs]]':
             _refuse_a_budget(table, where)
         hints = _SERIES_HINTS if label == '[series]' else None
-        _reject_unknown_keys(table, _KNOWN_KEYS[label], where, hint, hints)
+        reject_unknown_keys(table, _KNOWN_KEYS[label], where, hint, hints)
 
 
 def _parse_tier_models(data: Mapping[str, Any], where: str) -> dict[str, str]:
@@ -898,7 +898,7 @@ def _parse_tier_models(data: Mapping[str, Any], where: str) -> dict[str, str]:
 
 def _parse_governance(data: Mapping[str, Any]) -> Governance:
     where = '[governance]'
-    _reject_unknown_keys(data, _KNOWN_GOVERNANCE_KEYS, where)
+    reject_unknown_keys(data, _KNOWN_GOVERNANCE_KEYS, where)
     return Governance(
         tier_models=_parse_tier_models(data, where),
         effort=_require_choice(data, 'effort', where, EFFORT_LEVELS),

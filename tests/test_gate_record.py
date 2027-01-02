@@ -1,4 +1,7 @@
-"""Tests for the folder a gate run leaves, through the two surfaces that ask for one.
+"""Tests for the folder a gate run leaves, through ``convoy gate`` and ``convoy_gate``.
+
+The place of the folders nobody named, its settings, the hook and the pruning are in
+``test_verdict_store.py``.
 
 The checks are real commands. Each one is a small script beside the workspace, so nothing in
 the workspace is the test's own and an empty workspace afterwards says that convoy wrote
@@ -12,8 +15,8 @@ import os
 import stat
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -94,17 +97,20 @@ def gate(tmp_path: Path) -> _Gate:
 
 
 def _records_root() -> Path:
-    """Where the suite's gates make their default folders."""
-    return Path(os.environ['CONVOY_GATE_LOG_ROOT'])
+    """Where a gate of the test makes a default folder."""
+    return Path(os.environ['CONVOY_HOME'], 'store')
 
 
 def _results(folder: Path) -> list[dict[str, Any]]:
-    """The entries of ``results.jsonl``, each without the version its line begins with."""
+    """The entries of ``results.jsonl``, each without what its line has beside the entry."""
     entries = []
     for line in (folder / 'results.jsonl').read_text(encoding='utf-8').splitlines():
         entry = json.loads(line)
-        assert next(iter(entry)) == 'schema_version'
-        assert entry.pop('schema_version') == 1
+        assert list(entry)[:3] == ['schema_version', 'run_id', 'ts']
+        assert entry.pop('schema_version') == 2
+        assert entry.pop('run_id') == folder.name
+        assert datetime.fromisoformat(entry.pop('ts')).tzinfo is not None
+        assert entry.pop('key') is None
         entries.append(entry)
     return entries
 
@@ -410,7 +416,7 @@ def test_another_spelling_of_the_workspace_is_still_the_workspace(
     assert list(gate.workspace.iterdir()) == []
 
 
-@pytest.mark.parametrize('named_by', ['log-dir', 'variable', 'temporary'])
+@pytest.mark.parametrize('named_by', ['log-dir', 'variable', 'file'])
 def test_a_link_that_leads_into_the_workspace_holds_no_record(
     gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named_by: str
 ) -> None:
@@ -422,8 +428,11 @@ def test_a_link_that_leads_into_the_workspace_holds_no_record(
         code, envelope, _ = gate.run('--log-dir', link / 'logs')
         assert code == EXIT_USAGE
     else:
-        monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(link) if named_by == 'variable' else '')
-        monkeypatch.setattr(tempfile, 'tempdir', str(link))
+        if named_by == 'variable':
+            monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(link))
+        else:
+            settings = Path(os.environ['CONVOY_HOME'], 'config.toml')
+            settings.write_text(f"store = '{link}'\n", encoding='utf-8')
         code, envelope, _ = gate.run()
         assert code == EXIT_OK
     assert envelope['log_dir'] is None
@@ -559,20 +568,13 @@ def test_a_folder_that_is_not_there_once_made_cannot_be_used(
 # --- where the default folder is made -----------------------------------------------------
 
 
-@pytest.mark.parametrize('variable', ['unset', 'empty'])
-def test_the_default_folder_is_a_temporary_one(
-    gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
-) -> None:
-    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path))
-    if variable == 'unset':
-        monkeypatch.delenv('CONVOY_GATE_LOG_ROOT')
-    else:
-        monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', '')
+def test_an_empty_variable_names_no_folder(gate: _Gate, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', '')
     gate.check('ok', _PASS)
     _, envelope, _ = gate.run()
     folder = Path(envelope['log_dir'])
     assert folder.name.startswith('convoy-gate-')
-    assert folder.parent == tmp_path
+    assert folder.parent == _records_root()
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no mode for others')
@@ -634,14 +636,15 @@ def test_a_variable_that_cannot_be_used_changes_no_exit_code(
 def test_a_gate_without_a_possible_default_folder_runs_without_a_record(
     gate: _Gate, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
-    monkeypatch.delenv('CONVOY_GATE_LOG_ROOT')
-    inside = gate.workspace / 'temporary'
+    inside, file = gate.workspace / 'home', tmp_path / 'file'
     if why == 'inside':
         inside.mkdir()
-    # Absent, the folder new ones go into makes every ``mkdtemp`` fail.
-    monkeypatch.setattr(
-        tempfile, 'tempdir', str(inside if why == 'inside' else tmp_path / 'absent')
-    )
+        monkeypatch.setenv('CONVOY_HOME', str(inside))
+    else:
+        # No folder can be made below a file.
+        file.touch()
+        monkeypatch.setenv('CONVOY_HOME', str(file))
+    monkeypatch.setenv('CONVOY_GATE_SLOTS', '0')
     gate.check('noisy', _NOISY_RED)
 
     code, envelope, stderr = gate.run()
@@ -655,8 +658,9 @@ def test_a_gate_without_a_possible_default_folder_runs_without_a_record(
     assert advisory['message'] in stderr
     if why == 'inside':
         assert str(inside) in advisory['message']
-        assert list(inside.iterdir()) == []
-    assert not (tmp_path / 'absent').exists()
+        assert not (inside / 'store').exists()
+    else:
+        assert str(file) in advisory['message']
 
 
 # --- a write that fails once the checks run -----------------------------------------------
@@ -965,7 +969,6 @@ def test_convoy_gate_answers_beside_a_stderr_that_takes_nothing_more(
 
 
 def test_a_gate_nobody_asked_to_record_leaves_no_folder(gate: _Gate) -> None:
-    before = set(_records_root().iterdir())
     check = Check(name='ok', run=f'"{sys.executable}" -c "print(1)"', blocking=True)
     spec = GateSpec(id='silent', checks=(check,), timeout_seconds=60)
     outcome = gate_service.run_gate(spec, gate.workspace)
@@ -973,7 +976,7 @@ def test_a_gate_nobody_asked_to_record_leaves_no_folder(gate: _Gate) -> None:
     assert envelope['log_dir'] is None
     assert envelope['checks'][0]['output_path'] is None
     assert _records(envelope) == []
-    assert set(_records_root().iterdir()) == before
+    assert not _records_root().exists()
 
 
 def test_the_suites_gates_record_under_the_sessions_directory(
@@ -1036,5 +1039,6 @@ def test_each_run_of_a_repeated_check_keeps_its_output(tmp_path: Path) -> None:
     assert 'second' in (logs / '01-flaky.run2.log').read_text(encoding='utf-8')
     (result,) = outcome.verdict.results
     assert result.output_path == str(logs / '01-flaky.run2.log')
-    (line,) = (tmp_path / 'log' / 'results.jsonl').read_text(encoding='utf-8').splitlines()
-    assert [run['passed'] for run in json.loads(line)['runs']] == [False, True]
+    first, last = _results(tmp_path / 'log')
+    assert [run['passed'] for run in last['runs']] == [False, True]
+    assert first['runs'] == last['runs'][:1]

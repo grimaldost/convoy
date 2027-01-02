@@ -2472,21 +2472,21 @@ def test_an_untrusted_worktree_is_never_told_to_trust_itself(
     assert f'in {worktree.resolve()}' not in reason
 
 
-# --- no run folder ------------------------------------------------------------------------
+# --- the run folder -----------------------------------------------------------------------
 
 
-def test_a_firing_leaves_no_run_folder(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The hook has its log, and what it prints is read by the model."""
+def test_the_store_is_the_one_of_the_environment_the_hook_was_given(tmp_path: Path) -> None:
+    """And a firing that runs no gate leaves nothing there. More in ``test_verdict_store.py``."""
     root = tmp_path / 'proj'
-    marker = tmp_path / 'ran.marker'
-    _project(root, _marker_check(marker))
-    env = _env_trusting(tmp_path, root)
-    records = Path(os.environ['CONVOY_GATE_LOG_ROOT'])
-    before = set(records.iterdir())
+    _project(root, _marker_check(tmp_path / 'ran.marker'))
+    store = tmp_path / 'elsewhere' / 'store'
+    env = {'CONVOY_HOME': str(store.parent)}
+    assert run_hook(json.dumps(_payload(root)).encode(), env) == HOOK_EXIT_SILENT
+    assert not store.exists()
+    env['CONVOY_TRUSTED_ROOTS'] = str(root)
     assert run_hook(json.dumps(_payload(root)).encode(), env) == HOOK_EXIT_FEEDBACK
-    assert marker.exists()
-    assert set(records.iterdir()) == before
-    assert 'gate record' not in capsys.readouterr().err
+    assert len(list(store.iterdir())) == 1
+    assert not Path(os.environ['CONVOY_HOME'], 'store').exists()
 
 
 def test_the_hook_prints_nothing_about_a_key_it_does_not_read(

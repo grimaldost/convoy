@@ -12,7 +12,7 @@ The filesystem work (resolving paths, containment, existence) lives here; the
 pure verdict in ``convoy.core.gate`` only ever sees pass/fail as data.
 
 :func:`lies_inside` is the containment question, which the run's record and the pinned files ask
-too.
+too, and :func:`working_tree_of` names the repository a folder lies in.
 """
 
 from pathlib import Path
@@ -32,6 +32,12 @@ def lies_inside(place: Path, workspace: Path) -> bool:
     return place.is_relative_to(workspace.resolve()) or any(
         _is_same(folder, workspace) for folder in (place, *place.parents)
     )
+
+
+def working_tree_of(path: Path) -> Path | None:
+    """The nearest directory at or above *path* holding a ``.git``: the working tree it lies in."""
+    resolved = Path(path).resolve()
+    return next((d for d in (resolved, *resolved.parents) if (d / '.git').exists()), None)
 
 
 def _is_same(place: Path, workspace: Path) -> bool:

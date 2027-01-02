@@ -16,8 +16,8 @@ than a stale read: the run's commit step stages the whole tree, and a concurrent
 artifacts can be committed into a scored branch. Don't gate a driven workspace.
 
 What a run leaves is a folder outside the workspace, and only for a caller that hands
-:func:`run_gate` a recorder: ``convoy gate`` and ``convoy_gate`` do, the hook does not
-(``convoy.interface.gate_record``).
+:func:`run_gate` a recorder, as ``convoy gate``, ``convoy_gate`` and the hook do
+(``convoy.interface.verdict_store``).
 
 A gate-only invocation judges at one point, ``attempt`` or ``integration``, and may name the
 tasks it judges. An invocation that cannot produce a meaningful answer is refused before
@@ -86,7 +86,7 @@ from convoy.core.spec import (
     load_gate_spec,
     spelled,
 )
-from convoy.interface.fs_probe import isolation_result
+from convoy.interface.fs_probe import isolation_result, working_tree_of
 from convoy.interface.gate_record import GateRecorder, check_entry
 from convoy.interface.gate_runner import GateRunner, SubprocessGateRunner
 from convoy.interface.gate_slot import RUN_ENV, GateSlots, Turn, read_settings
@@ -235,12 +235,6 @@ def find_gate_spec(start: Path, env: Mapping[str, str]) -> Path | None:
     if main is not None and (main / GATE_SPEC_RELPATH).is_file():
         return main / GATE_SPEC_RELPATH
     return None
-
-
-def working_tree_of(path: Path) -> Path | None:
-    """The nearest directory at or above *path* holding a ``.git``: the working tree it lies in."""
-    resolved = Path(path).resolve()
-    return next((d for d in (resolved, *resolved.parents) if (d / '.git').exists()), None)
 
 
 def resolve_gate_spec(series_file: Path | None, start: Path, env: Mapping[str, str]) -> Path:
@@ -862,6 +856,17 @@ def _no_turn(_series_id: str, _workspace: Path) -> Generator[Turn]:
     yield Turn()
 
 
+@contextmanager
+def _released_by_an_error(recorder: GateRecorder | None) -> Generator[None]:
+    """Say of *recorder* that its run is over when an error ends the gate."""
+    try:
+        yield
+    except BaseException:
+        if recorder is not None:
+            recorder.release()
+        raise
+
+
 @dataclass(frozen=True)
 class GateOutcome:
     verdict: GateVerdict
@@ -894,6 +899,11 @@ class GateOutcome:
     task: str | None = None
     members: tuple[str, ...] = ()
     base: str | None = None
+
+    @property
+    def run_id(self) -> str | None:
+        """What names the run in its own lines: the name of its folder; ``None`` without one."""
+        return None if self.log_dir is None else Path(self.log_dir).name
 
     @property
     def partial(self) -> bool:
@@ -1314,11 +1324,12 @@ def run_gate(
     leaves none. One whose caller leaves during the wait in *turn* leaves an empty record. Two
     refusals more are the recorder's, still before any check: a workspace that is no directory
     (``NotADirectoryError``) and a named folder that cannot be used
-    (:class:`~convoy.core.gate.LogDirError`). It is told of each check by the runner made here; a
-    *runner* the caller brings records only what the caller made it record.
+    (:class:`~convoy.core.gate.LogDirError`). It is told of each run of a check by the runner made
+    here; a *runner* the caller brings records only what the caller made it record. The run counts
+    as being written until the caller has handed the recorder the envelope, or this raises.
 
     With *tree_facts* the outcome says which tree was judged and whether it was clean, for a
-    surface that reports them. The hook does not, and is spared the look.
+    surface that reports them. A hook that leaves no record does not, and is spared the look.
 
     The checks run inside *turn*, entered with the series id and the workspace after every
     refusal and after the folder is made, and before any time of the gate is taken: a wait in it
@@ -1358,7 +1369,10 @@ def run_gate(
                 f"red; fix the check's asset, or drop independent"
             )
     record_advisories = () if recorder is None else recorder.open(workspace)
-    with (turn or _no_turn)(spec.id, workspace) as granted:
+    with (
+        _released_by_an_error(recorder),
+        (turn or _no_turn)(spec.id, workspace) as granted,
+    ):
         gate_runner = runner or SubprocessGateRunner(
             spec.timeout_seconds,
             recorder,
@@ -1470,9 +1484,10 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
     ``output_tail`` (the labelled, bounded tails of its output, kept on a pass as on a red),
     ``output_truncated``
     (whether that tail leaves out any of it) and ``output_path`` (the file with all of it, ``null``
-    when there is none). ``log_dir`` is the folder the run left, ``null`` for a run without one. The
-    envelope itself records ``started_at`` and ``finished_at`` (ISO 8601, UTC, around the checks'
-    execution) and ``head``, the workspace's ``HEAD`` commit sha at gate time (``null`` outside a
+    when there is none). ``log_dir`` is the folder the run left and ``run_id`` its name,
+    ``null`` for a run without one. The envelope itself records ``started_at`` and
+    ``finished_at`` (ISO 8601, UTC, around the checks' execution) and ``head``, the workspace's
+    ``HEAD`` commit sha at gate time (``null`` outside a
     git work tree or when git is absent): the commit the work stands on, not a claim that the
     working tree was clean, since a gate usually judges uncommitted work. ``clean`` says whether
     it was, before the first check and after the last, ``tree`` is the tree hash of ``head`` and
@@ -1585,6 +1600,7 @@ def gate_envelope(spec: GateSpec, workspace: Path, outcome: GateOutcome) -> dict
             if judged_there(check, outcome.at) and check.name not in ran
         ],
         'log_dir': outcome.log_dir,
+        'run_id': outcome.run_id,
         'truncated': {
             'any': len(results) > _CHECK_CAP,
             'checks': max(0, len(results) - _CHECK_CAP),

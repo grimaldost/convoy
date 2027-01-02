@@ -49,13 +49,12 @@ def _server() -> StdioServerParameters:
     """A server that keeps to the suite's folders.
 
     The client hands it only a few variables by default, and none of convoy's own. Without them
-    a gate would record in the machine's temporary folder and wait for the gates of its user.
+    a gate would record in the store of its user and wait for the gates of that user.
     """
-    names = ('CONVOY_GATE_LOG_ROOT', 'CONVOY_HOME')
     return StdioServerParameters(
         command=sys.executable,
         args=['-m', 'convoy.interface.mcp'],
-        env={name: os.environ[name] for name in names},
+        env={'CONVOY_HOME': os.environ['CONVOY_HOME']},
     )
 
 
@@ -117,7 +116,7 @@ def test_every_tool_answers_over_a_real_stdio_server(tmp_path: Path) -> None:
     assert gate['ok'] is True
     assert gate['outcome'] == 'completed'
     assert gate['convoy_version'] == __version__
-    assert Path(gate['log_dir']).parent == Path(os.environ['CONVOY_GATE_LOG_ROOT'])
+    assert Path(gate['log_dir']).parent == Path(os.environ['CONVOY_HOME'], 'store')
 
     # Nothing has run in this outputs dir, which is a state and not an error.
     status = envelopes['convoy_status']

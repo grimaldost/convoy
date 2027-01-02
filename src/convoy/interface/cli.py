@@ -37,7 +37,6 @@ from convoy.interface.drivers.headless import (
     make_run_id,
 )
 from convoy.interface.fs_probe import isolation_result
-from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_scaffold import GateScaffoldError, scaffold_gate
 from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
@@ -86,6 +85,7 @@ from convoy.interface.run_summary import (
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
 from convoy.interface.streams import harden_std_streams, say
+from convoy.interface.verdict_store import gate_recorder
 from convoy.interface.verify_service import read_series, verify_lines, verify_report
 from convoy.interface.verify_service import verify as verify_tree
 from convoy.interface.workspace_lock import (
@@ -690,11 +690,12 @@ def gate(
             '--log-dir',
             help=(
                 "The folder for this run's record: each check's whole output under checks/, "
-                'results.jsonl with a line per finished check, and envelope.json. Created when '
-                'absent; one that is not empty, or that is the workspace or inside it, is '
-                'refused (usage). Without it, a new folder in $CONVOY_GATE_LOG_ROOT, else in the '
-                'system temporary folder. '
-                'Its path goes to stderr before the first check, and convoy never deletes it.'
+                'results.jsonl with a line per finished run of a check, and envelope.json. Created '
+                'when absent; one that is not empty, or that is the workspace or inside it, is '
+                'refused (usage). Without it, a new folder in the store: $CONVOY_GATE_LOG_ROOT, '
+                'else store in config.toml of CONVOY_HOME (default ~/.convoy), else store/ there. '
+                'Its path goes to stderr before the first check, and no gate deletes it. With '
+                'record = false in that config.toml nothing is written, here neither.'
             ),
             show_default=False,
         ),
@@ -775,7 +776,9 @@ def gate(
     where the object is the same usage envelope the MCP tool returns. Exit codes are
     the run's own: 0 green (a non-blocking red advises without blocking), 1 blocking
     red, 3 usage. The run leaves a folder outside the workspace with each check's whole
-    output (``--log-dir``); a gate that is stopped leaves its finished checks there.
+    output (``--log-dir``), which may hold a secret a check printed; a gate that is stopped leaves
+    its finished checks there. An unknown key or a wrong
+    value in the account's ``config.toml`` refuses the gate (usage).
 
     One gate runs at a time on a machine unless its settings say otherwise (``CONVOY_GATE_SLOTS``,
     or ``slots`` under ``[gate]`` in ``machine.toml``; 0 lets gates run side by side). The file is
@@ -856,7 +859,10 @@ def gate(
     if series_file is None:
         _note_the_hooks_decision(spec_path, target)
     phases = tuple(phase or ())
-    recorder = GateRecorder(log_dir, tell=say)
+    try:
+        recorder = gate_recorder(os.environ, log_dir, tell=say)
+    except SpecError as exc:
+        raise _gate_usage_exit(exc, machine, spec.id) from exc
     try:
         # A list so that a second --task is seen: the last one would otherwise win in silence.
         if task and len(set(task)) > 1:
@@ -965,9 +971,10 @@ def verify(
             metavar='DIR',
             help=(
                 'The folder with the recorded gates. Every .json file under it is read, at any '
-                'depth: the folders of --log-dir and $CONVOY_GATE_LOG_ROOT as they are, or '
-                'saved --json output. Keep it outside the repository or where git ignores it: '
-                'otherwise it is itself a change of the tree, and the gate does not count. '
+                'depth: the store, where gates and the hook record (~/.convoy/store by default), '
+                'the folders of --log-dir, or saved --json output. Keep it outside the repository '
+                'or where git ignores it: otherwise it is itself a change of the tree, and the '
+                'gate does not count. '
                 'Required.'
             ),
             show_default=False,
@@ -1531,11 +1538,21 @@ def hook() -> None:
     when none came free, unless ``hook_waits_for_slot`` is false in ``machine.toml``. Both are
     logged ``busy``, and the subagent's next stop that ends so is let through, logged
     ``not_judged``. A ``[convoy-phase: <tag>]`` marker in the
-    subagent's brief scopes the gate. Every firing appends one JSON line to
-    ``.convoy/hook.log`` (a worktree's, to its anchor's). Exit codes are the hook
-    protocol's (0 silent, 2 feedback), not convoy's.
+    subagent's brief scopes the gate. A gate leaves its record in the store of the account, as
+    ``convoy gate`` does; an unknown key or a wrong value in the account's ``config.toml`` is a gate
+    that cannot run. Every firing appends one JSON line to
+    ``.convoy/hook.log`` (a worktree's, to its anchor's), which names that record. Exit codes
+    are the hook protocol's (0 silent, 2 feedback), not convoy's.
     """
     raise typer.Exit(run_hook(sys.stdin.buffer.read(), os.environ))
+
+
+def _refused(exc: Exception, json_summary: bool) -> typer.Exit:
+    """Report why a command that judges nothing did nothing; stdout says ``usage`` or an object."""
+    say(str(exc))
+    refusal = {'ok': False, 'outcome': 'usage', 'error': str(exc), 'exit_code': EXIT_USAGE}
+    typer.echo(json.dumps(refusal) if json_summary else 'usage')
+    return typer.Exit(EXIT_USAGE)
 
 
 @machine_app.command('init')
@@ -1563,13 +1580,7 @@ def machine_init(
     try:
         found = init_machine(os.environ)
     except (MachineFolderError, OSError) as exc:
-        say(str(exc))
-        if json_summary:
-            refusal = {'ok': False, 'outcome': 'usage', 'error': str(exc), 'exit_code': EXIT_USAGE}
-            typer.echo(json.dumps(refusal))
-        else:
-            typer.echo('usage')
-        raise typer.Exit(EXIT_USAGE) from exc
+        raise _refused(exc, json_summary) from exc
     outcome = 'created' if found.made else 'exists'
     say(f'{outcome} {found.path}')
     whose = 'every account' if found.for_all else 'this account'

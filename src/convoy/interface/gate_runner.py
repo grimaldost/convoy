@@ -159,7 +159,7 @@ class GateRunner(Protocol):
 
 
 class CheckRecorder(Protocol):
-    """What the runner tells about each check while the gate still runs.
+    """What the runner tells about each run of a check while the gate still runs.
 
     Neither method raises for a failed write: a record never changes a verdict.
     """
@@ -174,7 +174,11 @@ class CheckRecorder(Protocol):
         ...
 
     def check_finished(self, result: CheckResult) -> None:
-        """Called for every check, also one whose command never ran, before the next starts."""
+        """Called when a run of a check has ended, before anything else starts.
+
+        *result* is that run's, and its ``runs`` are those the check has had so far. A check whose
+        command never ran is told of once, with no run. A repeat that ran no command is not told of.
+        """
         ...
 
 
@@ -249,17 +253,13 @@ class SubprocessGateRunner:
         records its wall time in ``duration_s`` and the labelled tails of its output in
         ``output_tail``, on a pass as on a red; the result of a command that was not run
         keeps ``duration_s`` ``None`` and an empty ``output_tail``. With a recorder, the whole
-        output goes to it and every finished check is reported to it before the next one
+        output goes to it and every finished run is reported to it before the next one
         starts. Returns one ``CheckResult`` per check, in the given order.
         """
-        results: list[CheckResult] = []
-        for position, check in enumerate(checks, start=1):
-            result = self._judged(workspace, check, position, checks[position:])
-            result = replace(result, timeout_seconds=self._limit_of(check))
-            if self._recorder is not None:
-                self._recorder.check_finished(result)
-            results.append(result)
-        return tuple(results)
+        return tuple(
+            self._judged(workspace, check, position, checks[position:])
+            for position, check in enumerate(checks, start=1)
+        )
 
     def _limit_of(self, check: Check) -> float:
         return self._timeout_seconds if check.timeout_seconds is None else check.timeout_seconds
@@ -280,29 +280,37 @@ class SubprocessGateRunner:
         after_kill = self._repeat_after_kill
         after_red = check.reruns if self._rerun_red else 0
         result = self._attempt(workspace, check, position, 1)
-        runs = result.runs
         while True:
+            due = False
             if result.outcome_class in (CAP, SILENT) and after_kill:
-                after_kill -= 1
+                due, after_kill = True, after_kill - 1
             elif result.outcome_class == PRODUCT and after_red:
-                after_red -= 1
-            else:
-                return replace(result, runs=runs)
-            deadline = self._deadline
-            if (
-                deadline is not None
-                and time.monotonic() + self._longest((check, *later)) > deadline
-            ):
-                return _not_repeated(result, runs, _NO_TIME_LEFT)
-            repeat = self._attempt(workspace, check, position, len(runs) + 1)
+                due, after_red = True, after_red - 1
+            if due and not self._has_time_for((check, *later)):
+                due, result = False, _not_repeated(result, _NO_TIME_LEFT)
+            # The run has ended, whatever comes of a repeat.
+            if self._recorder is not None:
+                self._recorder.check_finished(result)
+            if not due:
+                return result
+            repeat = self._attempt(workspace, check, position, len(result.runs) + 1)
             if not repeat.runs:
                 why = repeat.detail.replace('The check did not run', 'The repeat did not run')
-                return _not_repeated(result, runs, why)
-            result = repeat
-            runs += repeat.runs
+                return _not_repeated(result, why)
+            result = replace(repeat, runs=result.runs + repeat.runs)
+
+    def _has_time_for(self, checks: Sequence[Check]) -> bool:
+        """Whether running each of *checks* once fits before the deadline, if there is one."""
+        deadline = self._deadline
+        return deadline is None or time.monotonic() + self._longest(checks) <= deadline
 
     def _attempt(self, workspace: Path, check: Check, position: int, run: int) -> CheckResult:
-        """One run of *check*, its *run*-th: its command's, or why the command did not run."""
+        """One run of *check*, its *run*-th, with the limit it has."""
+        result = self._guarded(workspace, check, position, run)
+        return replace(result, timeout_seconds=self._limit_of(check))
+
+    def _guarded(self, workspace: Path, check: Check, position: int, run: int) -> CheckResult:
+        """What the command of *check* gave, or why the command did not run."""
         # Fail-closed: never run a check whose independence isn't backed, or whose own
         # files are not the ones its author pinned.
         unbacked = isolation_result(workspace, check)
@@ -362,15 +370,23 @@ class SubprocessGateRunner:
             killed_by=result.killed_by,
             survivor=survivor,
             runs=(
-                CheckRun(passed, outcome_class, exit_code, duration_s, result.killed_by, survivor),
+                CheckRun(
+                    passed,
+                    outcome_class,
+                    exit_code,
+                    duration_s,
+                    result.killed_by,
+                    survivor,
+                    output_path,
+                ),
             ),
         )
 
 
-def _not_repeated(result: CheckResult, runs: tuple[CheckRun, ...], reason: str) -> CheckResult:
+def _not_repeated(result: CheckResult, reason: str) -> CheckResult:
     """*result*, that of the last run, with why no further run of it came."""
     said = f'not repeated: {reason}'
-    return replace(result, runs=runs, not_repeated=said, detail=f'{result.detail}\n{said}')
+    return replace(result, not_repeated=said, detail=f'{result.detail}\n{said}')
 
 
 def _environment(check: Check, detail: str) -> CheckResult:

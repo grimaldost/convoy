@@ -373,6 +373,28 @@ Keys that choose a rule.
 | `[[prs]] tier` | a tier name | none | the tier of one PR |
 | `[[prs]] effort` | `low`, `medium`, `high`, `xhigh`, `max` | none: the `[governance]` value applies | the effort of one PR |
 
+#### Settings of the account
+
+The keys of `config.toml` in convoy's per-user directory (`CONVOY_HOME`, default `~/.convoy`), one
+file for each operating-system account. It is no series file, and no series file takes its keys. It
+refuses what it does not take, stamp or no stamp: an unknown key, a wrong value, a file that cannot
+be read or is no TOML. Each is a usage refusal, naming the file and the key, of every command that
+reads it: `convoy gate`, `convoy_gate` and the hook, which answers as it does
+to a gate file that does not load. Without the file the defaults apply.
+
+| Key | Values | Default | What it sets |
+|---|---|---|---|
+| `convoy_schema` top level | `1` | none | the schema stamp |
+| `record` top level | `true`, `false` | `true` | whether the gates of the account leave a record |
+| `store` top level | a folder | `store/` beside this file | where they leave it ("The store" below) |
+| `store_keep_days` top level | a whole number of days, 1 or more, or `"forever"` | `90` | the age past which a run folder is old; no gate deletes one |
+| `series_state` top level | a folder | `series/` beside this file | where a series keeps its records; nothing in this version reads it |
+| `notice_command` top level | a command | none | how a notice is delivered; nothing in this version reads it |
+
+A folder is absolute, begins with `~` for the user's home folder, or is relative to the folder of this
+file, whatever directory convoy was started in. Nothing else in it is expanded. On Windows a path is
+easiest to write in single quotes, where TOML reads a `\` as it stands.
+
 ### Declarations
 
 Keys of a check that state a fact about it.
@@ -894,44 +916,69 @@ asset = "${CONVOY_ORACLES}/contract.py"
 
 ## The record of a gate — the run folder
 
-A `convoy gate` or `convoy_gate` run that starts its checks writes a folder of its own, outside the
-workspace ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)). `--log-dir DIR` (`log_dir` over
-MCP) names it; it is created with its parents, and a relative path resolves against the working
-directory of the process. Without it the folder is a new one, `convoy-gate-…`, in the system's
-temporary folder or in the one `CONVOY_GATE_LOG_ROOT` names. The CLI prints the path on stderr before
-the first check starts; over MCP only the full answer has it, in `log_dir`. Convoy never deletes the
-folder. The hook and `convoy run` write none.
+A gate of `convoy gate`, `convoy_gate` or the hook that starts its checks writes a folder of its own,
+outside the workspace ([ADR-0013](../adr/0013-a-gate-run-leaves-a-folder.md)): a new one,
+`convoy-gate-…`, in the store of the account ("The store" below). `--log-dir DIR` (`log_dir` over
+MCP) names another for one run of the first two; it is created with its parents, and a relative path
+resolves against the working directory of the process. The CLI prints the path on stderr before the
+first check starts; over MCP only the full answer has it, in `log_dir`; the hook writes it to its log
+alone. No gate deletes a folder. With `record = false` in the account's `config.toml` no gate of the
+account writes one, not even one that `--log-dir` names, and an advisory of kind `record` says so.
+`convoy run` writes none.
 
 | File | What it holds |
 |---|---|
 | `checks/<NN>-<name>.log` | The whole output of a check whose command ran: a line `stdout:` and that stream, then a line `stderr:` and that stream |
 | `checks/<NN>-<name>.run<K>.log` | The same for the K-th run, from 2, of a check the gate repeated |
-| `results.jsonl` | One line per finished check: `schema_version`, then the fields of the object the envelope's `checks` list holds for it. Each is written before the next check starts |
+| `results.jsonl` | One line per finished run of a check, and one for a check whose command did not run ("A line of `results.jsonl`" below). Each is written before anything else starts |
 | `envelope.json` | The full envelope, also when the caller asked for the brief one or for no JSON. It appears whole or not at all, once the gate has ended |
+| `running.lock` | In a folder of the store alone: locked while the gate writes there, and gone once it has ended. One that a stopped gate left is locked by nobody |
 
 - `NN` is the check's position in the selection, from `01`. The name keeps ASCII letters, digits,
   `.`, `_` and `-`, has every other character replaced by `_`, and is cut at 60 characters.
+- The names convoy makes have a longest length, whatever a check is called and however often it is
+  repeated. The name of a run folder in the store has 20 characters, and that of a log never more than
+  80, for which the check's name is cut further if need be. So no path in the store is more than
+  109 characters longer than that of the store. One that the system does not take all the same, as
+  Windows takes none of 260 or more unless long paths are switched on, is a file that could not be
+  written: a `record` advisory names it and says how long its path is.
 - All three are UTF-8 with `\n` line endings on every platform. A check's output is decoded as
   UTF-8 with replacement, `\r\n` and `\r` are read as `\n`, and it is otherwise unaltered; a stdout
   that ends inside a line gets a line break before `stderr:`. For a check that timed out, the file
   holds what convoy had read when it stopped waiting.
-- `schema_version` is the first field of each line of `results.jsonl`, now `1`. It follows the
-  telemetry's rule: a field added later does not change it, and a reader ignores the fields it does
-  not know. The entries of the envelope itself do not have it.
 - A check that finished without its command running, as for a failed pin or a required command
   that is missing, has its line in `results.jsonl` and no log file. It still counts in `NN`. "A check whose command did not run"
   below says what its fields mean.
-- `results.jsonl` has a line for every finished check, also past the number at which the envelope
+- `results.jsonl` has the lines of every finished check, also past the number at which the envelope
   cuts its `checks` list.
 - A folder with `results.jsonl` and no `envelope.json` belongs to a gate that is still running, was
-  stopped, was ended by an error, or could not write it. Its lines are the checks that finished. The
+  stopped, was ended by an error, or could not write it. Its lines are the runs that finished. The
   last one may be partial when the gate was ended while it was being written: a last line without
   its line break is to be ignored.
 - What was written survives the end of the convoy process, however it ends. It is not made to survive
   a loss of power: convoy does not wait for the disk.
 
-In the envelope, `log_dir` is the absolute path of the folder, or `null` for a gate that ran without
-one. In a check's entry, `output_path` is the absolute path of its log, that of its last run, or `null`, and
+**A line of `results.jsonl`** has these fields, in this order:
+
+| Field | What it says |
+|---|---|
+| `schema_version` | `2`. It follows the telemetry's rule: a field added later does not change it, and a reader ignores the fields it does not know. The entries of the envelope itself do not have it |
+| `run_id` | The name of the run folder, the same on every line |
+| `ts` | When the run of the check ended, ISO 8601 in UTC |
+| the fields of the envelope's entry of the check | Those of this run: its `passed`, `class`, `exit_code`, `killed_by`, `output_path` and so on. `runs` holds the runs of the check so far, this one last, so their number is the number of the run |
+| `key` | `null`. Room for what will tie a result to the tree it was computed on |
+
+- The lines of one check follow each other, and the last is its result. It equals the entry in the
+  envelope, with one exception: a repeat that was tried and ran no command has no line, and the line
+  before it was written without the `not_repeated`, and the words at the end of `detail`, that the
+  entry has for it.
+- A line of `schema_version` `1`, which convoy wrote up to 0.21, is that of a check and not of a run: a
+  repeated check has one, for its last run, and the line has no `run_id`, `ts` or `key`.
+
+In the envelope, `log_dir` is the absolute path of the folder and `run_id` its name, both `null` for a
+gate that ran without one. A line of the hook log that tells of a gate has both too, `null` when the
+gate left none. In a check's entry, `output_path` is the absolute path of its log, that of its last run, or `null`,
+each of its `runs` has the one of that run, and
 `output_truncated` is true when `output_tail` leaves out any of the output convoy read, surrounding
 blank space aside. The envelope's `truncated` is another thing: the checks its list leaves out. The
 usage envelope always has `log_dir`: the path when an error ended a gate whose folder existed, and
@@ -967,38 +1014,50 @@ begins with `isolation failed`.
 
 A named folder that is the workspace or lies inside it, that is not empty, or that cannot be made is
 a usage refusal before any check runs (exit `3`, `error_kind: spec`), and a gate that is refused for
-any other reason leaves no folder. The one exception is a gate whose caller left while it waited for
-its slot: its folder stays, with an empty `results.jsonl` and no envelope. The default folder
-refuses nothing: when it would lie inside the workspace or cannot be made, the gate runs without a
-record. Outside the workspace is not outside the repository: a folder named inside the repository
-that holds the workspace shows up in its status.
+any other reason leaves no folder. The one exception is a gate that ends while it waits for its
+slot, or a firing of the hook that ends `busy`: its folder stays, with an empty `results.jsonl` and no
+envelope, so nobody can read a result in it. The store refuses nothing (below). Outside the
+workspace is not outside the repository: a folder that `--log-dir` names inside the repository that
+holds the workspace shows up in its status.
 
-A named folder and `CONVOY_GATE_LOG_ROOT` may begin with `~`, the home folder of the user convoy runs
-as, alone or before a separator. When that is not known the folder is one that cannot be made.
-Convoy expands nothing else, and `./~` counts as `~`: over MCP, and in `CONVOY_GATE_LOG_ROOT`,
-`$NAME`, `%NAME%` and `~name` are taken literally, while on Windows the command-line parser
-expands `~name`, `$NAME`, `%NAME%` and wildcards in every argument before convoy sees them.
-
-`CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with, names the folder in which the
-default folders are made, so that the records of many runs stand side by side:
-
-- It is created with its parents when absent, and a relative path resolves as one of `--log-dir`
-  does. An empty value counts as unset, and it has no say when `--log-dir` names the folder. It turns
-  no recording on: the hook and `convoy run` still write none.
-- Unset, the default is the system's temporary folder. A record holds the whole output of every
-  check and convoy deletes none, so without a choice it belongs there: many systems clean that
-  folder, and Windows does not by itself.
-- A server that keeps its results sets the variable, to a folder outside every workspace, and cleans
-  that folder itself. A gate started without the variable records elsewhere, so whoever reads the
-  common folder does not see it.
-- It refuses no gate. When the folder it names is the workspace or lies inside it, is a file, or
-  cannot be made, the gate runs without a record and the advisory names the variable.
+A named folder, `CONVOY_GATE_LOG_ROOT` and a folder of `config.toml` may begin with `~`, the home
+folder of the user convoy runs as, alone or before a separator. When that is not known the folder is
+one that cannot be made. Convoy expands nothing else, and `./~` counts as `~`: over MCP, in
+`CONVOY_GATE_LOG_ROOT` and in `config.toml`, `$NAME`, `%NAME%` and `~name` are taken literally, while
+on Windows the command-line parser expands `~name`, `$NAME`, `%NAME%` and wildcards in every argument
+before convoy sees them.
 
 An advisory of kind `record`, which the CLI repeats on stderr, says why a gate ran without a folder, or which
 files of the folder are missing or incomplete, because a write failed or because a check removed or
 changed a log. Neither changes a verdict or an exit code. A check whose log could not be written has
 `output_path` `null`. An `envelope.json` that could not be written is said on stderr alone by the CLI,
-and over MCP by a `record` advisory in the answer. The brief envelope has no advisories.
+over MCP by a `record` advisory in the answer, and by the hook in its log line, as the others. The
+brief envelope has no advisories.
+
+### The store
+
+The store is the folder that holds the run folders, and belongs to one account. Every command that
+reads or writes it finds it by one rule, the first of these that is set:
+
+1. `CONVOY_GATE_LOG_ROOT`, in the environment convoy is started with. An empty value counts as unset,
+   and a relative path resolves as one of `--log-dir` does.
+2. `store` in the account's `config.toml`.
+3. `store/` in convoy's per-user directory: `~/.convoy/store` on a fresh install, on every system
+   (`%USERPROFILE%\.convoy\store` on Windows), and under `CONVOY_HOME` where that is set.
+
+- **It holds what the checks print, and that may be a secret.** Treat it so. On POSIX convoy makes the
+  store, and every run folder in it, for its owner alone. On Windows a run folder is its owner's
+  alone too, and the store has the rights of the folder it lies in.
+- It is created with its parents when absent. `--log-dir` moves the folder of one run and not the
+  store. `convoy verify` reads the folder that `--results` names, which may be the store.
+- **It refuses no gate.** When it cannot be made, or the per-user directory is not known, the gate
+  runs without a record and the advisory says why. The same holds for a store that the variable or the
+  file puts in the tree that is judged, the workspace or the repository that holds it: a record there
+  would change that tree. The default one is left unused in the workspace alone; where the per-user
+  directory lies in the repository git has to ignore it anyway ("The settings" of the slots below).
+- A server that keeps its results apart sets the variable, to a folder outside every repository. A
+  gate started without the variable records elsewhere, so whoever reads the common folder does not
+  see it.
 
 ## The class of a red
 
@@ -1010,7 +1069,7 @@ It says who acts ([01-gate.md](01-gate.md), "The class of a red", for the rules 
 | each check entry of the envelope, so each line of `results.jsonl` | `class` | `product`, `seal`, `environment`, `cap` or `silent`; `null` for a green |
 | each check entry of the envelope, so each line of `results.jsonl` | `killed_by` | What ended the command at a limit: `job object`, `control group`, `process group`, or `process tree` where Windows can make no job object and the tree is ended by its parents ([01-gate.md](01-gate.md), "What ends a check at its limit"). `null` when nothing was killed |
 | each check entry of the envelope, so each line of `results.jsonl` | `survivor` | `true` when a process of the command is known to have outlived that, `false` when the means proves that none did (`job object`, `control group`), `null` when nobody can say, and for a command no limit ended |
-| each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command, in order: `passed`, `class`, `exit_code`, `duration_s`, `killed_by`, `survivor` and `output_path`, which is `null` here: the entry's own `output_path` names the log of the last run. `[]` when the command did not run |
+| each check entry of the envelope, so each line of `results.jsonl` | `runs` | One object for each run of the command, in order: `passed`, `class`, `exit_code`, `duration_s`, `killed_by`, `survivor` and `output_path`, the log of that run. On a line of `results.jsonl` the runs so far. `[]` when the command did not run |
 | each check entry of the envelope, so each line of `results.jsonl` | `not_repeated` | A text that says why a repeat that was due did not run, as `not repeated: <reason>`, which the `detail` says too: no time left, or what stopped it before its command, such as a failed pin or a shell that could not be started. The rest of the entry stays that of the last run. Else `null` |
 | the brief envelope | `classes` | An object from the name of each blocking check that is not green to its class |
 | each check of a line of the hook log | `class` | As in the envelope |
@@ -1036,7 +1095,8 @@ The entry's `timeout_seconds` is the limit of one run and its `duration_s` the t
 ## The tree a gate judged
 
 An envelope says which tree its verdicts belong to, so that they can be read again later. The full
-envelope has these fields; the brief one has none of them, and the hook does not look.
+envelope has these fields, that of a hook's run folder too; the brief one has none of them, and
+neither has the hook log.
 
 | Field | What it says |
 |---|---|
@@ -1091,7 +1151,7 @@ for no trust, and it writes nothing.
 - `verify` has no judging point: a check judged at `integration` alone is asked about like any other,
   and is `never_run` until a gate at `integration` records it. A check that a gate names in
   `not_applicable` was not run by it, as one it names in `left_out`. One that declares `reads` is
-  `never_run` where the hook is the only gate, since the hook records nothing `verify` reads.
+  `never_run` where the hook is the only gate, since the hook does not run it.
 
 **What counts.** Every file ending in `.json`, in any case, under `DIR` is read, at any depth, so a
 folder of run folders is read as it is. One counts when it is a full envelope with the `outcome`
@@ -1114,8 +1174,9 @@ copy lacks the `results.jsonl`: what that copy cut is then a lost result, as fol
 
 An envelope lists at most 50 checks. It cut its list when `truncated` says so, and also when it lists
 fewer than `counts.selected` or has no such number. The lines of a `results.jsonl` beside it are then
-read instead, if each has the `schema_version` `1` and they are its own: as many as `counts.selected`,
-each entry it lists equal to one of them, no check twice, and the `outcome` one that fits them. With
+read instead, the last line of each check for the check, if they have the `schema_version` `2`, or all
+of them `1`, and are its own: of its `run_id`, of as many checks as `counts.selected`, each entry it
+lists the one such a line gives, no check in two places, and the `outcome` one that fits them. With
 them the list is whole: a check that neither they nor `left_out` name was not in the file of that gate.
 Other lines are reported and not used, and the envelope still counts. A check that it does not list
 then, and that `left_out` does not name, is a **lost result**. On that platform no older result, red or
@@ -1239,8 +1300,8 @@ same holds for the acceptance file: with `--pass-accepted`, whoever can write it
 holds for the series file, since a check that is not in it is not asked about: whoever merges passes as
 `SERIES` a copy the implementer cannot write, or compares `spec_sha256` with the one expected. A copy
 that uses `${CONVOY_ORACLES}` and lies in no `.convoy` folder needs that variable set, or `SERIES` left
-out and its path in `$CONVOY_GATE_SPEC`. The hook writes no envelope, so its verdicts are no evidence
-here.
+out and its path in `$CONVOY_GATE_SPEC`. The hook records like any gate, so its verdict on a clean
+tree is evidence here too, when `DIR` is the store it records in.
 
 ## One gate at a time — the slots of a machine
 
@@ -1306,7 +1367,8 @@ hook_waits_for_slot = true
   runs, `waited_s` is `null`, and its log line has `waited_for` `slot` and, in `error`, the seconds.
   The first such stop of a subagent is refused with exit 2; at the next one the subagent may stop,
   recorded as `not_judged`, and a messenger that finds that line exits 2. `convoy verify` counts the
-  checks of such a stop as never run, as it does every check with no envelope. The clock of the wait goes on while a Windows
+  checks of such a stop as never run, as it does every check with no result: the run folder such a
+  firing leaves holds no line and no envelope. The clock of the wait goes on while a Windows
   machine sleeps, and stands still while a Linux one does, so on Windows a limit may be over when
   the machine wakes.
 - **For whom it holds.** For every account, when the machine has its folder: the queue is then the

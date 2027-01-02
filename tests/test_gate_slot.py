@@ -2032,7 +2032,7 @@ def test_an_unusable_home_changes_no_exit_code(machine: _Machine, tmp_path: Path
     envelope = _envelope(gate)
     assert gate.returncode == EXIT_BLOCKED
     assert envelope['waited_s'] is None
-    assert [item['kind'] for item in _advisories(envelope)] == ['slot']
+    assert [item['kind'] for item in _advisories(envelope)] == ['record', 'slot']
 
 
 # Takes turns and says of each whether more gates were inside than there are slots, by files of

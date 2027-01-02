@@ -258,7 +258,8 @@ through the isolation guard, the pins and `requires` anew. The result of a check
 run, so `cap` and `silent` mean a kill after the last repeat. A repeat that stops at one of these, or at a shell
 that cannot be started, is no run: the result stays that of the run before it, whole, so a red is
 not lost to what kept the second run from happening, and it says `not repeated: <reason>`. The
-envelope and the line of `results.jsonl` list every run, and the run folder keeps the output of each.
+envelope lists every run, and the run folder keeps the output of each and a line of `results.jsonl` for
+it, written as the run ends.
 
 The limits of the file count each check once, and so do `convoy validate`, the gate budget and the
 time plan of the hook, the last three over the checks a hook may run: those judged at `attempt`

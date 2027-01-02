@@ -40,7 +40,6 @@ from convoy.core.governance import GovernanceError
 from convoy.core.spec import ATTEMPT, Series, SpecError, load_series
 from convoy.interface.detached import launch_detached
 from convoy.interface.drivers.headless import make_run_id
-from convoy.interface.gate_record import GateRecorder
 from convoy.interface.gate_service import (
     gate_brief_envelope,
     gate_envelope,
@@ -57,6 +56,7 @@ from convoy.interface.git import GitError
 from convoy.interface.run_service import PreflightError, run_series_headless, start_report
 from convoy.interface.run_summary import error_kind, status_of, summarize_run
 from convoy.interface.scaffold import ScaffoldError, scaffold
+from convoy.interface.verdict_store import gate_recorder
 from convoy.interface.workspace_lock import WorkspaceBusyError
 
 _SERVER_NAME = 'convoy'
@@ -407,7 +407,10 @@ def _gate_impl(
         spec = load_gate_spec_file(spec_path, os.environ, root=oracles_root)
     except (OSError, UnicodeDecodeError, SpecError) as exc:
         return gate_usage_envelope(exc, error_kind=error_kind(exc))
-    recorder = GateRecorder(None if log_dir is None else Path(log_dir))
+    try:
+        recorder = gate_recorder(os.environ, None if log_dir is None else Path(log_dir))
+    except SpecError as exc:
+        return gate_usage_envelope(exc, error_kind=error_kind(exc), series_id=spec.id)
     try:
         outcome = run_gate(
             spec,
@@ -497,11 +500,13 @@ async def convoy_gate(
         Field(
             description=(
                 "Optional folder for this run's record: each check's whole output, a line per "
-                'finished check in results.jsonl, and envelope.json. Created when absent; one '
-                'that is not empty, or that is the workspace or inside it, is a usage result. '
-                'Omitted, a new folder is made in $CONVOY_GATE_LOG_ROOT, else in the system '
-                'temporary folder; either way the full envelope names it in log_dir, and the '
-                'brief one does not. A relative path '
+                'finished run of a check in results.jsonl, and envelope.json. Created when absent; '
+                'one that is not empty, or that is the workspace or inside it, is a usage result. '
+                "Omitted, a new folder is made in the store of the server's account "
+                '($CONVOY_GATE_LOG_ROOT, else store in ~/.convoy/config.toml, else '
+                '~/.convoy/store); either way the full envelope names it in log_dir, and the '
+                'brief one does not. With record = false in that file nothing is written, and a '
+                'record advisory says so. A relative path '
                 'resolves against the server working directory, so prefer absolute.'
             )
         ),
@@ -586,8 +591,9 @@ async def convoy_gate(
     ``process group`` or ``process tree``, and whether a process of it is known to have outlived
     that, ``false`` when it is proven that none did, ``null`` when nobody can say; both ``null``
     for a command no limit ended),
-    ``runs`` (one object for each run of the command: the gate repeats a check a
-    limit killed, and an unsteady one the file gives ``reruns``), ``not_repeated`` and a
+    ``runs`` (one object for each run of the command, with the ``output_path`` of each: the gate
+    repeats a check a limit killed, and an unsteady one the file gives ``reruns``),
+    ``not_repeated`` and a
     record of what ran (``command``, ``definition``, a digest of its ``run``, ``independent``,
     ``asset``, ``pins`` and environment names,
     ``env_names``, the sorted names the file set in its environment and never a value,
@@ -606,12 +612,14 @@ async def convoy_gate(
     ``[[prs]]`` phases that differ only in case or end spaces; on Windows ``shell``
     advisories for a ``bash`` that is the WSL launcher (judged by the host's ``PATH``, or the one
     the file sets for the check) and for a check opening with ``sh ``,
-    ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
-    file; and a ``slot`` one when this machine has no folder for the slots of every account, or
+    ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent, as with ``record =
+    false`` in the account's ``config.toml``, or lacks a file; and a ``slot`` one when this
+    machine has no folder for the slots of every account, or
     one that is not used (it names the path and why), when
     the gate asked for a slot of the machine and got none, when a gate
     started by its checks cannot recognise it, or when a value in the machine's settings is wrong),
-    ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
+    ``log_dir`` (the run's folder, which holds all the checks printed, a secret too) and ``run_id``
+    (its name), ``started_at`` and ``finished_at`` (ISO 8601,
     UTC), ``waited_s`` (the seconds the call waited for another gate before its checks started, 0
     when it did not, ``null`` when it ran without a slot), ``head`` (the workspace's ``HEAD``
     commit at gate time, ``null`` outside git; not a claim that the working tree was clean),
@@ -631,7 +639,7 @@ async def convoy_gate(
     LONG GATES: a client may drop a call that lasts too long. When the checks can sum past 30
     minutes, counting twice each one that a limit kills, since it is repeated once by default,
     run ``convoy gate --log-dir <dir>`` in a background shell instead and read the folder. A
-    dropped or stopped gate leaves its finished checks in ``results.jsonl`` there;
+    dropped or stopped gate leaves a line for each finished run in ``results.jsonl`` there;
     ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
     dropped or is ``brief``: only the full answer names the folder otherwise.
 

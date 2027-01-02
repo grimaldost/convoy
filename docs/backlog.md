@@ -1908,6 +1908,17 @@ processes with it, by a job object, a control group or its process group, which 
 
 **Effort** M · **Source** [review]
 
+### CONV-B108 — The whole output is kept, and the envelope says what was left out. (consumer-affecting)
+
+**Change.** Every gate, the hook's included, records in a store of its account (`~/.convoy/store`, or
+where `config.toml` or `CONVOY_GATE_LOG_ROOT` says), with a line of `results.jsonl` for each run of a
+repeated check. `config.toml` can switch the record off, and `convoy store prune` deletes run folders
+older than the limit it states.
+
+**Status.** Built; unreleased.
+
+**Effort** M · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2511,6 +2522,7 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 | CONV-B103 | A red says who acts on it. Cause: a missing program, a killed check or a changed oracle was handed to the implementer to repair and counted as a trustworthy red. Change: a class on every red, by rule, with `blocking_red` unchanged; `requires`, `environment_exit_codes`, `[gate] repeat_after_kill` and `reruns`; the exit codes in `core/exit_codes.py`, so no module of the gate loads the run driver. | unreleased |
 | CONV-B104 | A check is judged where its file says, and a gate can judge named tasks. Cause: a scope check could not pass on a joined commit, and nothing told a check which base or task it judged. Change: `judged_at`, `reads`, `[[prs]] ungated`, `--at`, `--task`, `--members` and `--base`, with a named task that no blocking check gates refused. | unreleased |
 | CONV-B107 | The gates of every account take turns, and a killed check takes its processes with it. Cause: two accounts of one machine did not wait for each other, a hook whose wait ended judged beside another suite, and a process whose parent had gone outlived the kill. Change: `convoy machine init` and its folder, `hook_waits_for_slot`, the `busy` end of a hook, `silence_seconds` with the class `silent`, a job object or a control group for each check, `killed_by` and `survivor`. | unreleased |
+| CONV-B108 | What a gate printed is kept until its owner says otherwise. Cause: the default record lay in a temporary folder that the system cleans, the hook left none, and a repeated check had one line for all its runs. Change: a store for each account, `config.toml` with `record`, `store` and `store_keep_days`, a line for each run with its `run_id` and `ts`, the run folder named in the hook log, and `convoy store prune`, which leaves all that is not a run folder by its name and content. | unreleased |
 
 ### Built in the 2026-12-25 round (served by 0.21.0)
 

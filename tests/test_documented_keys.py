@@ -3,7 +3,8 @@
 The three lists of docs/design/02-formats.md (``### Settings``, ``### Declarations`` and
 ``### Structural keys``) name every key a loader accepts, with the values it may take and the
 default the loader applies. A key on one side alone is a red, and so is a value or a default
-that differs. ``### Settings of the machine`` does the same for ``machine.toml`` and what reads it.
+that differs. ``### Settings of the machine`` does the same for ``machine.toml`` and what reads it,
+and ``#### Settings of the account``, inside ``### Settings``, for the account's ``config.toml``.
 """
 
 import copy
@@ -19,6 +20,7 @@ from convoy.core import spec
 from convoy.core.spec import SpecError, load_gate_spec, load_series
 from convoy.interface import gate_slot
 from convoy.interface.gate_slot import SlotSettings, read_settings
+from convoy.interface.verdict_store import ACCOUNT_KEYS, AccountSettings, read_account
 
 _DOCUMENT = Path(__file__).resolve().parents[1] / 'docs' / 'design' / '02-formats.md'
 _LISTS = ('Settings', 'Declarations', 'Structural keys')
@@ -33,7 +35,7 @@ def _documented(headings: tuple[str, ...] = _LISTS) -> list[tuple[Key, str, str]
     lines = _DOCUMENT.read_text(encoding='utf-8').splitlines()
     rows: list[tuple[Key, str, str]] = []
     for heading in headings:
-        start = lines.index(f'### {heading}') + 1
+        start = lines.index(heading if heading.startswith('#') else f'### {heading}') + 1
         end = next((n for n in range(start, len(lines)) if lines[n].startswith('#')), len(lines))
         table = [
             [cell.strip() for cell in line.strip('|').split('|')]
@@ -493,3 +495,75 @@ def test_each_key_of_the_machines_file_is_read_as_it_is_documented(
     assert key[1] in advisory.message
     closed = {'true', 'false'} if isinstance(value, bool) else set()
     assert set(re.findall(r'`([^`]*)`', values)) == closed
+
+
+# --- the file of the account ----------------------------------------------------------------
+
+_ACCOUNT = ('#### Settings of the account',)
+_KEEP = 'store_keep_days'
+# What reads each key of ``config.toml``, a folder as the document writes one.
+_ACCOUNT_READS: dict[str, Callable[[AccountSettings], object]] = {
+    'record': lambda settings: settings.record,
+    'store': lambda settings: _folder(settings.store),
+    _KEEP: lambda settings: settings.store_keep_days or 'forever',
+    'series_state': lambda settings: _folder(settings.series_state),
+    'notice_command': lambda settings: settings.notice_command,
+}
+# A value of each key that is not its default, and one it does not take.
+_ACCOUNT_SAMPLES: dict[str, tuple[object, object]] = {
+    'record': (False, 1),
+    'store': ('records/', ''),
+    _KEEP: (7, 0),
+    'series_state': ('state/', 5),
+    'notice_command': ('tell me', ['tell', 'me']),
+}
+
+
+def _folder(path: Path | None) -> str:
+    assert path is not None
+    return f'{path.name}/'
+
+
+def _account(home: Path, values: dict[str, object]) -> AccountSettings:
+    (home / 'config.toml').write_text(tomli_w.dumps(values), encoding='utf-8')
+    return read_account({'CONVOY_HOME': str(home)})
+
+
+def test_the_keys_of_the_accounts_file_are_those_that_are_read() -> None:
+    documented = sorted(key for key, _, _ in _documented(_ACCOUNT))
+    assert documented == sorted(('', key) for key in ('convoy_schema', *_ACCOUNT_READS))
+    assert {'convoy_schema', *_ACCOUNT_READS} == ACCOUNT_KEYS
+
+
+def test_the_accounts_file_takes_no_other_key_with_the_stamp_or_without(tmp_path: Path) -> None:
+    for stamp in ({}, {'convoy_schema': 1}):
+        assert _account(tmp_path, stamp).written == stamp.keys()
+        with pytest.raises(SpecError, match="'recrod'; did you mean 'record'"):
+            _account(tmp_path, {**stamp, 'recrod': False})
+
+
+def test_no_key_of_the_accounts_file_is_read_in_a_series_file() -> None:
+    for name in _ACCOUNT_READS:
+        with pytest.raises(SpecError, match=name):
+            load_gate_spec(_with(('', name), 1), env={})
+
+
+@pytest.mark.parametrize('key', sorted(_ACCOUNT_READS))
+def test_each_key_of_the_accounts_file_is_read_as_it_is_documented(
+    key: str, tmp_path: Path
+) -> None:
+    """Its value, the default the document gives, and the refusal of a value it does not take."""
+    ((values, default),) = [(v, d) for k, v, d in _documented(_ACCOUNT) if k == ('', key)]
+    value, wrong = _ACCOUNT_SAMPLES[key]
+    read = _ACCOUNT_READS[key]
+    assert read(_account(tmp_path, {key: value})) == value
+    written = re.match(r'(none|`([^`]*)`)', default)
+    assert written, default
+    expected = 'none' if written[2] is None else written[2]
+    assert _whole(read(_account(tmp_path, {}))) == expected
+    with pytest.raises(SpecError, match=key):
+        _account(tmp_path, {key: wrong})
+    closed = {'record': {'true', 'false'}, _KEEP: {'"forever"'}}.get(key, set())
+    assert set(re.findall(r'`([^`]*)`', values)) == closed
+    if key == _KEEP:
+        assert read(_account(tmp_path, {key: 'forever'})) == 'forever'

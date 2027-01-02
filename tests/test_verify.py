@@ -853,7 +853,8 @@ def test_a_red_a_cut_envelope_lists_is_not_undone_by_the_lines_beside_it(cut: Pr
 
 def test_a_line_of_another_version_does_not_let_an_older_green_stand(cut: Project) -> None:
     text = _lines(cut).read_text(encoding='utf-8')
-    changed = re.sub(r'"schema_version": 1(?=.*\n$)', '"schema_version": 2', text)
+    changed = re.sub(r'"schema_version": 2(?=.*\n$)', '"schema_version": 3', text)
+    assert changed != text
     _lines(cut).write_text(changed, encoding='utf-8')
     report = cut.report(1)
     # The envelope still counts: what it lists stands, and what it cut is lost.

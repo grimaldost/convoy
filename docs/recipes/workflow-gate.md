@@ -280,15 +280,17 @@ Each firing appends one JSON line to `.convoy/hook.log` in the project root; an 
 worktree of the project is logged there too, not in the worktree. Count the lines with
 `"leg": "judge"`; the `messenger` leg does not fire for Workflow agents. Below, fields that do not
 help in reading the verdict (`session_id`, `tool_name`, `tool_use_id`, `model`, `cwd`,
-`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, `waited_s`,
-`advisories`, and `anchor`, `agent_tree` and `tree_mismatch`, which
+`convoy_version`, `checks`, `spec`, `spec_sha256`, `workspace`, `gate_ms`, `log_dir`, `run_id`,
+`waited_s`, `advisories`, and `anchor`, `agent_tree` and `tree_mismatch`, which
 [Worktree-isolated agents](#worktree-isolated-agents) describes) are left out. Timestamps
 and ids are from the run that produced them. When a check timed out, look at two of them: `waited_s`
 `null` with an advisory of kind `slot` that says it ran without one: the gate may have run beside
 another, so run it again before you raise a limit. An advisory that the machine has no folder for
 its slots stands in every line until `convoy machine init` was run there, and says that gates of
 other accounts may have run beside it. So does one that names a path and says why the folder is not
-used; an administrator removes that path and runs the command.
+used; an administrator removes that path and runs the command. `log_dir` is the folder the gate left in
+the store of the account, with the whole output of each check, which may hold a secret a check
+printed; `null` with an advisory of kind `record` says why there is none.
 
 **Pass.** `outcome` `completed`, no red, hook exit code 0:
 

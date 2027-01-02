@@ -340,6 +340,7 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         'not_applicable': [],
         'left_out': [{'name': 'later-only', 'blocking': True, 'phases': ['later']}],
         'log_dir': None,
+        'run_id': None,
         'exit_code': EXIT_BLOCKED,
         'convoy_version': __version__,
     }
@@ -1427,7 +1428,7 @@ def test_no_env_value_reaches_the_envelope_the_record_or_stderr(
     ]
     assert not [text for text in shown if _PLANTED in text]
     lines = written['results.jsonl'].decode('utf-8').splitlines()
-    assert [json.loads(line)['env_names'] for line in lines] == [['TOKEN']] * 4
+    assert [json.loads(line)['env_names'] for line in lines] == [['TOKEN']] * 5
 
 
 @pytest.mark.parametrize('refusal', ['isolation', 'unknown name'])

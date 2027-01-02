@@ -15,6 +15,22 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) An account has a file of settings, `config.toml` in `CONVOY_HOME`
+  (CONV-B108).** `record` (true by default), `store` (the folder its gates record in) and
+  `store_keep_days` (a number of days, 1 or more, or `"forever"`; 90 by default) are read;
+  `series_state` and `notice_command` are taken and checked for later use. It may carry the schema
+  stamp. An unknown key or a wrong value is a usage refusal, naming the file and the key, of `convoy
+  gate` and `convoy_gate`, and the hook answers it as a gate file that does not
+  load. With `record = false` no gate of the account writes a run folder, not even one `--log-dir`
+  names, and an advisory of kind `record` says so.
+- **(consumer-affecting) The hook records its gates (CONV-B108)**, in the store of the account, whole
+  outputs and envelope like `convoy gate`, and prints nothing of it. Each line of the hook log that
+  tells of a gate has `log_dir` and `run_id`, and its `advisories` say why there is no record. In a
+  clean tree such a record is evidence for `convoy verify --results <store>`, which did not see the
+  hook's verdicts before; so its red counts there too.
+- **(consumer-affecting) New fields (CONV-B108).** `run_id`, the name of the run folder, in the
+  envelope, beside `log_dir`. In each of the `runs` of a check entry, `output_path` now names the log
+  of that run, where it was `null`.
 - **(consumer-affecting) The gates of every account of a machine can take turns (CONV-B107).**
   `convoy machine init`, run once by an administrator, makes one folder (`%ProgramData%\convoy`,
   `/var/lib/convoy` or `/Library/Application Support/convoy`; `CONVOY_MACHINE_DIR` moves it) with
@@ -116,6 +132,21 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Changed
 
+- **(consumer-affecting) A gate records in the store of its account, and no longer in the system's
+  temporary folder (CONV-B108).** The store is what `CONVOY_GATE_LOG_ROOT` names, as before, else
+  `store` in `config.toml`, else `~/.convoy/store`.
+
+  Blast radius. A program that looked for `convoy-gate-…` in the temporary folder finds the folder in
+  `log_dir`. Nothing cleans the store, and it holds all that the checks of
+  the account printed, secrets included; `record = false` turns the record off. The run folders
+  that earlier versions left in the temporary folder stay there. A folder that `CONVOY_GATE_LOG_ROOT`
+  puts in the repository that is judged is no longer used, also outside the workspace: the gate runs
+  without a record and says so.
+- **(consumer-affecting) `results.jsonl` has one line for each finished run of a check, and its
+  `schema_version` is `2` (CONV-B108).** It had one for each check, whatever its runs. Each line is
+  written as the run ends and says of that run what the envelope says of the check, with the new
+  `run_id`, `ts` and `key` (`null` for now). A reader takes the last line of a check for its result.
+  `convoy verify` reads both versions.
 - **(consumer-affecting) A hook whose wait for a slot ends runs no check, and ends `busy`
   (CONV-B107).** Until this release it ran its gate beside the other one. The first such stop of a
   subagent is refused with exit 2; at the second it may stop, recorded as `not_judged`, which the
