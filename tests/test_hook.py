@@ -798,8 +798,11 @@ def test_an_unknown_home_folder_is_a_gate_that_could_not_run(
     assert (first.log_path is not None) == vouched
 
     retry = decide(_stop_payload(root, transcript, stop_hook_active=True), env)
-    assert (retry.exit_code, retry.stderr) == (HOOK_EXIT_SILENT, '')
-    assert retry.record is not None and retry.record['outcome'] == 'usage'
+    assert retry.exit_code == HOOK_EXIT_SILENT
+    assert retry.record is not None and retry.record['outcome'] == 'not_judged'
+    assert 'set CONVOY_HOME' in retry.record['reason']
+    # Said on stderr where no line can say it.
+    assert ('set CONVOY_HOME' in retry.stderr) != vouched
 
 
 # --- the review's cases -------------------------------------------------------------------
@@ -3285,9 +3288,9 @@ def test_an_unforeseen_error_of_the_messenger_is_told_to_the_orchestrator(
     assert _log_lines(root)[0]['outcome'] == 'usage'
 
 
-@pytest.mark.parametrize('place', ['find_gate_spec', 'refusal_reason'])
-def test_an_unforeseen_error_before_the_trust_is_known_writes_no_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+@pytest.mark.parametrize('place', ['find_gate_spec', 'judged_target', 'refusal_reason'])
+def test_an_unforeseen_error_before_the_trust_is_known_writes_no_file_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], place: str
 ) -> None:
     root = tmp_path / 'proj'
     _project(root, _check('bad', _RED))
@@ -3295,10 +3298,31 @@ def test_an_unforeseen_error_before_the_trust_is_known_writes_no_file(
     env = _home(tmp_path)
 
     first = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+    capsys.readouterr()
     retry = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
 
     assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
     assert _log_lines(root) == []
+    said = capsys.readouterr().err
+    assert 'nobody-foresaw-this' in said and 'stops ungated' in said
+
+
+@pytest.mark.parametrize('place', ['refusal_reason', 'working_tree_of', 'gated_tree', '_mismatch'])
+def test_an_unforeseen_error_once_the_trust_is_known_is_logged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """In the log of the anchor, for an agent whose worktree goes away."""
+    project, worktree = _project_with_worktree(tmp_path, _check('ok', _OK))
+    env = _env_trusting(tmp_path, project)
+    with monkeypatch.context() as broken:
+        _raise_in(broken, place)
+        first = run_hook(_writer_stop(tmp_path, worktree, 'agent-a'), env)
+        retry = run_hook(_writer_stop(tmp_path, worktree, 'agent-a', stop_hook_active=True), env)
+
+    assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
+    assert [line['outcome'] for line in _log_lines(project)] == ['usage', 'not_judged']
+    told = decide(_payload(project, tool_response={'agentId': 'agent-a'}), env)
+    assert told.exit_code == HOOK_EXIT_FEEDBACK and 'nobody-foresaw-this' in told.stderr
 
 
 def test_an_event_whose_folder_no_system_takes_is_refused_once(tmp_path: Path) -> None:

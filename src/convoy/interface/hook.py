@@ -60,7 +60,8 @@ run`` is driving (its lock exists) is refused loudly too: the run's commit step 
 the whole tree. A gate that cannot run (an unreadable or invalid spec, a refused
 invocation, a dead workspace) is exit 2 with a one-line reason — the loud answer,
 because a hook that swallowed its own misconfiguration would look like a green gate. So is
-any error nobody foresaw (:func:`_unforeseen`). On the retry each of them is a ``not_judged`` stop.
+any error nobody foresaw (:func:`_unforeseen`). On the retry each of them is a ``not_judged`` stop,
+or a reason on stderr where no trusted spec says which log to write (:func:`_no_gate`).
 
 The plugin does not start this process for the first two switches. Its handler runs
 ``hook_guard.py`` first, a standard-library script that exits 0 by itself when no spec is
@@ -1058,13 +1059,40 @@ def _decide_dispatch(
 
 @dataclass
 class _Found:
-    """What a firing knows once its spec is trusted: where its line goes, and what it stamps.
+    """What a firing knows so far: where its line goes, and what the line says of the trees.
 
-    Until then an untrusted project is not to be written into, and there is no log to name.
+    The log is known as soon as the spec is trusted. Until then there is none: an untrusted
+    project is not to be written into.
     """
 
     log: Path | None = None
     stamp: dict[str, Any] = field(default_factory=dict)
+
+
+def _no_gate(payload: Mapping[str, Any], found: _Found, why: str) -> HookResult:
+    """The answer of a firing that ended before its gate, by *why* and with what it had *found*.
+
+    The first stop is refused. On the retry the agent may stop, recorded as ``not_judged``, which
+    the messenger tells the orchestrator of, so what comes back at every stop holds no agent for
+    ever. Where there is no log to record it in, stderr has the reason.
+    """
+    retry = _string(payload, 'hook_event_name') == 'SubagentStop' and bool(
+        payload.get('stop_hook_active')
+    )
+    if retry:
+        reason = _still_could_not_run(why)
+        record = _record(payload, outcome='not_judged', reason=reason, error=why, **found.stamp)
+        said = '' if found.log is not None else f'convoy hook: {reason}\n'
+        return _finish(HookResult(HOOK_EXIT_SILENT, said, record, found.log))
+    where = f' ({found.stamp["spec"]})' if 'spec' in found.stamp else ''
+    return _finish(
+        HookResult(
+            HOOK_EXIT_FEEDBACK,
+            f'convoy hook: the gate could not run{where}: {why}\n',
+            _record(payload, outcome='usage', error=why, **found.stamp),
+            found.log,
+        )
+    )
 
 
 def _unforeseen(payload: Mapping[str, Any], found: _Found, exc: Exception) -> HookResult:
@@ -1072,32 +1100,9 @@ def _unforeseen(payload: Mapping[str, Any], found: _Found, exc: Exception) -> Ho
 
     The one place for them. Left to itself such an exception ends the hook with exit 1, which
     Claude Code does not read as a refusal, so the agent would stop unjudged and nobody hear of
-    it. The bound is that of the other answers of this kind: the first stop is refused, and on
-    the retry the agent may stop, recorded as ``not_judged``, which the messenger tells the
-    orchestrator of, so an exception that comes back at every stop holds no agent for ever.
+    it.
     """
-    why = f'{type(exc).__name__}: {exc}'
-    retry = _string(payload, 'hook_event_name') == 'SubagentStop' and bool(
-        payload.get('stop_hook_active')
-    )
-    if retry:
-        record = _record(
-            payload,
-            outcome='not_judged',
-            reason=_still_could_not_run(why),
-            error=why,
-            **found.stamp,
-        )
-        result = HookResult(HOOK_EXIT_SILENT, '', record, found.log)
-    else:
-        where = f' ({found.stamp["spec"]})' if 'spec' in found.stamp else ''
-        result = HookResult(
-            HOOK_EXIT_FEEDBACK,
-            f'convoy hook: the gate could not run{where}: {why}\n',
-            _record(payload, outcome='usage', error=why, **found.stamp),
-            found.log,
-        )
-    return _finish(result)
+    return _no_gate(payload, found, f'{type(exc).__name__}: {exc}')
 
 
 def decide(
@@ -1121,7 +1126,7 @@ def decide(
 def _decide(
     payload: Mapping[str, Any], env: Mapping[str, str], waits: Waits, found: _Found
 ) -> HookResult:
-    """:func:`decide` but for an exception; *found* gets what the answer to one needs."""
+    """:func:`decide` but for an exception; *found* gets what :func:`_no_gate` needs."""
     event = _string(payload, 'hook_event_name')
     if event == 'PostToolUse':
         if _string(payload, 'tool_name') not in DISPATCH_TOOLS:
@@ -1151,23 +1156,15 @@ def _decide(
         # CONV-B75 is trusted, that tree is judged, and the verdict says so, rather than a
         # tree that was gated going silent (gate_service.fallback_gate).
         target = judged_target(spec_path, cwd, env)
+        if target.decision.status != 'untrusted':
+            found.log = (target.decision.anchor or target.workspace) / HOOK_LOG_RELPATH
+            found.stamp = _stamp(target.spec, target.workspace)
         trust_advice = refusal_reason(target, env)
     except HomeUnknownError as exc:
         # Unlike a trust list that cannot be read, which trusts nothing: the list is not found, so
         # this may be an armed project, and its gate must not go missing without a word.
-        retry = event == 'SubagentStop' and bool(payload.get('stop_hook_active'))
-        return _finish(
-            HookResult(
-                HOOK_EXIT_SILENT if retry else HOOK_EXIT_FEEDBACK,
-                '' if retry else f'convoy hook: the gate could not run ({spec_path}): {exc}\n',
-                _record(
-                    payload,
-                    outcome='usage',
-                    error=str(exc),
-                    **_stamp(spec_path, gate_root(spec_path, cwd)),
-                ),
-            )
-        )
+        found.stamp = found.stamp or _stamp(spec_path, gate_root(spec_path, cwd))
+        return _no_gate(payload, found, str(exc))
     except SpecError as exc:
         workspace = gate_root(spec_path, cwd)
         return _finish(
@@ -1224,7 +1221,7 @@ def _decide(
             record['reason'] = message
             return finish(HookResult(HOOK_EXIT_SILENT, message + '\n', record))
         return _finish(HookResult(HOOK_EXIT_SILENT, '', record))
-    found.log, found.stamp = tree.log, stamp
+    found.stamp = stamp
     agent_in_worktree = tree.mismatch and _is_linked_worktree(tree.agent_tree)
     if decision.status == 'changed' and agent_in_worktree:
         # Reached through the fallback: the agent works in a worktree, and the tree judged

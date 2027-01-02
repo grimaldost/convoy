@@ -232,7 +232,10 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   (CONV-B109).** Such an error ended the hook with exit 1, which Claude Code does not read as a
   refusal, and left no line in the log. It is now a gate that could not run: the first stop is refused
   with exit 2 and a `usage` line, and the next one is let through as `not_judged`, which the messenger
-  reports with exit 2. A project that is not trusted still gets no file. A line of the log that cannot
+  reports with exit 2. An error that comes before the hook knows that the spec is trusted, as for an
+  event whose folder no system takes or a trust list that cannot be read, writes no line, since the
+  project may be one nobody trusts: the next stop then says the reason on stderr, with exit 0, and so
+  does one of a user whose home folder is not known, which said nothing. A line of the log that cannot
   be written, for whatever reason, is told on stderr and changes no verdict.
 - **A pipe, a device or a folder in the place of a file of `.convoy/` no longer costs a verdict
   (CONV-B109).** On POSIX the hook opened a pipe that the judged agent had put at `hook.log`,
