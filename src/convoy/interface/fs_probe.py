@@ -143,7 +143,6 @@ def isolation_result(workspace: Path, check: Check) -> CheckResult | None:
     - ``asset`` is ``workspace`` or lies inside it, by any name of that folder
       (:func:`lies_inside`) -> fail closed
     - ``asset`` does not exist -> fail closed
-    - the system cannot look at ``asset``, as at a path longer than it takes -> fail closed
     - otherwise -> ``None`` (isolated; run it)
 
     Non-blocking or non-independent checks always return ``None``.
@@ -154,20 +153,29 @@ def isolation_result(workspace: Path, check: Check) -> CheckResult | None:
     if not check.asset:
         return _fail(check, 'blocking independent check declares no out-of-tree asset')
 
+    # Resolved so containment survives symlinks, ``..`` and relative assets.
+    # ``strict=False``: a nonexistent asset must still resolve so we can test
+    # containment, then report the missing path.
+    asset = Path(check.asset).resolve()
+
+    if lies_inside(asset, Path(workspace)):
+        return _fail(check, f'asset {check.asset!r} is inside the scored workspace')
+
+    if not asset.exists():
+        return _fail(check, f'asset {check.asset!r} does not exist')
+
+    return None
+
+
+def isolation_refusal(workspace: Path, check: Check) -> CheckResult | None:
+    """:func:`isolation_result` for a gate: an asset the system cannot look at fails closed too.
+
+    So does a path longer than it takes, which is a ``ValueError`` on Windows. ``convoy run`` asks
+    the other one and ends at the error: it is frozen (ADR-0011).
+    """
     try:
-        # Resolved so containment survives symlinks, ``..`` and relative assets.
-        # ``strict=False``: a nonexistent asset must still resolve so we can test
-        # containment, then report the missing path.
-        asset = Path(check.asset).resolve()
-
-        if lies_inside(asset, Path(workspace)):
-            return _fail(check, f'asset {check.asset!r} is inside the scored workspace')
-
-        if not asset.exists():
-            return _fail(check, f'asset {check.asset!r} does not exist')
+        return isolation_result(workspace, check)
     except OSError as exc:
         return _fail(check, f'asset {check.asset!r} cannot be looked at: {exc.strerror or exc}')
     except ValueError as exc:  # a path no system takes, as with a NUL, or one too long
         return _fail(check, f'asset {check.asset!r} cannot be looked at: {exc}')
-
-    return None

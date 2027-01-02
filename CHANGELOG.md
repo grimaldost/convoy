@@ -257,13 +257,13 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   unjudged. `convoy run` still loads such a file.
 - **An `asset` that the system cannot look at is an isolation that nothing backs (CONV-B109)**, as one
   that does not exist is: the refusal of `convoy gate` and `convoy validate`, exit 3, names the check.
-  On Windows a path longer than some 32,000 characters ended both in an error. The pre-flight of `convoy
-  run` makes the same look, so it refuses there too, a NUL in `asset` included, where it ended in an
-  error.
-- **A TOML file nested too deep is refused as one that is no TOML (CONV-B109)**, a series file, also
-  by `convoy run`, and the trust list, where it ended the command or the hook in an error. So is a
-  trust list that holds a number longer than Python reads. `convoy gate --trust` refuses a list that
-  is no text, too, and names it, where it ended in an error.
+  On Windows a path longer than some 32,000 characters ended both in an error, as it still does
+  `convoy run`.
+- **A TOML file nested too deep is refused as one that is no TOML (CONV-B109)**, by all that reads it
+  for a gate, where it ended the command or the hook in an error; `convoy gate --trust` no longer pins
+  it, and `convoy run` still ends in the error. So is a trust list nested as deep, or with a number
+  longer than Python reads. `convoy gate --trust` refuses a list that is no text, too, and names it,
+  where it ended in an error.
 - **A verdict whose text holds U+2028, U+2029 or U+0085 reaches the messenger (CONV-B109).** The
   hook log was split at those characters too, so the line of such a verdict was lost for it, and it
   judged again or said that nobody had.
@@ -277,8 +277,6 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   for ever; and when that program failed, or the name of the process held a comma, a live process
   read as dead, and a second gate took the judge lock of the first. A process that cannot be asked
   about now counts as alive.
-- **The lock of a run is released while another program reads it (CONV-B109).** On Windows a
-  `convoy status` at that moment made the release fail: the run ended in an error, and the lock stayed.
 
 ## [0.21.0] - 2026-12-27
 

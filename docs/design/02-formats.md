@@ -128,7 +128,8 @@ Per-PR governance follows four rules:
   path into the spec. `repair_hint` is prose and is never expanded.
 - **A NUL in `run` or `asset` is refused when a gate loads the file**, naming the check and the
   key, by everything that reads it for a gate, `convoy validate` and `--trust` included, since no
-  system takes one in a command or a path. `convoy run` still loads the file.
+  system takes one in a command or a path. So is a file whose values are nested too deep to be read,
+  as one that is no TOML. `convoy run` still loads the first and ends in an error at the second.
 - **The gate is series-global by default, and may be scoped by phase.** A check with
   neither `phases` nor `phases_from` runs after **every** PR — the default, so a series
   that scopes nothing behaves as it always did. A check that names `phases` gates only the PRs whose

@@ -3331,7 +3331,7 @@ def test_trust_refuses_a_gate_file_with_a_newer_stamp_and_pins_nothing(
     assert not (home / 'hook-trust.toml').exists()
 
 
-def test_trust_pins_a_gate_file_nested_too_deep_without_a_traceback(
+def test_trust_refuses_a_gate_file_nested_too_deep_and_pins_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     home = tmp_path / 'home'
@@ -3343,8 +3343,9 @@ def test_trust_pins_a_gate_file_nested_too_deep_without_a_traceback(
 
     result = runner.invoke(cli.app, ['gate', '--trust', '-w', str(project)])
 
-    assert result.exit_code == EXIT_OK, repr(result.exception)
-    assert (home / 'hook-trust.toml').exists()
+    assert result.exit_code == EXIT_USAGE, repr(result.exception)
+    assert 'nested too deep' in result.stderr
+    assert not (home / 'hook-trust.toml').exists()
 
 
 @pytest.mark.parametrize('series', [False, True])
@@ -3568,10 +3569,15 @@ def test_a_nul_in_a_check_is_refused_by_every_command_that_reads_it_for_a_gate(
     assert not (home / 'hook-trust.toml').exists()
 
 
+@pytest.mark.parametrize('series', [False, True], ids=['gate-only', 'series'])
 @pytest.mark.parametrize('command', ['gate', 'validate'])
-def test_a_file_nested_too_deep_is_refused_as_no_toml(tmp_path: Path, command: str) -> None:
+def test_a_file_nested_too_deep_is_refused_as_no_toml(
+    tmp_path: Path, command: str, series: bool
+) -> None:
+    _, prompts, outputs = _layout(tmp_path)
     spec = tmp_path / 'gate.toml'
-    spec.write_text(f'{_gate_only_toml()}\nzz = {"[" * 20_000}', encoding='utf-8')
+    text = _series_toml(prompts, outputs) if series else _gate_only_toml()
+    spec.write_text(f'{text}\nzz = {"[" * 20_000}', encoding='utf-8')
 
     result = runner.invoke(cli.app, [command, str(spec), '-w', str(tmp_path)])
 

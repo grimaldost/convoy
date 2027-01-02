@@ -88,7 +88,7 @@ from convoy.core.spec import (
     spelled,
 )
 from convoy.interface.fs_probe import (
-    isolation_result,
+    isolation_refusal,
     open_regular,
     read_regular,
     working_tree_of,
@@ -1392,7 +1392,7 @@ def run_gate(
         if check.reads
     }
     for check in selected:
-        refused = isolation_result(workspace, check)
+        refused = isolation_refusal(workspace, check)
         if refused is not None:
             raise IsolationRefusedError(
                 f'check {check.name!r}: {refused.detail} — a gate-spec defect, not a '

@@ -147,7 +147,7 @@ def workspace_lock(workspace: Path) -> Generator[None]:
             f.write(str(os.getpid()))
         yield
     finally:
-        _unlink(lock_path)
+        lock_path.unlink(missing_ok=True)
 
 
 def _unlink(path: Path) -> None:

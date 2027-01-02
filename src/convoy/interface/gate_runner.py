@@ -33,7 +33,7 @@ from typing import Protocol
 
 from convoy.core.gate import CAP, ENVIRONMENT, PRODUCT, SILENT, CheckResult, CheckRun
 from convoy.core.spec import GATE_VARIABLES, Check
-from convoy.interface.fs_probe import isolation_result
+from convoy.interface.fs_probe import isolation_refusal, isolation_result
 from convoy.interface.pin_probe import pin_result
 from convoy.interface.proc import ProcResult, kill_seconds, run_with_timeout
 
@@ -198,7 +198,8 @@ class SubprocessGateRunner:
         """*isolation_class* is the class of a red for an isolation that nothing backs.
 
         The gate service refuses such a check before it runs anything, so one that fails here
-        lost its asset during the gate, which is a ``seal`` red. ``convoy run`` passes none.
+        lost its asset during the gate, which is a ``seal`` red, and so is one that the system can
+        no longer look at. ``convoy run`` passes none, and ends at such an asset as it did.
 
         *repeat_after_kill* is how often a check a limit killed is run again, and *rerun_red*
         whether a ``product`` red is run again as often as its check's ``reruns`` says.
@@ -313,7 +314,8 @@ class SubprocessGateRunner:
         """What the command of *check* gave, or why the command did not run."""
         # Fail-closed: never run a check whose independence isn't backed, or whose own
         # files are not the ones its author pinned.
-        unbacked = isolation_result(workspace, check)
+        look = isolation_result if self._isolation_class is None else isolation_refusal
+        unbacked = look(workspace, check)
         if unbacked is not None:
             return replace(unbacked, outcome_class=self._isolation_class)
         unsealed = pin_result(workspace, check)

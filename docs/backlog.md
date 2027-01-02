@@ -1931,24 +1931,33 @@ unjudged, and a verdict whose text held U+2028 was no line for the messenger.
 **Change.** The system itself is asked whether a process runs. Only regular files are opened as the
 hook's log and locks, git's pointers, a project's spec and the trust list. A NUL in `run` or `asset`, and a file nested too deep, are refused at load. The
 log is split at line feeds alone. Any other error is a gate that could not run: the first stop is
-refused and the next is `not_judged`. The release of the run lock waits for a reader to close the file.
+refused and the next is `not_judged`, which the messenger tells the orchestrator.
 
 **Status.** Built; unreleased.
 
 **Effort** M · **Source** [review]
 
-### CONV-B110 — Two waits without an end stay in the frozen runner.
+### CONV-B110 — Two waits without an end, and four smaller defects, stay in the frozen runner.
 
 **Cause / evidence.** `config_isolation.py` makes a spawn's folder with `tempfile.mkdtemp`, which on
 Windows tries about two thousand million names where the temporary folder takes files and refuses a
 new folder; the run holds its lock by then. And no git call of `git.py` has a limit: a commit that
 asks for the passphrase of a signature in a window nobody sees, or a git hook that never ends, keeps
-the run for ever. [review: 2026-12 reading of the waits of the gate and the hook]
+the run for ever. Beside them, what the gate no longer does and the run still does: the release of
+the run lock is one plain delete, which on Windows fails while a `convoy status` reads the file, so
+the run ends in an error and the lock stays; and a series file nested too deep to be read, and the
+`asset` of a blocking independent check that the system cannot look at (a NUL, or on Windows a path
+longer than it takes), end it in a traceback. The agent's stream is split at U+2028, U+2029 and
+U+0085 too, so an event whose text holds one is lost. [review: 2026-12 reading of the waits of the
+gate and the hook]
 
-**Change.** None yet. ADR-0011 freezes the runner and excepts neither. The first takes a bounded
-search for a name, the second a limit that ends git with its whole process tree and is a `GitError`.
+**Change.** None yet. ADR-0011 freezes the runner and excepts none of these. The first wait takes a
+bounded search for a name, the second a limit that ends git with its whole process tree and is a
+`GitError`. The release takes the repeated delete of the judge lock (`workspace_lock._unlink`), the
+file and the asset the refusals of a gate, and the stream a split at line feeds alone.
 
-**Done when.** Both end by themselves, before anything that runs unattended uses these two modules.
+**Done when.** Both waits end by themselves, and the rest is corrected, before anything that runs
+unattended uses these modules.
 
 **Status.** Open; waits on ADR-0011.
 

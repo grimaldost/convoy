@@ -13,9 +13,10 @@ of it: ``convoy validate`` alone asks for it.
 """
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 
+from convoy.core.gate import CheckResult
 from convoy.core.preflight import (
     Advisory,
     PreflightReport,
@@ -317,11 +318,19 @@ def check_spec_pin(series: Series, workspace: Path) -> list[Problem]:
     ]
 
 
-def check_isolation(series: Series, workspace: Path) -> list[Problem]:
-    """A Problem for each blocking independent check whose asset isolation fails closed."""
+def check_isolation(
+    series: Series,
+    workspace: Path,
+    unbacked: Callable[[Path, Check], CheckResult | None] = isolation_result,
+) -> list[Problem]:
+    """A Problem for each blocking independent check whose asset isolation fails closed.
+
+    *unbacked* is the look at the asset. ``convoy validate`` gives that of a gate
+    (``fs_probe.isolation_refusal``), which refuses what the run's ends at.
+    """
     problems: list[Problem] = []
     for check in series.checks:
-        result = isolation_result(workspace, check)
+        result = unbacked(workspace, check)
         if result is not None and not result.passed:
             problems.append(
                 Problem(kind='isolation', where=f'[[checks]] {check.name!r}', message=result.detail)
@@ -353,12 +362,17 @@ def check_pins(
     )
 
 
-def preflight(series: Series, workspace: Path) -> PreflightReport:
+def preflight(
+    series: Series,
+    workspace: Path,
+    *,
+    unbacked: Callable[[Path, Check], CheckResult | None] = isolation_result,
+) -> PreflightReport:
     """The full pre-flight report for ``series`` run in ``workspace``.
 
     Problems are collected structural-then-filesystem, in a stable order, so a caller can
     surface every issue at once. Advisories are collected alongside and never affect
-    :attr:`~convoy.core.preflight.PreflightReport.clean`.
+    :attr:`~convoy.core.preflight.PreflightReport.clean`. *unbacked* is :func:`check_isolation`'s.
     """
     return PreflightReport(
         problems=(
@@ -366,7 +380,7 @@ def preflight(series: Series, workspace: Path) -> PreflightReport:
             *check_prompts(series),
             *check_outputs(series, workspace),
             *check_spec_pin(series, workspace),
-            *check_isolation(series, workspace),
+            *check_isolation(series, workspace, unbacked),
         ),
         # Appended after the existing producers, so a consumer that has been reading
         # advisories[0] since 0.3.0 still finds the ungated-PR remark there.

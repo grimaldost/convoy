@@ -18,7 +18,12 @@ from pipes import needs_named_pipes, put_a_pipe, without_waiting
 import convoy.interface.fs_probe as fs_probe
 from convoy.core.gate import CheckResult
 from convoy.core.spec import Check
-from convoy.interface.fs_probe import isolation_result, lies_inside, open_regular
+from convoy.interface.fs_probe import (
+    isolation_refusal,
+    isolation_result,
+    lies_inside,
+    open_regular,
+)
 
 
 def _check(*, blocking: bool, independent: bool, asset: str = '') -> Check:
@@ -218,7 +223,7 @@ def test_a_pipe_is_refused_and_not_waited_for(
 
 @pytest.mark.parametrize('asset', ['nul\x00here', 'x' * 40_000], ids=['NUL', 'too long'])
 def test_an_asset_no_system_takes_fails_closed(tmp_path: Path, asset: str) -> None:
-    result = isolation_result(tmp_path, _check(blocking=True, independent=True, asset=asset))
+    result = isolation_refusal(tmp_path, _check(blocking=True, independent=True, asset=asset))
 
     assert result is not None and not result.passed
     assert result.detail.startswith('isolation failed: asset')
@@ -234,9 +239,15 @@ def test_any_error_of_the_look_at_an_asset_fails_closed(
 
     monkeypatch.setattr(fs_probe, 'lies_inside', fail)
 
-    result = isolation_result(tmp_path, _check(blocking=True, independent=True, asset='held-out'))
+    result = isolation_refusal(tmp_path, _check(blocking=True, independent=True, asset='held-out'))
 
     assert result is not None and not result.passed
     assert "'held-out'" in result.detail and ('Permission denied' in result.detail) is (
         isinstance(error, OSError)
     )
+
+
+def test_the_look_of_a_run_ends_as_it_did(tmp_path: Path) -> None:
+    """The run is frozen (ADR-0011): its pre-flight and its gate ask ``isolation_result``."""
+    with pytest.raises(ValueError, match='null'):
+        isolation_result(tmp_path, _check(blocking=True, independent=True, asset='nul\x00here'))

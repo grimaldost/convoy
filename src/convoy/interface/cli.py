@@ -36,7 +36,7 @@ from convoy.interface.drivers.headless import (
     format_problems,
     make_run_id,
 )
-from convoy.interface.fs_probe import isolation_result
+from convoy.interface.fs_probe import isolation_refusal
 from convoy.interface.gate_scaffold import GateScaffoldError, scaffold_gate
 from convoy.interface.gate_service import (
     GATE_BUDGET_SECONDS,
@@ -208,7 +208,7 @@ def _is_gate_shaped(text: str) -> bool:
     """
     try:
         data = tomllib.loads(text)
-    except ValueError, RecursionError:
+    except ValueError:
         return False
     return not (_SERIES_ONLY_TABLES & data.keys())
 
@@ -221,7 +221,7 @@ def _declares_a_gate(text: str) -> bool:
     """
     try:
         data = tomllib.loads(text)
-    except ValueError, RecursionError:
+    except ValueError:
         return False
     return 'checks' in data and not ({'branches', 'prs'} & data.keys())
 
@@ -284,7 +284,7 @@ def _validate_gate_only_or_exit(
         say(advisory_only_detail(spec.checks))
         raise typer.Exit(EXIT_USAGE)
     target = _workspace_or_exit(workspace)
-    refused = [result for check in spec.checks if (result := isolation_result(target, check))]
+    refused = [result for check in spec.checks if (result := isolation_refusal(target, check))]
     problems = [
         Problem(kind='isolation', where=f'[[checks]] {r.check.name!r}', message=r.detail)
         for r in refused
@@ -473,7 +473,8 @@ def validate(
     """
     text = _read_or_exit(series_file)
     # Asked first: the run's loader says nothing of a check table in a file without the stamp, nor
-    # of a NUL in a check, and for a file with no [[checks]] it would give its own reason.
+    # of a NUL in a check, it ends at a text nested too deep, and for a file with no [[checks]] it
+    # would give its own reason.
     if fault := gate_file_fault(text):
         say(fault)
         raise typer.Exit(EXIT_USAGE)
@@ -483,7 +484,7 @@ def validate(
         _validate_gate_only_or_exit(text, workspace, series_error, series_file)
         return
     target = _workspace_or_exit(workspace)
-    report = preflight(series, target)
+    report = preflight(series, target, unbacked=isolation_refusal)
     pin_problems, pin_advisories = check_pins(series.checks, target)
     rows = [(pr.id, pr.phase) for pr in series.prs]
     # Look-alike phases matter where the gate knows the phases of [[prs]]: with phases_from.

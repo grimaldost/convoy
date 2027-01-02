@@ -2397,10 +2397,10 @@ def test_a_dump_carries_the_stamp(dumped: str) -> None:
     assert tomllib.loads(dumped)['convoy_schema'] == spec_module.CONVOY_SCHEMA
 
 
-def test_a_file_nested_too_deep_has_no_fault_to_tell_before_the_loaders() -> None:
+def test_a_file_nested_too_deep_is_a_fault_to_tell_before_the_loaders() -> None:
     nested = 'zz = ' + '[' * 3000 + ']' * 3000
 
-    assert spec_module.gate_file_fault(_gate_file(top=nested)) == ''
+    assert 'nested too deep' in spec_module.gate_file_fault(_gate_file(top=nested))
 
 
 @pytest.mark.parametrize('load', [load_gate_spec, load_series])
@@ -2716,7 +2716,11 @@ def test_the_loader_of_the_run_takes_a_nul_as_before(key: str) -> None:
     assert '\x00' in getattr(load_series(_with_a_nul(VALID_TOML, key)).checks[0], key)
 
 
-@pytest.mark.parametrize('load', [load_gate_spec, load_series])
-def test_a_file_nested_too_deep_is_no_toml(load: Callable[[str], object]) -> None:
-    with pytest.raises(SpecError, match='invalid TOML: .*nested too deep'):
-        load(f'{VALID_TOML}\n[zz]\nzz = {"[" * 20_000}{"]" * 20_000}\n')
+def test_a_gate_reads_a_file_nested_too_deep_as_no_toml() -> None:
+    """The loader of the run, which is frozen (ADR-0011), ends as it did."""
+    text = f'{VALID_TOML}\n[zz]\nzz = {"[" * 20_000}{"]" * 20_000}\n'
+    with pytest.raises(SpecError, match='invalid TOML: .*nested too deep') as refused:
+        load_gate_spec(text)
+    assert spec_module.gate_file_fault(text) == str(refused.value)
+    with pytest.raises(RecursionError):
+        load_series(text)

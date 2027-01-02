@@ -295,22 +295,6 @@ def test_the_busy_message_for_a_dead_holder_names_both_files(
     assert 'judge.lock.break' in message
 
 
-def test_the_run_lock_is_released_while_a_reader_has_it_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``convoy status`` reads the lock, and Windows deletes no file that is open."""
-    ws = tmp_path / 'ws'
-    ws.mkdir()
-    clock = script_the_lock_clock(monkeypatch)
-
-    with workspace_lock(ws):
-        reader = lock_path(ws).open(encoding='utf-8')
-        clock.on_first_sleep = reader.close
-    reader.close()
-
-    assert not lock_path(ws).exists()
-
-
 # --- what another put in the place of a lock file ------------------------------------------
 
 
