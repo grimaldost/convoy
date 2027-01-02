@@ -259,3 +259,73 @@ def test_a_system_with_neither_implementation_has_no_lock(
             try_lock(fd)
     finally:
         release(fd)
+
+
+def test_a_file_that_is_there_is_opened_without_the_flag_that_makes_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux refuses that flag for the file of another account in a folder everybody may write.
+
+    Stands in for a second account, which a test cannot have.
+    """
+    path = tmp_path / 'a.lock'
+    os.close(open_file(path, create=True))
+    real = os.open
+
+    def protected(asked: Path, flags: int, *args: int) -> int:
+        if flags & os.O_CREAT and Path(asked).exists():
+            raise PermissionError(errno.EACCES, 'another account made it', str(asked))
+        return real(asked, flags, *args)
+
+    monkeypatch.setattr(os, 'open', protected)
+    os.close(open_file(path, create=True))
+    os.close(open_file(tmp_path / 'b.lock', create=True))
+
+
+@pytest.mark.parametrize('new', [False, True], ids=['create', 'new'])
+def test_a_file_another_gate_makes_first_is_opened_and_not_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, new: bool
+) -> None:
+    path = tmp_path / 'a.lock'
+    real = os.open
+
+    def made_between(asked: Path, flags: int, *args: int) -> int:
+        if flags & os.O_CREAT:
+            path.write_text('theirs', encoding='utf-8')
+        return real(asked, flags, *args)
+
+    monkeypatch.setattr(os, 'open', made_between)
+    if new:
+        with pytest.raises(FileExistsError):
+            open_file(path, new=True)
+        return
+    fd = open_file(path, create=True)
+    try:
+        assert os.read(fd, 10) == b'theirs'
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows has no umask')
+def test_the_mode_of_a_new_file_is_not_left_to_the_umask(tmp_path: Path) -> None:
+    old = os.umask(0o077)
+    try:
+        os.close(open_file(tmp_path / 'shared', create=True, mode=0o666))
+        os.close(open_file(tmp_path / 'shared-too', new=True, mode=0o666))
+        os.close(open_file(tmp_path / 'own', create=True))
+        # One that is there keeps the mode its maker gave it.
+        os.close(open_file(tmp_path / 'own', create=True, mode=0o666))
+    finally:
+        os.umask(old)
+    modes = [(tmp_path / name).stat().st_mode & 0o777 for name in ('shared', 'shared-too', 'own')]
+    assert modes[:2] == [0o666, 0o666] and modes[2] & 0o077 == 0
+
+
+@pytest.mark.skipif(not hasattr(os, 'O_NOFOLLOW'), reason='this system follows every link')
+def test_a_link_is_not_followed(tmp_path: Path) -> None:
+    """In a folder everybody may write, another account may have put it there."""
+    theirs, link = tmp_path / 'target', tmp_path / 'slot-1.lock'
+    theirs.write_text('untouched', encoding='utf-8')
+    link.symlink_to(theirs)
+    with pytest.raises(OSError):
+        open_file(link, create=True)

@@ -133,6 +133,7 @@ _KNOWN_CHECK_KEYS = frozenset(
         'phases_from',
         'env',
         'timeout_seconds',
+        'silence_seconds',
         'pins',
         'requires',
         'environment_exit_codes',
@@ -182,6 +183,7 @@ _STAMPED_KEYS: frozenset[tuple[str, str]] = frozenset(
         ('[[checks]]', 'reruns'),
         ('[[checks]]', 'judged_at'),
         ('[[checks]]', 'reads'),
+        ('[[checks]]', 'silence_seconds'),
         ('[[prs]]', 'ungated'),
     }
 )
@@ -360,6 +362,8 @@ class Check:
     # What besides the tree decides its result, among ``READS``. Such a check is given the
     # ``GATE_VARIABLES``; a hook does not run it, and ``convoy run`` refuses its file.
     reads: tuple[str, ...] = ()
+    # The seconds this check may print nothing before it is ended; ``None`` for any time.
+    silence_seconds: int | None = None
     # The text of the file this check was loaded from; ``None`` for one built without a file.
     # Two checks that run alike are equal, so it takes no part in that. It is what
     # ``core.coverage.definition`` reads, so a field added there is added here.
@@ -520,21 +524,23 @@ def _require_int(data: Mapping[str, Any], key: str, where: str) -> int:
 MAX_TIMEOUT_SECONDS = 30 * 24 * 60 * 60
 
 
-def _require_timeout_seconds(data: Mapping[str, Any], where: str) -> int:
+def _require_timeout_seconds(
+    data: Mapping[str, Any], where: str, key: str = 'timeout_seconds'
+) -> int:
     """The ``timeout_seconds`` of a table, above 0 and at most ``MAX_TIMEOUT_SECONDS``.
+
+    *key* is another limit of a check, which has the same range.
 
     ``timeout_seconds = 0`` loads as "every check times out instantly", which reads as
     a full red gate — a one-character typo masquerading as a code failure. The same
     posture ``_require_positive_float`` already takes for budgets.
     """
-    value = _require_int(data, 'timeout_seconds', where)
+    value = _require_int(data, key, where)
     if value <= 0:
-        raise SpecError(f"{where}: 'timeout_seconds' must be positive, got {value}")
+        raise SpecError(f'{where}: {key!r} must be positive, got {value}')
     if value > MAX_TIMEOUT_SECONDS:
         # The value stays out of the message: it may have hundreds of digits.
-        raise SpecError(
-            f"{where}: 'timeout_seconds' must be at most {MAX_TIMEOUT_SECONDS} (30 days)"
-        )
+        raise SpecError(f'{where}: {key!r} must be at most {MAX_TIMEOUT_SECONDS} (30 days)')
     return value
 
 
@@ -1225,6 +1231,11 @@ def _parse_check(
         reruns=_optional_repeats(data, 'reruns', where, default=0),
         judged_at=judged_at,
         reads=reads,
+        silence_seconds=(
+            _require_timeout_seconds(data, f'{where} {name!r}', 'silence_seconds')
+            if 'silence_seconds' in data
+            else None
+        ),
     )
     # The names as the file writes them, not the merged ones: whether a pair in two cases is
     # kept or one of it dropped depends on the expanded values, which differ by machine.
@@ -1726,10 +1737,10 @@ def _check_table(check: Check) -> dict[str, Any]:
 
     ``asset``, ``repair_hint``, ``phases``, ``env``, ``pins``, ``requires``, ``reads`` and
     ``environment_exit_codes`` are omitted when empty, ``reruns`` when 0, ``judged_at`` when
-    ``both``, and ``timeout_seconds`` when unset (each re-parses as its own default), so a check
-    that never used them round-trips to the same minimal table. ``phases`` is the resolved list,
-    so no ``phases_from`` is written. ``env`` is the merged one, values included, so no ``[env]``
-    is written: the dump is a series file, not a record.
+    ``both``, and ``timeout_seconds`` and ``silence_seconds`` when unset (each re-parses as its own
+    default), so a check that never used them round-trips to the same minimal table. ``phases`` is
+    the resolved list, so no ``phases_from`` is written. ``env`` is the merged one, values included,
+    so no ``[env]`` is written: the dump is a series file, not a record.
     """
     table: dict[str, Any] = {
         'name': check.name,
@@ -1759,6 +1770,8 @@ def _check_table(check: Check) -> dict[str, Any]:
         table['judged_at'] = check.judged_at
     if check.reads:
         table['reads'] = list(check.reads)
+    if check.silence_seconds is not None:
+        table['silence_seconds'] = check.silence_seconds
     return table
 
 

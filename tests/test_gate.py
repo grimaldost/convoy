@@ -121,7 +121,7 @@ def test_independent_blocking_red_still_blocks_alongside_a_plain_red() -> None:
 # independence can only add independent_red on top, never remove the block.
 
 _BOOL = st.booleans()
-_NOT_PRODUCT = ('seal', 'environment', 'cap', None)
+_NOT_PRODUCT = ('seal', 'environment', 'cap', 'silent', None)
 _CLASSES = ('product', *_NOT_PRODUCT)
 
 
@@ -342,7 +342,7 @@ def _red(
     )
 
 
-@pytest.mark.parametrize('outcome_class', ['seal', 'environment', 'cap', None])
+@pytest.mark.parametrize('outcome_class', ['seal', 'environment', 'cap', 'silent', None])
 def test_a_red_that_is_not_product_blocks_and_is_no_independent_red(
     outcome_class: str | None,
 ) -> None:
@@ -379,6 +379,7 @@ def test_a_product_red_is_listed_to_repair_and_an_environment_red_apart() -> Non
         ('seal', 'check author'),
         ('environment', 'operator'),
         ('cap', 'operator'),
+        ('silent', 'operator'),
         (None, 'operator'),
     ],
 )

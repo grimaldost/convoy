@@ -23,6 +23,11 @@ What differs between the systems, and what is done about it:
   deleted after, and one that another has opened in between stays: the deletion is refused.
 - A file another program has open so that it cannot be shared is a ``PermissionError`` from
   :func:`open_file` on Windows. POSIX has no such case.
+- In a folder that several accounts share, the files one makes have to be open to the others. On
+  POSIX a new file gets the *mode* :func:`open_file` was given, whatever the umask of the account
+  takes away; on Windows it gets the rights the folder gives. Linux refuses to open another
+  account's file there with the flag that makes one (``fs.protected_regular``), so a file is made
+  only when it is not there. A link is not followed, since another account may have put it there.
 - On a file system that lies elsewhere, such as a network share, a file that its owner deleted may
   answer nothing any more to those who still have it open. A local one goes on answering. The
   error then says that there is no such file, and :func:`is_gone` knows it.
@@ -99,22 +104,23 @@ def system_lock(platform: str) -> _FileLock | None:
 # The one place where the implementation is chosen.
 _LOCK = system_lock(sys.platform)
 _DELETES_OPEN_FILES = sys.platform != 'win32'
+# How often a file is looked for and made that goes, or comes, between the two.
+_OPEN_TRIES = 5
 # How a file system says of an open file that it is no longer there.
 _GONE = (errno.ENOENT, errno.ESTALE)
 
 
-def open_file(path: Path, *, create: bool = False, new: bool = False) -> int:
+def open_file(
+    path: Path, *, create: bool = False, new: bool = False, mode: int | None = None
+) -> int:
     """Open *path* to be locked, and return its descriptor.
 
     A missing file is made when *create* is set. With *new* the file is made and must not
-    exist yet. Anything but a regular file is an ``OSError``.
+    exist yet. One that is made gets *mode* on POSIX, by default what the umask leaves.
+    Anything but a regular file is an ``OSError``.
     """
-    flags = os.O_RDWR | getattr(os, 'O_BINARY', 0)
-    if create or new:
-        flags |= os.O_CREAT
-    if new:
-        flags |= os.O_EXCL
-    fd = os.open(path, flags)
+    flags = os.O_RDWR | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+    fd = _make(path, flags, mode) if new else _open_or_make(path, flags, mode, create=create)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, 'not a regular file', str(path))
@@ -122,6 +128,32 @@ def open_file(path: Path, *, create: bool = False, new: bool = False) -> int:
         os.close(fd)
         raise
     return fd
+
+
+def _make(path: Path, flags: int, mode: int | None) -> int:
+    fd = os.open(path, flags | os.O_CREAT | os.O_EXCL)
+    if mode is not None and sys.platform != 'win32':
+        try:
+            os.fchmod(fd, mode)
+        except OSError:
+            os.close(fd)
+            raise
+    return fd
+
+
+def _open_or_make(path: Path, flags: int, mode: int | None, *, create: bool) -> int:
+    for tries_left in reversed(range(_OPEN_TRIES)):
+        try:
+            return os.open(path, flags)
+        except FileNotFoundError:
+            if not create:
+                raise
+        try:
+            return _make(path, flags, mode)
+        except FileExistsError:
+            if not tries_left:
+                raise
+    raise AssertionError('the last try returns or raises')
 
 
 def is_gone(error: OSError) -> bool:

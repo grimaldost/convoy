@@ -483,6 +483,7 @@ def _series(draw: st.DrawFn) -> Series:
             timeout_seconds=draw(st.none() | st.integers(min_value=1, max_value=86_400)),
             pins=draw(_PINS),
             judged_at=draw(st.sampled_from(['attempt', 'integration', 'both'])),
+            silence_seconds=draw(st.none() | st.integers(min_value=1, max_value=86_400)),
             reads=draw(st.just(()) | st.just(('base', 'branch'))),
         )
         for _ in draw(st.lists(st.booleans(), max_size=4))
@@ -2645,3 +2646,36 @@ def test_a_dumped_spec_keeps_the_new_keys() -> None:
     )
     assert series.prs[0].ungated
     assert load_series(dump_series(series)) == series
+
+
+# --- the limit on a silence ------------------------------------------------------------------
+
+
+def _quiet(value: str) -> str:
+    return _stamped_gate(f'silence_seconds = {value}\n')
+
+
+def test_a_check_may_state_a_limit_on_its_silence() -> None:
+    [quiet, *_] = load_gate_spec(_quiet('7'), env={}).checks
+    assert quiet.silence_seconds == 7
+    assert load_gate_spec(_stamped_gate(''), env={}).checks[0].silence_seconds is None
+
+
+@pytest.mark.parametrize(
+    'value', ['0', '-1', '1.5', 'true', '"5"', '""', '[]', '"\\u0000"', '2592001', '9' * 30]
+)
+def test_a_wrong_limit_on_a_silence_is_refused_by_name(value: str) -> None:
+    with pytest.raises(SpecError, match='silence_seconds') as refused:
+        load_gate_spec(_quiet(value), env={})
+    assert "[[checks]][0] 'c'" in str(refused.value)
+
+
+def test_a_limit_on_a_silence_survives_the_dump() -> None:
+    spec = load_gate_spec(_quiet('2592000'), env={})
+    assert load_gate_spec(dump_gate_spec(spec), env={}) == spec
+
+
+def test_a_limit_on_a_silence_needs_the_stamp() -> None:
+    text = _quiet('5').replace('convoy_schema = 1\n', '')
+    with pytest.raises(SpecError, match='silence_seconds.*convoy_schema'):
+        load_gate_spec(text, env={})

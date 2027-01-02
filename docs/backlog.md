@@ -1897,6 +1897,17 @@ has tasks?
 
 **Effort** S · **Source** [review]
 
+### CONV-B107 — A limit per check, slots for the machine, process control per operating system. (consumer-affecting)
+
+**Change.** `convoy machine init` makes one folder whose settings and slots the gates of every
+account share; a hook whose wait for a slot ends runs no check (`busy`, then `not_judged`) unless
+`hook_waits_for_slot` is false. A check may state `silence_seconds`, and one a limit ends takes its
+processes with it, by a job object, a control group or its process group, which the result names.
+
+**Status.** Built; unreleased.
+
+**Effort** M · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2499,6 +2510,7 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 | CONV-B102 (T64b) | A series file says which schema it is written for. Cause: nothing stamped the schema of a file, so an engine older than a key could drop it in silence. Change: the top-level `convoy_schema`, not a key of `[series]` as the watch row had it; in a file with it a name no loader reads is refused and `[extra]` is reserved, and a top-level `check` table is refused with or without it. | unreleased |
 | CONV-B103 | A red says who acts on it. Cause: a missing program, a killed check or a changed oracle was handed to the implementer to repair and counted as a trustworthy red. Change: a class on every red, by rule, with `blocking_red` unchanged; `requires`, `environment_exit_codes`, `[gate] repeat_after_kill` and `reruns`; the exit codes in `core/exit_codes.py`, so no module of the gate loads the run driver. | unreleased |
 | CONV-B104 | A check is judged where its file says, and a gate can judge named tasks. Cause: a scope check could not pass on a joined commit, and nothing told a check which base or task it judged. Change: `judged_at`, `reads`, `[[prs]] ungated`, `--at`, `--task`, `--members` and `--base`, with a named task that no blocking check gates refused. | unreleased |
+| CONV-B107 | The gates of every account take turns, and a killed check takes its processes with it. Cause: two accounts of one machine did not wait for each other, a hook whose wait ended judged beside another suite, and a process whose parent had gone outlived the kill. Change: `convoy machine init` and its folder, `hook_waits_for_slot`, the `busy` end of a hook, `silence_seconds` with the class `silent`, a job object or a control group for each check, `killed_by` and `survivor`. | unreleased |
 
 ### Built in the 2026-12-25 round (served by 0.21.0)
 

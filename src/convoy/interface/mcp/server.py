@@ -580,8 +580,13 @@ async def convoy_gate(
     what the call did not give), per-check verdicts with a
     failure ``detail`` a repair can be briefed with, ``pin_failed`` (true when a file the check
     pins changed, so its command did not run), ``class`` (of a red, who acts on it: ``product``
-    the implementer, ``seal`` the check author, ``environment`` or ``cap`` the operator; ``null``
-    on a green), ``runs`` (one object for each run of the command: the gate repeats a check a
+    the implementer, ``seal`` the check author, ``environment``, ``cap`` (past its time limit) or
+    ``silent`` (past the limit on its silence) the operator; ``null`` on a green), ``killed_by``
+    and ``survivor`` (what ended a command at a limit, ``job object``, ``control group``,
+    ``process group`` or ``process tree``, and whether a process of it is known to have outlived
+    that, ``false`` when it is proven that none did, ``null`` when nobody can say; both ``null``
+    for a command no limit ended),
+    ``runs`` (one object for each run of the command: the gate repeats a check a
     limit killed, and an unsteady one the file gives ``reruns``), ``not_repeated`` and a
     record of what ran (``command``, ``definition``, a digest of its ``run``, ``independent``,
     ``asset``, ``pins`` and environment names,
@@ -602,7 +607,9 @@ async def convoy_gate(
     advisories for a ``bash`` that is the WSL launcher (judged by the host's ``PATH``, or the one
     the file sets for the check) and for a check opening with ``sh ``,
     ``bash `` or ``env ``; a ``record`` advisory when the run's folder is absent or lacks a
-    file; and a ``slot`` one when the gate asked for a slot of the machine and got none, when a gate
+    file; and a ``slot`` one when this machine has no folder for the slots of every account, or
+    one that is not used (it names the path and why), when
+    the gate asked for a slot of the machine and got none, when a gate
     started by its checks cannot recognise it, or when a value in the machine's settings is wrong),
     ``log_dir`` (the run's folder), ``started_at`` and ``finished_at`` (ISO 8601,
     UTC), ``waited_s`` (the seconds the call waited for another gate before its checks started, 0
@@ -628,9 +635,11 @@ async def convoy_gate(
     ``envelope.json`` appears only once the gate has ended. Pass ``log_dir`` to a call that may be
     dropped or is ``brief``: only the full answer names the folder otherwise.
 
-    WAITING: gates of one machine take turns, one at a time by default, so a call may wait for
+    WAITING: gates of one machine take turns, one at a time by default (those of one account
+    alone until an administrator ran ``convoy machine init`` there), so a call may wait for
     another gate to end before its checks start, without a limit unless the machine sets
-    ``wait_seconds``. The wait counts towards what your client allows a call and not towards the
+    ``wait_seconds``; past that the gate runs without a slot and an advisory says so.
+    The wait counts towards what your client allows a call and not towards the
     limits of its checks. A call cancelled while it waits runs no check. One cancelled later runs
     them to the end and keeps its slot until then, so a repeated call may wait behind it.
     """

@@ -106,3 +106,11 @@ def refuse_the_kill(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(subprocess, 'Popen', popen)
     else:
         monkeypatch.setattr(os, 'killpg', killpg)
+
+
+def without_a_container(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run the checks of this test as on a system that offers neither a job object nor a group.
+
+    Their processes are then ended through the process group or the tree alone.
+    """
+    monkeypatch.setattr(proc_module, '_new_container', lambda: None)

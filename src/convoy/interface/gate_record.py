@@ -60,6 +60,8 @@ def check_entry(result: CheckResult) -> dict[str, Any]:
         'timeout_seconds': result.timeout_seconds,
         'pin_failed': result.pin_failed,
         'class': result.outcome_class,
+        'killed_by': result.killed_by,
+        'survivor': result.survivor,
         'runs': [_run_entry(run) for run in result.runs],
         'not_repeated': result.not_repeated,
         'detail': result.detail,
@@ -80,6 +82,8 @@ def _run_entry(run: CheckRun) -> dict[str, Any]:
         'class': run.outcome_class,
         'exit_code': run.exit_code,
         'duration_s': run.duration_s,
+        'killed_by': run.killed_by,
+        'survivor': run.survivor,
         # The file of a run of its own is not named yet: ``output_path`` of the entry has it.
         'output_path': None,
     }

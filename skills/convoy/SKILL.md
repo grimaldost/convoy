@@ -147,12 +147,18 @@ with the `run_id` it returns.
 
 Each check is bounded by its own `timeout_seconds`, else by the file's
 `[governance] timeout_seconds`; one that reads `timed out after <n>s` ran past it, and its class is
-`cap`. With `waited_s`
-`null` or a `slot` advisory the gate may have shared the machine: run it again before an operator
+`cap`. One that states `silence_seconds` is also ended when it prints nothing for that long, with
+the class `silent`. `killed_by` names what ended either with all its processes, and `survivor` is
+`false` when that proves that none is left, `true` when one is known to be, and `null` when nobody
+can say. With `waited_s`
+`null` the gate may have shared the machine, and so may any gate whose `slot` advisory says that the
+machine has no folder for its slots, or that it is not used (a part of it is a link, belongs to
+another account or cannot be examined), with one of another account: run it again before an operator
 raises that key. When it adds that a process survived and the command had already ended, a longer
 limit does not help: the command must end what it starts, or send that process's output elsewhere. A
 call may first wait for another gate of the machine: gates
-run one at a time by default, and `waited_s` says how long it was
+run one at a time by default (those of every account once an administrator ran `convoy machine
+init`, those of one account before), and `waited_s` says how long it was
 ([docs/design/02-formats.md](../../docs/design/02-formats.md), "One gate at a time", has the
 settings).
 The hook's 1800 s timeout does not bound a file given only to
@@ -339,9 +345,10 @@ when check names chose what ran; `outcome` and `exit_code` speak for those alone
 `members`, `base` (what was asked: the judging point, the tasks named and the full id of the base
 commit; `null` and `[]` for what was not given), `checks` (one
 `{name, passed, blocking, independent, phases, exit_code, timed_out, timeout_seconds,
-pin_failed, class, runs, not_repeated, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
+pin_failed, class, killed_by, survivor, runs, not_repeated, detail, command, definition, env_names, duration_s, output_tail, output_truncated, output_path}` per selected check:
 `pin_failed` (a pinned file changed, so the command did not run and the red is not about the
-work), `class` (of a red, who acts on it; `null` on a green: "The class of a red" below), `runs`
+work), `class` (of a red, who acts on it; `null` on a green: "The class of a red" below), `killed_by` and `survivor` (what ended a command at a limit,
+and whether a process of it is left; `null` when no limit ended it), `runs`
 (one object for each run of the command), `not_repeated` (why a repeat did not run), `detail` (the failure tail a repair can be briefed with), and the record of what
 ran: `command` (the check's `run`), `definition` (a digest of its `run`, `independent`, `asset`,
 `pins` and environment names), `env_names` (the names the file set, never a value), `duration_s`
@@ -366,9 +373,10 @@ in a file with `phases_from`, about `[[prs]]` phases that differ only in case or
 changes no verdict; on Windows `shell` for a `bash` that resolves to the WSL launcher (judged by the
 host's `PATH`, or by the one the file sets for the check) and for a check whose command opens with
 `sh `, `bash ` or `env `; `record` for why
-the run has no folder or which of its files are missing; `slot` for a gate that asked for a slot of
-the machine and got none, for one that a gate started by its checks cannot recognise, and for a
-wrong value in the machine's settings), `waited_s` (the seconds it waited
+the run has no folder or which of its files are missing; `slot` for a machine without the folder
+its accounts share, or with one the gate does not take, naming the path and why, for a gate that
+asked for a slot of the machine and got none, for one that a gate started by its checks cannot
+recognise, and for a wrong value in the machine's settings), `waited_s` (the seconds it waited
 for another gate, 0 when it did not, `null` when it ran without a slot),
 `started_at` and `finished_at` (ISO 8601, UTC, around the checks' execution), `head`
 (the workspace's `HEAD` commit at gate time, not a claim that the working tree was clean), `tree`
@@ -494,7 +502,8 @@ run` is driving (its lock exists) is refused loudly too.
 Every firing appends one JSON line to `.convoy/hook.log` — the leg (`judge` /
 `messenger`), the event, the verdict and the hook's own exit code, the subagent's id,
 type and dated model (read from its transcript on the judge leg), the phases, the retry
-flag, per-check facts (`exit_code`, `timed_out`, `class`, `detail`, `pin_failed` when a selected
+flag, per-check facts (`exit_code`, `timed_out`, `class`, `detail`, `killed_by` and `survivor` when
+a limit ended one, `pin_failed` when a selected
 check has pins, and `env_names` when one has variables), `left_out` (the checks the hook did not
 run, with why), the gate's wall-clock, its `waited_s` and `slot` `advisories`, the
 spec's path and hash, the workspace — so an experiment counts firings from the log;
@@ -524,14 +533,17 @@ what the 1800 s leave after the margin, the limits of all the file's checks a ho
 whatever a marker selects, and those 15 s a check; the tree is left
 270 s of it, or half when there is not twice as much. So a gate of one 300 s check waits almost
 twenty minutes for a slot, or `wait_seconds` when that is less, one of five checks about a minute
-and a half, and one whose file fills the timeout not at all. When no slot comes free the gate runs
-beside the others. For the tree, a firing holds `.convoy/judge.lock` from just before its gate until
-its log line is written, and one that waits out its bound, at most 600 s, exits 2 like a gate that
-could not run, recorded as `busy`. On the judge's retry a lock still held lets the subagent stop
-without a verdict,
+and a half, and one whose file fills the timeout takes only one that is free at once. For the tree, a
+firing holds `.convoy/judge.lock` from just before its gate until
+its log line is written, and another waits for it at most 600 s. A firing whose wait for either ends
+runs no check and exits 2 like a gate that
+could not run, recorded as `busy`, with `waited_for` `slot` or `tree`. When the judge's retry ends so
+too, the subagent stops without a verdict,
 recorded as `not_judged` with a `reason`, which the messenger reports to the orchestrator; count
 those lines, leaving out the ones with `nothing_left`, to see how often a subagent was let through
-unjudged. A lock left by a killed firing is taken over once the
+unjudged. A short `wait_seconds`, or limits that leave little of the timeout, make that frequent;
+`hook_waits_for_slot = false` in `machine.toml` has the hook judge beside whatever holds the slot
+instead. A lock left by a killed firing is taken over once the
 process it names is gone, or, when it names none, once it is ten seconds old. The lock orders judges. It does not make
 concurrent writers safe: subagents that edit at the same time need a tree each (a worktree
 per agent), because each gate judges whatever the others have half-written.
@@ -641,7 +653,7 @@ at least one entry.
 | `[governance.tools]` | `implementation`, `review`, `fix` (arrays of tool names) | all three required; the per-role tool allow-list |
 | `[review]` | `blocking` (bool, optional, default `false`), `max_fix_attempts` (int) | `max_fix_attempts` bounds the repair loop (`0` = a blocking red halts immediately); `blocking` is reserved and optional — see "What blocks a merge" below |
 | `[env]` | any variable name (string values) | optional: set for every check, a check's own `env` winning; it sets and never removes |
-| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256), `requires` (optional list of programs), `environment_exit_codes` (optional list of exit codes), `reruns` (optional, 0 to 3), `judged_at` (optional: `attempt`, `integration` or `both`), `reads` (optional list of `base`, `history`, `branch`) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
+| `[[checks]]` | `name`, `run` (shell command), `blocking` (bool), `independent` (bool, default `false`), `asset` (optional path), `repair_hint` (optional string), `phases` (optional array of phase tags), `phases_from` (optional phase tag), `timeout_seconds` (optional whole number, in place of `[governance]`'s), `silence_seconds` (optional whole number: how long it may print nothing), `env` (optional table of strings, over a top-level `[env]`), `pins` (optional table of path to SHA-256), `requires` (optional list of programs), `environment_exit_codes` (optional list of exit codes), `reruns` (optional, 0 to 3), `judged_at` (optional: `attempt`, `integration` or `both`), `reads` (optional list of `base`, `history`, `branch`) | the gate; a check runs after **every** PR unless `phases` or `phases_from` scopes it — see "Scoping checks by phase" |
 | `[[prs]]` | `id`, `branch`, `prompt` (file under `[paths].prompts`), `phase` (tag), `depends_on` (array of PR ids, default `[]`), `model` / `tier` / `effort` (optional, inherit `[governance]`), `ungated` (bool, default `false`: to `convoy gate`, no blocking check need gate it) | the PR DAG |
 
 - **The schema stamp.** `convoy_schema = 1` at the top of the file, above its first table,
@@ -694,6 +706,7 @@ at least one entry.
   default: `[[checks]].independent` (`false`), `[[checks]].asset` (`''`, unused),
   `[[checks]].repair_hint` (`''`, no hint), `[[checks]].phases` (`[]`, gates every PR),
   `[[checks]].phases_from` (unset), `[[checks]].timeout_seconds` (unset, `[governance]`'s),
+  `[[checks]].silence_seconds` (unset, no limit),
   `[[checks]].env` and `.pins` (`{}`), `[[checks]].requires`, `.environment_exit_codes` and
   `.reads` (`[]`), `[[checks]].reruns` (`0`), `[[checks]].judged_at` (`both`),
   `[[prs]].depends_on` (`[]`), `[[prs]].model` / `.tier` / `.effort` (unset, inherit
@@ -717,6 +730,9 @@ at least one entry.
   spawn unchanged.
 - **`timeout_seconds`** (at most 2592000, on a check too) bounds each agent spawn and each gate check
   without one of its own; a spawn that times out is classified as an `infrastructure` halt.
+- **`silence_seconds`** on a check (at most 2592000 too; needs the schema stamp) ends one that
+  prints nothing for that long, which finds a hang sooner than the whole limit does. Leave it out
+  for a suite that keeps its output until it ends: it is silent and well.
 - **Checks** run as shell commands with the **workspace as their working directory**; a
   non-zero exit code is a red. The shell is the platform's: `cmd.exe` (through `COMSPEC`) on
   Windows, `/bin/sh` elsewhere, so a POSIX script is called through an explicit interpreter
@@ -750,7 +766,8 @@ at least one entry.
   `product` (the command ran and failed: the implementer), `seal` (a pinned file is not as
   pinned: the check author), `environment` (the shell could not be started, a command in
   `requires` is missing, or the exit code is in `environment_exit_codes`: the operator), `cap`
-  (killed by its time limit: the operator). Without a contract between people, each role is
+  (killed by its time limit: the operator), `silent` (killed by the limit on its silence: the
+  operator). Without a contract between people, each role is
   whoever runs the gate. Under `convoy run` a fix spawn is still paid for a red of any class.
 - **Repeats.** The gate runs a check a limit killed again, `[gate] repeat_after_kill` times (0 to
   3, default 1), and a `product` red of a check as often as its `reruns` (0 to 3, default 0),

@@ -245,6 +245,8 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'class': outcome_class,
                 'exit_code': exit_code,
                 'duration_s': duration,
+                'killed_by': None,
+                'survivor': None,
                 'output_path': None,
             }
         ]
@@ -281,6 +283,8 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timeout_seconds': 60,
                 'pin_failed': False,
                 'class': None,
+                'killed_by': None,
+                'survivor': None,
                 'runs': envelope['checks'][0]['runs'],
                 'not_repeated': None,
                 'detail': '',
@@ -302,6 +306,8 @@ def test_envelope_shape_is_stable(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
                 'timeout_seconds': 60,
                 'pin_failed': False,
                 'class': 'product',
+                'killed_by': None,
+                'survivor': None,
                 'runs': envelope['checks'][1]['runs'],
                 'not_repeated': None,
                 'detail': envelope['checks'][1]['detail'],

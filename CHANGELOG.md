@@ -15,6 +15,29 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Added
 
+- **(consumer-affecting) The gates of every account of a machine can take turns (CONV-B107).**
+  `convoy machine init`, run once by an administrator, makes one folder (`%ProgramData%\convoy`,
+  `/var/lib/convoy` or `/Library/Application Support/convoy`; `CONVOY_MACHINE_DIR` moves it) with
+  `machine.toml`, which every account reads and only the one that made it writes, and `slots/`, where
+  every account locks the files of the slots, and only the one that made it moves or deletes it. It
+  prints `created` or `exists`, also as `--json`, and refuses with exit 3, changing nothing, a folder
+  of which a part is a link or belongs to another account. On a machine without the folder the gates
+  of one account take turns as before, and every verdict that asked for a slot has an advisory of
+  kind `slot` that says so, as a line of the hook log does. A folder in the system's place counts as
+  none when a part of it is a link, cannot be examined, or belongs neither to the account of the gate
+  nor to the system's own (root, or on Windows the system and the administrators): the advisory then
+  names the path and says why. One that `CONVOY_MACHINE_DIR` names is taken as it is.
+- **(consumer-affecting) `hook_waits_for_slot` in `machine.toml`**, true by default. With `false` a
+  gate of the hook takes no slot and runs beside whatever holds one, and its log line says so.
+- **(consumer-affecting) A check may state `silence_seconds` (CONV-B107)**, 1 to 2592000: it is ended
+  when it prints nothing for that long. Its red has the new class `silent`, for the operator, with
+  `timed_out` `false` and `exit_code` `null`, and the gate repeats it as it repeats one past its time
+  limit. `convoy run` honours the key. It is read only in a file with the schema stamp.
+- **(consumer-affecting) A red by a limit says what ended the check and whether anything is left
+  (CONV-B107).** Each check entry of the envelope, each of its `runs` and each line of `results.jsonl` has
+  `killed_by` (`job object`, `control group`, `process group` or `process tree`) and `survivor`
+  (`true`, `false` when the means proves that no process is left, `null` when nobody can say); both
+  are `null` for a check no limit ended. A hook log line has them when a limit ended one of its checks.
 - **(consumer-affecting) A gate judges at one of two points, and may name its tasks
   (CONV-B104).** A check says with `judged_at` where it is judged: `attempt`, on a task's own
   tree, `integration`, on the tree that joins the task to the base, or `both`, the default.
@@ -93,6 +116,31 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Changed
 
+- **(consumer-affecting) A hook whose wait for a slot ends runs no check, and ends `busy`
+  (CONV-B107).** Until this release it ran its gate beside the other one. The first such stop of a
+  subagent is refused with exit 2; at the second it may stop, recorded as `not_judged`, which the
+  messenger reports with exit 2. A line of either kind has the new `waited_for`, `slot` or `tree`,
+  which a stop held up by the judge lock of its tree has too. `convoy gate` and `convoy_gate` run
+  without a slot when `wait_seconds` passes, as before, and so does any gate, the hook's too, when the
+  queue cannot be used.
+
+  Blast radius. It happens when the slot stays taken for as long as the hook may wait: a short
+  `wait_seconds` makes that frequent, and so does a file whose limits leave little of the hook's
+  timeout. The checks of such a stop were never run, which is what `convoy verify` reports, so
+  nothing turns green by it. A stop that ended `busy` is the first of the two, so a red found at the
+  second is not handed back to the subagent: the hook lets it stop, and the `reason` of that log line
+  is now `red on the retry; the subagent may stop`.
+  `hook_waits_for_slot = false` in `machine.toml` judges beside whatever holds the slot, as such a
+  hook did. And a machine-wide file, once made, is used in place of the
+  `machine.toml` of every account, whole and not key by key: `convoy machine init` says so, and names
+  the file of the account that runs it when there is one.
+- **(consumer-affecting) A killed check takes every process it started with it (CONV-B107).** On
+  Windows a check runs in a job object, so a process whose parent had exited no longer outlives the
+  kill; a program a check starts can no longer leave that job, so one that insists on it
+  (`CREATE_BREAKAWAY_FROM_JOB`) fails to start. On Linux a check runs in a control group of its own where the
+  account may make one, and elsewhere in its process group as before. This holds for a check of
+  `convoy run` too. An agent and a git command are ended as before, and a check that ends by itself
+  leaves running what it left running.
 - **(consumer-affecting) `independent_red` counts only `product` reds, and the telemetry
   `schema_version` is `2`.** A held-out check killed by its limit, or an isolation that nothing
   backed under `convoy run`, counted before and no longer does. Every telemetry line carries the

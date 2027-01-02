@@ -65,8 +65,10 @@ from convoy.interface.gate_service import (
     trust_project,
     working_tree_of,
 )
+from convoy.interface.gate_slot import MACHINE_FILE
 from convoy.interface.git import Git, GitError
 from convoy.interface.hook import run_hook, slot_wait_seconds, time_to_spare
+from convoy.interface.machine import MachineFolderError, init_machine
 from convoy.interface.preflight_probe import check_pins, preflight
 from convoy.interface.proc import kill_seconds
 from convoy.interface.reporter import NullReporter, Reporter, StderrReporter
@@ -104,6 +106,13 @@ app = typer.Typer(
     # environment of a check.
     pretty_exceptions_show_locals=False,
 )
+machine_app = typer.Typer(
+    help='The settings and the slots that the gates of every account of this machine share.',
+    no_args_is_help=True,
+    rich_markup_mode=None,
+    pretty_exceptions_show_locals=False,
+)
+app.add_typer(machine_app, name='machine')
 
 
 def _version_callback(value: bool) -> None:
@@ -348,14 +357,14 @@ def _gate_budget_warning(spec: GateSpec) -> str:
         if spare:
             consequence += (
                 f'a firing can wait {spare:g} s in all: {slot_wait_seconds(spare):g} s for a slot '
-                'of the machine, after which it runs its gate without one, and at least '
-                f'{spare - slot_wait_seconds(spare):g} s for another firing that gates the same '
-                'tree, after which it gives up'
+                f'of the machine and at least {spare - slot_wait_seconds(spare):g} s for another '
+                'firing that gates the same tree, and it gives up, with no check run, when either '
+                'wait ends'
             )
         else:
             consequence += (
-                'a firing does not wait: it runs beside another gate of the machine, and gives '
-                'up when another firing gates the same tree'
+                'a firing does not wait: it gives up, with no check run, when another gate holds '
+                'the slot of the machine or another firing gates the same tree'
             )
         if HOOK_MARGIN_SECONDS + worst_case + ending > HOOK_TIMEOUT_SECONDS:
             consequence += (
@@ -768,12 +777,19 @@ def gate(
     red, 3 usage. The run leaves a folder outside the workspace with each check's whole
     output (``--log-dir``); a gate that is stopped leaves its finished checks there.
 
-    One gate of this user runs at a time on a machine unless its settings say otherwise
-    (``CONVOY_GATE_SLOTS``, or ``slots`` under ``[gate]`` in ``~/.convoy/machine.toml``; 0 lets
-    gates run side by side). A gate that finds another one running waits, without a limit unless
-    one is set
+    One gate runs at a time on a machine unless its settings say otherwise (``CONVOY_GATE_SLOTS``,
+    or ``slots`` under ``[gate]`` in ``machine.toml``; 0 lets gates run side by side). The file is
+    that of the folder ``convoy machine init`` makes, which the gates of every account share.
+    Without that folder, or with one in the system's place that the gate does not take, only the
+    gates of one account take turns, by its own ``~/.convoy/machine.toml``, and the envelope has an
+    advisory that says so. A folder or part in the system's place counts for other accounts only
+    when it belongs to the system or to the group of the administrators, as one made from an
+    elevated prompt does; one that belongs to any single account, an administrator's own included,
+    is taken by that account alone. On POSIX that owner is root. One with a link in it is taken by
+    none. A gate that finds another one running waits, without a limit unless one is set
     (``CONVOY_GATE_WAIT_SECONDS``, or ``wait_seconds`` there), says on stderr who holds the slot
-    and how long it waited, and reports the wait in ``waited_s``.
+    and how long it waited, and reports the wait in ``waited_s``. When the limit passes it runs
+    without a slot and says so.
 
     Convoy writes nothing to the workspace, unless ``CONVOY_HOME`` lies in it, and does not
     lock it — but the check commands run in the tree and may write (caches, build output), so
@@ -1515,13 +1531,78 @@ def hook() -> None:
     exit 2 with a one-line reason, and so is a firing that waits out its bound for
     another firing gating the same tree (``.convoy/judge.lock``): up to 600 s, less when
     the limits of the checks a hook may run need the time. Before that it waits for a slot of the
-    machine, as ``convoy gate`` does but for part of what its timeout leaves, and runs its gate
-    without one when none came free. A ``[convoy-phase: <tag>]`` marker in the
+    machine, as ``convoy gate`` does but for part of what its timeout leaves, and no check runs
+    when none came free, unless ``hook_waits_for_slot`` is false in ``machine.toml``. Both are
+    logged ``busy``, and the subagent's next stop that ends so is let through, logged
+    ``not_judged``. A ``[convoy-phase: <tag>]`` marker in the
     subagent's brief scopes the gate. Every firing appends one JSON line to
     ``.convoy/hook.log`` (a worktree's, to its anchor's). Exit codes are the hook
     protocol's (0 silent, 2 feedback), not convoy's.
     """
     raise typer.Exit(run_hook(sys.stdin.buffer.read(), os.environ))
+
+
+@machine_app.command('init')
+def machine_init(
+    json_summary: Annotated[
+        bool, typer.Option('--json', help='Print the result as one JSON object.')
+    ] = False,
+) -> None:
+    """Make the folder that the gates of every account of this machine share.
+
+    An administrator runs it once, on Windows with the rights of one. The folder is
+    ``%ProgramData%\\convoy`` on Windows, ``/var/lib/convoy`` on Linux and
+    ``/Library/Application Support/convoy`` on macOS, or the one ``CONVOY_MACHINE_DIR`` names. It
+    gets ``machine.toml``, the settings of every gate of the machine, which every account reads and
+    only the account that ran this may write, and ``slots/``, where every account writes the lock
+    files of the slots. The file is used in place of the ``machine.toml`` of every account. On
+    Windows a folder made without an administrator's rights counts for the gates of the account
+    that made it alone, and the command says so.
+
+    Prints ``created``, or ``exists`` for a folder that has both parts, of which nothing is
+    changed; one that lacks a part gets it, and its rights are set anew. Exit codes: 0, or 3 when
+    the folder cannot be made, and when it or a part that is there is a link or a junction or
+    belongs to another account, and then nothing is changed.
+    """
+    try:
+        found = init_machine(os.environ)
+    except (MachineFolderError, OSError) as exc:
+        say(str(exc))
+        if json_summary:
+            refusal = {'ok': False, 'outcome': 'usage', 'error': str(exc), 'exit_code': EXIT_USAGE}
+            typer.echo(json.dumps(refusal))
+        else:
+            typer.echo('usage')
+        raise typer.Exit(EXIT_USAGE) from exc
+    outcome = 'created' if found.made else 'exists'
+    say(f'{outcome} {found.path}')
+    whose = 'every account' if found.for_all else 'this account'
+    say(
+        f'{found.path / MACHINE_FILE} is used in place of the {MACHINE_FILE} of {whose}, '
+        'also for the keys it does not set'
+    )
+    if not found.for_all:
+        say(
+            f'the gates of other accounts do not take {found.path}, since it was made without an '
+            "administrator's rights: remove it, and run this command again from an elevated prompt"
+        )
+    try:
+        own = convoy_home(os.environ).absolute() / MACHINE_FILE
+    except OSError, SpecError:
+        own = None  # no home is known, so there is no file in it
+    if own is not None and own.is_file():
+        say(f'{own} is no longer read: move what it sets to the file above')
+    if json_summary:
+        summary = {
+            'ok': True,
+            'outcome': outcome,
+            'folder': str(found.path),
+            'unread_file': None if own is None or not own.is_file() else str(own),
+            'exit_code': EXIT_OK,
+        }
+        typer.echo(json.dumps(summary))
+    else:
+        typer.echo(outcome)
 
 
 @app.command()
