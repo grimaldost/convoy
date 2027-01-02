@@ -1823,6 +1823,9 @@ def test_nobody_reads_a_folder_that_was_pruned(
         report = json.loads(CliRunner().invoke(cli.app, [*asked, str(place)]).stdout)
         assert report['checks'][0]['state'] == 'never_run'
         assert report['left_aside'] == []
+    other = aside.rename(_store().parent / 'other')
+    _link(aside, other)
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'never_run'})
     code, told = project.gate('--log-dir', _store() / 'convoy-pruned-named123')
     assert (code, told['outcome']) == (EXIT_USAGE, 'usage')
     assert 'convoy-pruned-named123' in told['error']

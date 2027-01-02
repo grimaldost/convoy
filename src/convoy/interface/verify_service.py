@@ -205,7 +205,8 @@ class _Reader:
             if real in seen:
                 continue
             seen.add(real)
-            if PRUNED_FOLDER.fullmatch(os.path.basename(real)):
+            # By the name it has here or, as the top one or behind a link, by its own.
+            if any(PRUNED_FOLDER.fullmatch(os.path.basename(each)) for each in (folder, real)):
                 continue
             folders, files = self._list(folder)
             pending.extend(folders)
