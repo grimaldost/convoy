@@ -1046,7 +1046,7 @@ def test_a_selection_that_asks_nothing_is_refused(project: Project) -> None:
     [
         ('', '[series]'),
         ('[series]\nid = 1', '[[checks]]'),
-        ('a = ' + '[' * 100_000, 'series.toml cannot be read'),
+        ('a = ' + '[' * 100_000, 'invalid TOML: a value is nested too deep'),
         ('a = ' + '1' * 10_000, 'a number has more digits than Python reads'),
     ],
     ids=['empty', 'no checks', 'too deep', 'too long a number'],

@@ -2218,8 +2218,8 @@ def test_a_phase_is_judged_at_the_point_asked_for(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     'content',
-    [b'zz = ' + b'[' * 20_000, b'zz = ' + b'9' * 5_000, b'zz = "\xff"'],
-    ids=['too deep', 'too long a number', 'no text'],
+    [b'zz = ' + b'[' * 20_000, b'zz = ' + b'9' * 5_000],
+    ids=['too deep', 'too long a number'],
 )
 def test_a_trust_list_that_cannot_be_read_as_toml_is_a_spec_error(
     tmp_path: Path, content: bytes

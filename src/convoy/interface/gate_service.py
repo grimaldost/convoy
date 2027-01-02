@@ -424,9 +424,11 @@ def trusted_projects(env: Mapping[str, str]) -> tuple[TrustEntry, ...]:
     path = convoy_home(env) / TRUST_FILE
     if not path.is_file():
         return ()
+    # A list that cannot be read at all, or is no text, is not a malformed one: that error passes.
+    text = path.read_text(encoding='utf-8')
     try:
-        data = tomllib.loads(path.read_text(encoding='utf-8'))
-    except (ValueError, RecursionError) as exc:  # no TOML, no text, or nested too deep
+        data = tomllib.loads(text)
+    except (ValueError, RecursionError) as exc:  # no TOML, or nested too deep
         raise SpecError(f'{path}: invalid TOML: {exc}') from exc
     projects = data.get('projects')
     if not isinstance(projects, list):
