@@ -475,7 +475,8 @@ both legs exit 0.
 
 A payload that is not a hook event — empty, malformed, or not a JSON object on stdin — exits
 2 with a one-line reason on stderr, the same code as a gate that could not run; it is never
-read as silence.
+read as silence. So does an error that convoy did not foresee, at the first stop; at the next one
+the agent may stop, recorded as `not_judged`, which the messenger reports.
 
 Three switches, all before anything executes. The project spec is the per-project
 switch — `$CONVOY_GATE_SPEC`, then `.convoy/gate.toml` from the event's `cwd` upward,
@@ -549,7 +550,9 @@ those lines, leaving out the ones with `nothing_left`, to see how often a subage
 unjudged. A short `wait_seconds`, or limits that leave little of the timeout, make that frequent;
 `hook_waits_for_slot = false` in `machine.toml` has the hook judge beside whatever holds the slot
 instead. A lock left by a killed firing is taken over once the
-process it names is gone, or, when it names none, once it is ten seconds old. The lock orders judges. It does not make
+process it names is gone, or, when it names none, once it is ten seconds old. So is a pipe or a dead
+link in its place, which the hook never opens; a folder there is a gate that could not run, until it
+is removed by hand. The lock orders judges. It does not make
 concurrent writers safe: subagents that edit at the same time need a tree each (a worktree
 per agent), because each gate judges whatever the others have half-written.
 

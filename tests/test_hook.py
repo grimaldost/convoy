@@ -3233,3 +3233,84 @@ def test_a_trust_list_nested_too_deep_trusts_nothing(tmp_path: Path) -> None:
 
     assert result.exit_code == HOOK_EXIT_SILENT
     assert result.record is not None and result.record['outcome'] == 'untrusted'
+
+
+# --- an error nobody foresaw ----------------------------------------------------------------
+
+
+def _raise_in(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise KeyError('nobody-foresaw-this')
+
+    monkeypatch.setattr(hook_module, name, fail)
+
+
+def test_an_unforeseen_error_refuses_the_first_stop_and_lets_the_second_go_unjudged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """In the middle of the gate, with the judge lock held, and again at the retry."""
+    root, env = _red_project(tmp_path)
+    with monkeypatch.context() as broken:
+        _raise_in(broken, 'repair_brief')
+        first = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+        said = capsys.readouterr().err
+        retry = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
+
+    assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
+    assert 'the gate could not run' in said and "KeyError: 'nobody-foresaw-this'" in said
+    refused, released = _log_lines(root)
+    assert (refused['outcome'], refused['exit_code']) == ('usage', HOOK_EXIT_FEEDBACK)
+    assert (released['outcome'], released['exit_code']) == ('not_judged', HOOK_EXIT_SILENT)
+    for line in (refused, released):
+        assert 'nobody-foresaw-this' in line['error']
+        assert line['spec'].endswith('gate.toml') and line['workspace'] == str(root)
+    assert 'nobody-foresaw-this' in released['reason'] and 'ungated' in released['reason']
+    assert not (root / '.convoy' / hook_module.JUDGE_LOCK_NAME).exists()
+
+    told = decide(_payload(root, tool_response={'agentId': 'agent-a'}), env)
+    assert told.exit_code == HOOK_EXIT_FEEDBACK
+    assert 'not judged' in told.stderr and 'nobody-foresaw-this' in told.stderr
+
+
+def test_an_unforeseen_error_of_the_messenger_is_told_to_the_orchestrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, env = _red_project(tmp_path)
+    _raise_in(monkeypatch, 'run_gate')
+
+    assert run_hook(json.dumps(_payload(root)).encode(), env) == HOOK_EXIT_FEEDBACK
+    assert 'could not run' in capsys.readouterr().err
+    assert _log_lines(root)[0]['outcome'] == 'usage'
+
+
+@pytest.mark.parametrize('place', ['find_gate_spec', 'refusal_reason'])
+def test_an_unforeseen_error_before_the_trust_is_known_writes_no_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('bad', _RED))
+    _raise_in(monkeypatch, place)
+    env = _home(tmp_path)
+
+    first = run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
+    retry = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
+
+    assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
+    assert _log_lines(root) == []
+
+
+def test_an_event_whose_folder_no_system_takes_is_refused_once(tmp_path: Path) -> None:
+    root, env = _red_project(tmp_path)
+    nowhere = root / 'sub\x00'
+
+    first = run_hook(_writer_stop(tmp_path, nowhere, 'agent-a'), env)
+    retry = run_hook(_writer_stop(tmp_path, nowhere, 'agent-a', stop_hook_active=True), env)
+
+    assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
+
+
+def test_a_line_that_cannot_be_written_for_any_reason_is_told_and_not_raised(
+    tmp_path: Path,
+) -> None:
+    told = append_log(tmp_path / 'hook.log', {'no': object()})
+    assert told is not None and 'could not append' in told and 'not JSON serializable' in told

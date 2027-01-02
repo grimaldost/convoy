@@ -59,7 +59,8 @@ tree the spec lives in, and a gate it can rewrite is no gate. A workspace a ``co
 run`` is driving (its lock exists) is refused loudly too: the run's commit step stages
 the whole tree. A gate that cannot run (an unreadable or invalid spec, a refused
 invocation, a dead workspace) is exit 2 with a one-line reason — the loud answer,
-because a hook that swallowed its own misconfiguration would look like a green gate.
+because a hook that swallowed its own misconfiguration would look like a green gate. So is
+any error nobody foresaw (:func:`_unforeseen`), which on the retry is a ``not_judged`` stop.
 
 The plugin does not start this process for the first two switches. Its handler runs
 ``hook_guard.py`` first, a standard-library script that exits 0 by itself when no spec is
@@ -128,7 +129,7 @@ import sys
 import time
 from collections.abc import Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -1048,6 +1049,45 @@ def _decide_dispatch(
     )
 
 
+@dataclass
+class _Found:
+    """What a firing knows once its spec is trusted: where its line goes, and what it stamps.
+
+    Until then an untrusted project is not to be written into, and there is no log to name.
+    """
+
+    log: Path | None = None
+    stamp: dict[str, Any] = field(default_factory=dict)
+
+
+def _unforeseen(payload: Mapping[str, Any], found: _Found, exc: Exception) -> HookResult:
+    """The answer to an exception nobody foresaw: a gate that could not run.
+
+    The one place for them. Left to itself such an exception ends the hook with exit 1, which
+    Claude Code does not read as a refusal, so the agent would stop unjudged and nobody hear of
+    it. The bound is that of the other answers of this kind: the first stop is refused, and on
+    the retry the agent may stop, recorded as ``not_judged``, which the messenger tells the
+    orchestrator of, so an exception that comes back at every stop holds no agent for ever.
+    """
+    why = f'{type(exc).__name__}: {exc}'
+    retry = _string(payload, 'hook_event_name') == 'SubagentStop' and bool(
+        payload.get('stop_hook_active')
+    )
+    if retry:
+        reason = f'the gate could not run on the retry: {why}; the subagent stops ungated'
+        record = _record(payload, outcome='not_judged', reason=reason, error=why, **found.stamp)
+        result = HookResult(HOOK_EXIT_SILENT, '', record, found.log)
+    else:
+        where = f' ({found.stamp["spec"]})' if 'spec' in found.stamp else ''
+        result = HookResult(
+            HOOK_EXIT_FEEDBACK,
+            f'convoy hook: the gate could not run{where}: {why}\n',
+            _record(payload, outcome='usage', error=why, **found.stamp),
+            found.log,
+        )
+    return _finish(result)
+
+
 def decide(
     payload: Mapping[str, Any], env: Mapping[str, str], waits: Waits = _NO_WAITS
 ) -> HookResult:
@@ -1056,8 +1096,20 @@ def decide(
     Runs the gate — check commands execute in the tree the spec governs — and appends
     nothing; :func:`run_hook` owns the streams, the log and the two waits. *waits* is asked
     just before a gate runs, so nothing that answers without running one (a read-only
-    subagent, a reused verdict, a refusal) waits.
+    subagent, a reused verdict, a refusal) waits. Never raises: whatever goes wrong is answered
+    as a gate that could not run (:func:`_unforeseen`).
     """
+    found = _Found()
+    try:
+        return _decide(payload, env, waits, found)
+    except Exception as exc:
+        return _unforeseen(payload, found, exc)
+
+
+def _decide(
+    payload: Mapping[str, Any], env: Mapping[str, str], waits: Waits, found: _Found
+) -> HookResult:
+    """:func:`decide` but for an exception; *found* gets what the answer to one needs."""
     event = _string(payload, 'hook_event_name')
     if event == 'PostToolUse':
         if _string(payload, 'tool_name') not in DISPATCH_TOOLS:
@@ -1160,6 +1212,7 @@ def decide(
             record['reason'] = message
             return finish(HookResult(HOOK_EXIT_SILENT, message + '\n', record))
         return _finish(HookResult(HOOK_EXIT_SILENT, '', record))
+    found.log, found.stamp = tree.log, stamp
     agent_in_worktree = tree.mismatch and _is_linked_worktree(tree.agent_tree)
     if decision.status == 'changed' and agent_in_worktree:
         # Reached through the fallback: the agent works in a worktree, and the tree judged
@@ -1259,7 +1312,7 @@ def _refuse_for_operator(
 
 
 def append_log(log_path: Path, record: Mapping[str, Any]) -> str | None:
-    """Append one JSON line to the hook log at *log_path*; return a message on failure.
+    """Append one JSON line to the hook log at *log_path*; return a message on any failure.
 
     Under ``hook.log.lock``: ``open('a')`` is not atomic across processes on Windows, and
     a firing that gave up on the judge lock writes its line while the holder may be
@@ -1279,7 +1332,7 @@ def append_log(log_path: Path, record: Mapping[str, Any]) -> str | None:
             ) as handle,
         ):
             handle.write(json.dumps(record, ensure_ascii=False) + '\n')
-    except (OSError, JudgeBusyError) as exc:
+    except Exception as exc:  # the verdict is there, and stands whatever becomes of its line
         return f'convoy hook: could not append {log_path}: {exc}\n'
     return None
 
