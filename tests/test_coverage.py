@@ -424,7 +424,14 @@ _CUT = {'any': True, 'checks': 1}
 
 
 def _line(check: Check, passed: bool = True, **over: Any) -> dict[str, Any]:
+    """The line of a check, from when it had one whatever its runs."""
     return {'schema_version': 1, **_entry(check, passed), **over}
+
+
+def _run_line(check: Check, passed: bool = True, **over: Any) -> dict[str, Any]:
+    """The line of one run of a check."""
+    mine = {'schema_version': 2, 'run_id': 'r', 'ts': '2026-12-25T10:00:00+00:00', 'key': None}
+    return {**mine, **_entry(check, passed), **over}
 
 
 def test_the_lines_are_read_instead_of_a_cut_list() -> None:
@@ -479,7 +486,57 @@ def test_no_lines_are_of_an_envelope_that_does_not_say_how_many_ran(counts: Any)
         with_lines(gate, [_line(_A), _line(_B)])
 
 
-@pytest.mark.parametrize('version', [2, 0, None, '1', True, 1.0])
+def test_of_the_runs_of_a_check_the_last_line_is_its_result() -> None:
+    once, twice = [{'passed': False}], [{'passed': False}, {'passed': True}]
+    gate = _gate(_entry(_A, runs=twice), truncated=_CUT, run_id='r')
+    lines = [
+        _run_line(_A, False, runs=once),
+        _run_line(_A, runs=twice),
+        _run_line(_B, False, runs=once),
+        _run_line(_B, runs=twice),
+    ]
+    results = with_lines(gate, lines).results
+    assert [(result.name, result.passed) for result in results] == [('a', True), ('b', True)]
+
+
+def test_the_last_line_may_lack_why_a_repeat_that_was_tried_did_not_run() -> None:
+    """It was written before the repeat was tried."""
+    why = {
+        'detail': 'exited 1\nnot repeated: pin failed',
+        'not_repeated': 'not repeated: pin failed',
+    }
+    gate = _gate(_entry(_A, False, **why), truncated=_CUT, run_id='r', outcome='blocked')
+    line = _run_line(_A, False, detail='exited 1', not_repeated=None)
+    assert len(with_lines(gate, [line, _run_line(_B)]).results) == 2
+    told = {**line, 'not_repeated': 'not repeated: no time left'}
+    for other in ({**line, 'detail': 'exited 2'}, {**line, 'duration_s': 99.0}, told):
+        with pytest.raises(BrokenLinesError, match="what it lists of the check 'a'"):
+            with_lines(gate, [other, _run_line(_B)])
+
+
+@pytest.mark.parametrize(
+    ('lines', 'said'),
+    [
+        ([_run_line(_A), _run_line(_B), _run_line(_A)], 'there are 3'),
+        ([_run_line(_A), _run_line(_B), _run_line(replace(_B, name='c'))], 'there are 3'),
+        ([_run_line(_A, False), _run_line(_A, False)], 'there are 1'),
+        ([_run_line(_A), _run_line(_B, run_id='other')], "the run 'other'"),
+        ([_run_line(_A), _run_line(_B, run_id=None)], 'the run None'),
+        ([_run_line(_A), _line(_B)], 'line 2 has the schema_version 1'),
+        ([_line(_A), _run_line(_B)], 'line 2 has the schema_version 2'),
+    ],
+    ids=['apart', 'too many', 'too few', 'another run', 'no run', 'older line', 'newer line'],
+)
+def test_lines_of_runs_that_are_not_those_of_the_gate_are_refused(
+    lines: list[dict[str, Any]], said: str
+) -> None:
+    gate = _gate(_entry(_A), truncated=_CUT, run_id='r')
+    with pytest.raises(BrokenLinesError) as refused:
+        with_lines(gate, lines)
+    assert said in str(refused.value)
+
+
+@pytest.mark.parametrize('version', [3, 0, None, '1', True, 1.0])
 def test_lines_with_one_of_another_version_are_refused(version: Any) -> None:
     gate = _gate(_entry(_A), truncated=_CUT)
     with pytest.raises(BrokenLinesError, match='line 2 has the schema_version'):

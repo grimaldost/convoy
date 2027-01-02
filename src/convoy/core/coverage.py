@@ -20,8 +20,11 @@ RED = 'red'
 ACCEPTED = 'accepted'
 NEVER_RUN = 'never_run'
 
-# The one version of a line of ``results.jsonl`` whose meaning is known here.
-LINE_VERSION = 1
+# The versions of a line of ``results.jsonl`` whose meaning is known here. In the first a check has
+# one line, whatever its runs; in the second each run has its own.
+_LINE_OF_A_CHECK, _LINE_OF_A_RUN = 1, 2
+# What such a line has beside the fields of the envelope's entry.
+_OF_THE_LINE = frozenset({'schema_version', 'run_id', 'ts', 'key'})
 # Why an envelope is no evidence, by a ``clean`` that is not true.
 WHY_NOT_CLEAN = {
     False: (
@@ -121,6 +124,8 @@ class RecordedGate:
     # What tells its own lines from another gate's: the entries as listed, and how many checks ran.
     listed: tuple[dict[str, Any], ...]
     selected: int | None
+    # The run it is of, which its lines name too; an envelope of an earlier version names none.
+    run_id: object = None
 
 
 @dataclass(frozen=True)
@@ -316,6 +321,7 @@ def read_envelope(data: Any, source: str, question: Question) -> RecordedGate:
         cut=cut,
         listed=tuple(data['checks']),
         selected=selected,
+        run_id=data.get('run_id'),
     )
     if wrong := _contradiction(results, blocked=blocked, cut=cut):
         error = NotCountedError(f'contradicts itself: {wrong}')
@@ -384,30 +390,45 @@ def _not_applicable(names: Any) -> frozenset[str]:
 def with_lines(gate: RecordedGate, lines: Sequence[Any]) -> RecordedGate:
     """*gate*, whose envelope cut its list, with the results its ``results.jsonl`` holds instead.
 
-    Raises :class:`BrokenLinesError` for a line of another ``schema_version``, whose meaning is
-    unknown, for one that is not a result, and for lines that are another gate's: its own are as
-    many as the checks that ran, hold each entry of the envelope unchanged, name no check twice
-    and fit its outcome. With them the list is whole.
+    The lines of one check follow each other, and the last is its result: that of its last run.
+
+    Raises :class:`BrokenLinesError` for a line of a ``schema_version`` whose meaning is unknown,
+    or of another than the first line has, for one that is not a result, and for lines that are
+    another gate's: its own name its run, are of as many checks as ran, hold each entry of the
+    envelope, name no check twice and fit its outcome. With them the list is whole.
     """
     found: list[Result] = []
+    last: list[Mapping[str, Any]] = []
+    known: tuple[int, ...] = (_LINE_OF_A_CHECK, _LINE_OF_A_RUN)
     for number, line in enumerate(lines, start=1):
         version = line.get('schema_version') if isinstance(line, dict) else None
-        if type(version) is not int or version != LINE_VERSION:
+        if type(version) is not int or version not in known:
             raise BrokenLinesError(
-                f'line {number} has the schema_version {_said(version)}, not {LINE_VERSION}'
+                f'line {number} has the schema_version {_said(version)}, not '
+                f'{" or ".join(map(str, known))}'
             )
+        known = (version,)
         try:
-            found.append(_result(line))
+            result = _result(line)
         except ValueError as exc:
             raise BrokenLinesError(f'line {number}: {exc}') from exc
+        if version == _LINE_OF_A_RUN:
+            if line.get('run_id') != gate.run_id:
+                raise BrokenLinesError(
+                    f'not the lines of {gate.source}: line {number} is of the run '
+                    f'{_said(line.get("run_id"))}'
+                )
+            if found and found[-1].name == result.name:
+                del found[-1], last[-1]
+        found.append(result)
+        last.append(line)
     if len(found) != gate.selected:
         raise BrokenLinesError(
             f'not the lines of {gate.source}: there are {len(found)}, and '
             f'{_said(gate.selected)} check(s) ran'
         )
-    told = [{key: line[key] for key in line if key != 'schema_version'} for line in lines]
     for entry in gate.listed:
-        if entry not in told:
+        if not any(_is_line_of(line, entry) for line in last):
             raise BrokenLinesError(
                 f'not the lines of {gate.source}: what it lists of the check '
                 f'{_said(entry["name"])} is not among them'
@@ -415,6 +436,20 @@ def with_lines(gate: RecordedGate, lines: Sequence[Any]) -> RecordedGate:
     if wrong := _contradiction(found, blocked=gate.blocked):
         raise BrokenLinesError(f'not the lines of {gate.source}: {wrong}')
     return replace(gate, results=tuple(found), cut=False)
+
+
+def _is_line_of(line: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
+    """Whether *line* is the one written for what became *entry* of the envelope.
+
+    A repeat that was tried and ran no command changes the entry after the line was written: the
+    entry then says why, and its ``detail`` says it at the end.
+    """
+    told = {key: value for key, value in line.items() if key not in _OF_THE_LINE}
+    why = entry.get('not_repeated')
+    if isinstance(why, str) and told.get('not_repeated', '') is None:
+        told['not_repeated'] = why
+        told['detail'] = f'{told.get("detail")}\n{why}'
+    return told == entry
 
 
 # --- the decision -------------------------------------------------------------------------------
