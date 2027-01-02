@@ -515,7 +515,7 @@ def test_both_looks_decide(
     repo: Path, monkeypatch: pytest.MonkeyPatch, looks: list[bool | None], clean: bool | None
 ) -> None:
     answers = iter(looks)
-    monkeypatch.setattr(tree_probe, 'is_clean', lambda workspace: next(answers))
+    monkeypatch.setattr(tree_probe, 'is_clean', lambda *asked, **limit: next(answers))
     outcome = _gate(repo)
     assert outcome.clean is clean
     assert outcome.exit_code == 0
@@ -524,7 +524,7 @@ def test_both_looks_decide(
 def test_a_gate_that_is_not_asked_reports_neither_and_does_not_look(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def no_look(workspace: Path) -> bool:
+    def no_look(*asked: object, **limit: object) -> bool:
         raise AssertionError('looked at the tree')
 
     monkeypatch.setattr(tree_probe, 'is_clean', no_look)
