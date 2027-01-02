@@ -85,7 +85,7 @@ from convoy.interface.run_summary import (
 )
 from convoy.interface.scaffold import ScaffoldError, scaffold
 from convoy.interface.streams import harden_std_streams, say
-from convoy.interface.verdict_store import gate_recorder
+from convoy.interface.verdict_store import FOREVER, Pruned, gate_recorder, prune
 from convoy.interface.verify_service import read_series, verify_lines, verify_report
 from convoy.interface.verify_service import verify as verify_tree
 from convoy.interface.workspace_lock import (
@@ -113,6 +113,13 @@ machine_app = typer.Typer(
     pretty_exceptions_show_locals=False,
 )
 app.add_typer(machine_app, name='machine')
+store_app = typer.Typer(
+    help='The store in which the gates of this account leave a folder each.',
+    no_args_is_help=True,
+    rich_markup_mode=None,
+    pretty_exceptions_show_locals=False,
+)
+app.add_typer(store_app, name='store')
 
 
 def _version_callback(value: bool) -> None:
@@ -777,7 +784,7 @@ def gate(
     the run's own: 0 green (a non-blocking red advises without blocking), 1 blocking
     red, 3 usage. The run leaves a folder outside the workspace with each check's whole
     output (``--log-dir``), which may hold a secret a check printed; a gate that is stopped leaves
-    its finished checks there. An unknown key or a wrong
+    its finished checks there. ``convoy store prune`` deletes old ones. An unknown key or a wrong
     value in the account's ``config.toml`` refuses the gate (usage).
 
     One gate runs at a time on a machine unless its settings say otherwise (``CONVOY_GATE_SLOTS``,
@@ -1610,6 +1617,64 @@ def machine_init(
         typer.echo(json.dumps(summary))
     else:
         typer.echo(outcome)
+
+
+@store_app.command('prune')
+def store_prune(
+    json_summary: Annotated[
+        bool, typer.Option('--json', help='Print the result as one JSON object.')
+    ] = False,
+) -> None:
+    """Delete for good the run folders of this account's store that are older than its limit.
+
+    The store is the folder ``CONVOY_GATE_LOG_ROOT`` names, else ``store`` in the account's
+    ``config.toml`` (in ``CONVOY_HOME``, default ``~/.convoy``), else ``store/`` beside that file.
+    The limit is ``store_keep_days`` there, a number of days or "forever", and has to be written:
+    without it nothing is deleted and the command is refused. No gate deletes anything, so a
+    store grows until this is run.
+
+    A run folder is one a gate made, by its name and by holding nothing else than a gate puts in
+    one. Its age is that of the newest line of its ``results.jsonl``, else that of the folder.
+    Anything else in the store stays, as does a run a gate is still writing, one that holds another
+    file, or one with a part that is a link or belongs to another account, and stderr says why. No
+    link is followed.
+
+    Prints ``pruned``, also when nothing was old enough. Exit codes: 0, or 3 with nothing deleted:
+    an unknown key or a wrong value in ``config.toml``, no limit in it, or a store that is a link or
+    a junction, belongs to another account or cannot be read.
+    """
+    try:
+        done = prune(os.environ)
+    except (GateUsageError, SpecError, OSError) as exc:
+        raise _refused(exc, json_summary) from exc
+    for line in _prune_lines(done):
+        say(line)
+    if not json_summary:
+        typer.echo('pruned')
+        return
+    summary = {
+        'ok': True,
+        'outcome': 'pruned',
+        'store': str(done.store),
+        'store_keep_days': FOREVER if done.keep_days is None else done.keep_days,
+        'removed': [str(folder) for folder in done.removed],
+        'kept': done.kept,
+        'left': [{'path': str(path), 'reason': reason} for path, reason in done.left],
+        'exit_code': EXIT_OK,
+    }
+    typer.echo(json.dumps(summary))
+
+
+def _prune_lines(done: Pruned) -> list[str]:
+    """What ``convoy store prune`` says on stderr: what went, what was left and why, and a sum."""
+    limit = f'store_keep_days is "{FOREVER}"'
+    if done.keep_days is not None:
+        limit = f'not older than {done.keep_days} day(s)'
+    return [
+        *(f'deleted {folder}' for folder in done.removed),
+        *(f'left {path}: {reason}' for path, reason in done.left),
+        f'{done.store}: {len(done.removed)} run folder(s) deleted, {done.kept} kept ({limit})',
+    ]
 
 
 @app.command()

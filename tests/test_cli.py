@@ -3168,7 +3168,7 @@ def test_the_cli_asks_typer_for_no_local_values_in_a_traceback() -> None:
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and ast.unparse(node.func) == 'typer.Typer'
     ]
-    assert len(apps) == 2, 'the commands and those of the machine'
+    assert len(apps) == 3, 'the commands, those of the machine and those of the store'
     for app in apps:
         asked = [ast.unparse(keyword) for keyword in app.keywords]
         assert 'pretty_exceptions_show_locals=False' in asked

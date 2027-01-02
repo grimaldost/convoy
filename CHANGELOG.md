@@ -20,9 +20,17 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `store_keep_days` (a number of days, 1 or more, or `"forever"`; 90 by default) are read;
   `series_state` and `notice_command` are taken and checked for later use. It may carry the schema
   stamp. An unknown key or a wrong value is a usage refusal, naming the file and the key, of `convoy
-  gate` and `convoy_gate`, and the hook answers it as a gate file that does not
+  gate`, `convoy_gate` and `convoy store prune`, and the hook answers it as a gate file that does not
   load. With `record = false` no gate of the account writes a run folder, not even one `--log-dir`
   names, and an advisory of kind `record` says so.
+- **(consumer-affecting) `convoy store prune` deletes old run folders (CONV-B108).** For good, when
+  called and never by a gate: those of the account's store whose newest line is older than
+  `store_keep_days`, which `config.toml` has to state; without the key the command is refused and says
+  the default. It deletes only what has the name of a run folder and holds nothing but what a gate
+  puts in one, leaves a run that is still being written, follows no link, and tells what it deleted
+  and what it left and why. It prints `pruned`, also as `--json` (`removed`, `kept`, `left`), and
+  refuses with exit 3, deleting nothing, a store that is a link, belongs to another account or cannot
+  be read.
 - **(consumer-affecting) The hook records its gates (CONV-B108)**, in the store of the account, whole
   outputs and envelope like `convoy gate`, and prints nothing of it. Each line of the hook log that
   tells of a gate has `log_dir` and `run_id`, and its `advisories` say why there is no record. In a
@@ -137,7 +145,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   `store` in `config.toml`, else `~/.convoy/store`.
 
   Blast radius. A program that looked for `convoy-gate-…` in the temporary folder finds the folder in
-  `log_dir`. Nothing cleans the store, and it holds all that the checks of
+  `log_dir`. Nothing cleans the store but `convoy store prune`, and it holds all that the checks of
   the account printed, secrets included; `record = false` turns the record off. The run folders
   that earlier versions left in the temporary folder stay there. A folder that `CONVOY_GATE_LOG_ROOT`
   puts in the repository that is judged is no longer used, also outside the workspace: the gate runs

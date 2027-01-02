@@ -1,4 +1,4 @@
-"""The store of an account: where its gates record, and what says so (shell).
+"""The store of an account: where its gates record, what says so, and the pruning (shell).
 
 A store is the folder that holds the run folders (``convoy.interface.gate_record``). It belongs to
 one account. Every command that reads or writes it finds it by one rule, :func:`store_of`: what
@@ -10,18 +10,38 @@ an unknown key or a wrong value in it is a usage refusal of each command that re
 ``record`` misspelt would leave records that somebody meant not to have.
 
 What a check prints may carry secrets, and the store holds all of it.
+
+Only :func:`prune` deletes from a store, and for good. So it takes nothing for granted: it deletes a
+folder that has the name of a run folder and holds nothing but what a gate puts in one, and leaves
+everything else and says why. It follows no link, and trusts no age that it cannot read.
 """
 
+import json
 import os
+import time
 import tomllib
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from convoy.core.gate import GateUsageError
 from convoy.core.spec import SpecError, reject_unknown_keys, stamp_fault
-from convoy.interface.gate_record import GateRecorder, Store
+from convoy.interface.gate_record import (
+    CHECKS,
+    ENVELOPE,
+    ENVELOPE_PART,
+    LOG_NAME,
+    RESULTS,
+    RUN_FOLDER,
+    RUNNING,
+    GateRecorder,
+    Store,
+    is_running,
+)
 from convoy.interface.gate_service import HomeUnknownError, convoy_home
+from convoy.interface.machine import fault_of
 
 # Names the store for one process, over the account's file. A server that keeps its results apart
 # sets it, to a folder outside every repository that is judged.
@@ -40,10 +60,17 @@ _STATE_KEY = 'series_state'
 _NOTICE_KEY = 'notice_command'
 ACCOUNT_KEYS = frozenset({_STAMP_KEY, _RECORD_KEY, _STORE_KEY, _KEEP_KEY, _STATE_KEY, _NOTICE_KEY})
 _KEEP_DAYS = 90
+# More days than any run is old. A number of thousands of digits is no age a clock can compare.
+_MOST_DAYS = 10**7
+_SECONDS_OF_A_DAY = 86400
 
 
 class AccountFileError(SpecError):
     """The account's file cannot be read, or holds a key or a value convoy does not take."""
+
+
+class StoreError(GateUsageError):
+    """The store cannot be pruned. Nothing was deleted."""
 
 
 @dataclass(frozen=True)
@@ -196,3 +223,168 @@ def gate_recorder(
     except HomeUnknownError as exc:
         store = str(exc)
     return GateRecorder(named, store=store, unrecorded=unrecorded, tell=tell)
+
+
+# --- the pruning --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Pruned:
+    """What :func:`prune` did."""
+
+    store: Path
+    # ``None``: every run is kept.
+    keep_days: int | None
+    removed: tuple[Path, ...] = ()
+    # How many run folders are within the limit.
+    kept: int = 0
+    # What else the store holds and every run folder that was not deleted, each with the reason.
+    left: tuple[tuple[Path, str], ...] = ()
+
+
+@dataclass
+class _Found:
+    removed: list[Path] = field(default_factory=list)
+    kept: int = 0
+    left: list[tuple[Path, str]] = field(default_factory=list)
+
+
+class _StaysError(Exception):
+    """Something in the store is not to be deleted; the message says why."""
+
+
+def prune(env: Mapping[str, str]) -> Pruned:
+    """Delete for good the run folders of the store that are older than ``store_keep_days``.
+
+    The age of a run is that of the newest line of its ``results.jsonl``, else that of its folder.
+    Raises, with nothing deleted: :class:`AccountFileError` for an account's file that cannot be
+    used or that sets no limit, since the default is no decision of its owner; :class:`StoreError`
+    for a store that is a link, belongs to another account or cannot be read.
+    """
+    settings = read_account(env)
+    store = store_of(env, settings)
+    if _KEEP_KEY not in settings.written:
+        path = settings.path or f'{ACCOUNT_FILE}, in a folder that is not known,'
+        raise AccountFileError(
+            f'{path} does not set {_KEEP_KEY}, so nothing was deleted: a run folder goes '
+            f'for good, and only under a limit written there. The default is {_KEEP_DAYS} days: '
+            f'write {_KEEP_KEY} = {_KEEP_DAYS} to use it, or "{FOREVER}" to keep every run'
+        )
+    days = settings.store_keep_days
+    try:
+        place = store.place()
+        fault = fault_of(place, 'folder')
+        if fault is None:
+            return Pruned(place, days)
+        if fault:
+            raise StoreError(
+                f'{store.name}: {place} {fault}, so nothing was deleted; name the folder itself'
+            )
+        place = place.resolve()
+        names = sorted(os.listdir(place))
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, StoreError):
+            raise
+        raise StoreError(f'{store.name} cannot be read, so nothing was deleted: {exc}') from exc
+    found = _Found()
+    oldest = None if days is None else time.time() - min(days, _MOST_DAYS) * _SECONDS_OF_A_DAY
+    for name in names:
+        folder = place / name
+        try:
+            parts = _parts_of(folder)
+            if oldest is None or _last_written(folder) >= oldest:
+                found.kept += 1
+                continue
+            _delete(folder, parts)
+        except _StaysError as exc:
+            found.left.append((folder, str(exc)))
+        except (OSError, ValueError) as exc:
+            found.left.append((folder, f'it could not be read or deleted whole: {exc}'))
+        else:
+            found.removed.append(folder)
+    return Pruned(place, days, tuple(found.removed), found.kept, tuple(found.left))
+
+
+def _parts_of(folder: Path) -> list[Path]:
+    """Everything in *folder*, a run folder that nobody writes any more, in the order to delete it.
+
+    Raises :class:`_StaysError` for what is not one: a run folder is known by its name, and by
+    holding the lines of a gate and nothing but what a gate makes.
+    """
+    if not RUN_FOLDER.fullmatch(folder.name):
+        raise _StaysError('it is not named as a run folder is')
+    _refuse(folder, 'folder')
+    names = set(os.listdir(folder))
+    if RESULTS not in names:
+        raise _StaysError(f'it has no {RESULTS}, so it is not a run folder')
+    own = (CHECKS, ENVELOPE_PART, ENVELOPE, RUNNING, RESULTS)
+    _refuse_others(names - set(own))
+    for name in own:
+        if name in names:
+            _refuse(folder / name, 'folder' if name == CHECKS else 'file')
+    if is_running(folder):
+        raise _StaysError('a gate is still writing it')
+    logs = sorted(os.listdir(folder / CHECKS)) if CHECKS in names else []
+    _refuse_others({log for log in logs if not LOG_NAME.fullmatch(log)})
+    for log in logs:
+        _refuse(folder / CHECKS / log, 'file')
+    # The lines last: a folder of which only a part could be deleted is still known by them.
+    return [
+        *(folder / CHECKS / log for log in logs),
+        *(folder / name for name in own if name in names),
+    ]
+
+
+def _refuse(part: Path, kind: str) -> None:
+    """Leave the folder *part* lies in when it is no *kind* of this account's."""
+    fault = fault_of(part, kind)
+    if fault is None:
+        raise _StaysError(f'{part.name} went away while it was looked at')
+    if fault:
+        raise _StaysError(f'{part.name} {fault}')
+
+
+def _refuse_others(names: set[str]) -> None:
+    if names:
+        raise _StaysError(f'it holds {min(names)!r}, which no gate puts there')
+
+
+def _last_written(folder: Path) -> float:
+    """When the run of *folder* wrote last: the newest ``ts`` of its lines, else the folder's time.
+
+    Lines of an earlier version have no ``ts``. What follows the last line break is a line that was
+    cut short, unless it is whole.
+    """
+    *lines, rest = (folder / RESULTS).read_bytes().split(b'\n')
+    newest = None
+    for number, line in enumerate([*lines, rest], start=1):
+        try:
+            entry = json.loads(line)
+        except ValueError, RecursionError:
+            if number > len(lines):
+                break
+            entry = None
+        if not isinstance(entry, dict):
+            raise _StaysError(f'line {number} of {RESULTS} cannot be read, so its age is not known')
+        if 'ts' not in entry:
+            continue
+        try:
+            written = datetime.fromisoformat(entry['ts'])
+        except TypeError, ValueError:
+            written = None
+        if written is None or written.utcoffset() is None:
+            raise _StaysError(
+                f'line {number} of {RESULTS} has no readable ts, so its age is not known'
+            )
+        newest = written if newest is None else max(newest, written)
+    return os.lstat(folder).st_mtime if newest is None else newest.timestamp()
+
+
+def _delete(folder: Path, parts: list[Path]) -> None:
+    """Delete *parts* and then *folder*, which goes only when nothing else is in it."""
+    for part in parts:
+        if part.name == CHECKS:
+            part.rmdir()
+        else:
+            part.unlink()
+    folder.rmdir()

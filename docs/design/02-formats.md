@@ -379,7 +379,7 @@ The keys of `config.toml` in convoy's per-user directory (`CONVOY_HOME`, default
 file for each operating-system account. It is no series file, and no series file takes its keys. It
 refuses what it does not take, stamp or no stamp: an unknown key, a wrong value, a file that cannot
 be read or is no TOML. Each is a usage refusal, naming the file and the key, of every command that
-reads it: `convoy gate`, `convoy_gate` and the hook, which answers as it does
+reads it: `convoy gate`, `convoy_gate`, `convoy store prune`, and the hook, which answers as it does
 to a gate file that does not load. Without the file the defaults apply.
 
 | Key | Values | Default | What it sets |
@@ -387,7 +387,7 @@ to a gate file that does not load. Without the file the defaults apply.
 | `convoy_schema` top level | `1` | none | the schema stamp |
 | `record` top level | `true`, `false` | `true` | whether the gates of the account leave a record |
 | `store` top level | a folder | `store/` beside this file | where they leave it ("The store" below) |
-| `store_keep_days` top level | a whole number of days, 1 or more, or `"forever"` | `90` | the age past which a run folder is old; no gate deletes one |
+| `store_keep_days` top level | a whole number of days, 1 or more, or `"forever"` | `90` | the age past which `convoy store prune` deletes a run folder; the command deletes nothing until the key is written here ("Pruning the store" below) |
 | `series_state` top level | a folder | `series/` beside this file | where a series keeps its records; nothing in this version reads it |
 | `notice_command` top level | a command | none | how a notice is delivered; nothing in this version reads it |
 
@@ -1058,6 +1058,36 @@ reads or writes it finds it by one rule, the first of these that is set:
 - A server that keeps its results apart sets the variable, to a folder outside every repository. A
   gate started without the variable records elsewhere, so whoever reads the common folder does not
   see it.
+
+### Pruning the store
+
+No gate deletes anything, so a store grows until `convoy store prune [--json]` is run. It deletes, for
+good and not to a bin, each run folder that is older than `store_keep_days` of the account's
+`config.toml`. Nothing calls it by itself.
+
+- **The limit has to be written.** Without the key the command deletes nothing and is refused, saying
+  that the default is 90: an account loses a record only by a limit its owner wrote. With
+  `"forever"` it deletes nothing and says so.
+- **The age** of a run is that of the newest `ts` in its `results.jsonl`, else, as for lines of an
+  earlier version or for none, that of the folder's own modification time.
+- **A run folder** is one a gate made: it lies directly in the store, has the name `convoy-gate-` with
+  eight letters, digits or `_` after it, and holds `results.jsonl` and nothing else than the files
+  listed above. Whatever else is in the store stays, whatever its age: a file, a folder of another
+  name, a run folder that holds another file, one with a line that cannot be read, so that its age is
+  not known, and one that a gate is still writing, however old its last line.
+- **Links and other accounts.** No link or junction is followed, nor is what it leads to touched: one
+  in the store stays, and so does a run folder of which a part is one. A folder or a part that belongs
+  to another account, and neither to this one nor to the system's own, stays too.
+- **What refuses the whole command**, with nothing deleted: a store that is a link or a junction
+  itself, through which gates do record (name the folder it leads to), belongs to another account, is no folder or cannot be read;
+  and a `config.toml` that cannot be used. A store that is not there yet is no fault.
+
+It prints `pruned`, and on stderr what was deleted, what was left and why, and how many run folders
+the limit keeps. Exit codes: `0`, also when nothing was old enough or something could not be deleted;
+`3` for a refusal. `--json` prints one object: `ok`, `outcome` (`pruned`, or `usage` with `error`),
+`store`, `store_keep_days` (a number or `"forever"`), `removed` (the folders deleted, by absolute
+path), `kept` (how many run folders are within the limit), `left` (each `{path, reason}`) and
+`exit_code`.
 
 ## The class of a red
 

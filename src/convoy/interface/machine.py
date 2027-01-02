@@ -118,6 +118,18 @@ def shared_folder(env: Mapping[str, str]) -> tuple[Path | None, str]:
     return folder, ''
 
 
+def fault_of(path: Path, kind: str) -> str | None:
+    """Why *path* is no *kind*, ``file`` or ``folder``, that this account can rely on.
+
+    ``''`` for one that is this account's or the system's own, and ``None`` for nothing. A link is a
+    fault, whatever it leads to. Raises ``OSError`` when the system does not say.
+    """
+    part = _ask(path)
+    if part is None:
+        return None
+    return _fault(part) or ('' if part.kind == kind else f'is not a {kind}')
+
+
 def init_machine(env: Mapping[str, str]) -> MachineFolder:
     """Make the folder of this machine, with its file and its ``slots/``, or what it lacks of them.
 

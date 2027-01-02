@@ -1,4 +1,4 @@
-"""Tests for the store of an account: where it is, its settings, and what a gate leaves.
+"""Tests for the store of an account: where it is, its settings, what a gate leaves and the pruning.
 
 The gates are real ones of ``convoy gate``, ``convoy_gate`` and the hook, and every store is one
 the test made.
@@ -9,7 +9,8 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +118,16 @@ def _fails_once(mark: Path) -> str:
         'print("second" if seen else "first")\n'
         'sys.exit(0 if seen else 1)\n'
     )
+
+
+def _link(link: Path, target: Path) -> None:
+    """A link to the folder *target* that needs no privilege: a junction on Windows."""
+    if sys.platform == 'win32':
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target)
 
 
 # --- what a gate leaves, and where --------------------------------------------------------
@@ -404,6 +415,11 @@ def _surfaces(project: _Project) -> list[str]:
     told.append(line['error'])
     code, line = project.fire(stop_hook_active=True)
     assert (code, line['outcome']) == (HOOK_EXIT_SILENT, 'usage')
+    result = CliRunner().invoke(cli.app, ['store', 'prune', '--json'])
+    envelope = json.loads(result.stdout)
+    assert (result.exit_code, envelope['outcome'], envelope['ok']) == (EXIT_USAGE, 'usage', False)
+    assert envelope['error'] in result.stderr
+    told.append(envelope['error'])
     return told
 
 
@@ -688,3 +704,356 @@ def _verified(project: _Project) -> tuple[int, dict[str, str]]:
 def _git(folder: Path, *arguments: str) -> None:
     identity = ('-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false')
     subprocess.run(['git', *identity, *arguments], cwd=folder, check=True, capture_output=True)
+
+
+# --- the pruning --------------------------------------------------------------------------
+
+
+def _prune() -> tuple[int, dict[str, Any], str]:
+    result = CliRunner().invoke(cli.app, ['store', 'prune', '--json'])
+    return result.exit_code, json.loads(result.stdout), result.stderr
+
+
+def _run(project: _Project, days: float = 0) -> Path:
+    """The folder of a gate that ended *days* ago, by its own lines."""
+    folder = Path(project.gate()[1]['log_dir'])
+    _age(folder, days)
+    return folder
+
+
+def _age(folder: Path, days: float) -> None:
+    then = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec='milliseconds')
+    lines = [json.dumps({**line, 'ts': then}) + '\n' for line in _lines(folder)]
+    (folder / 'results.jsonl').write_bytes(''.join(lines).encode())
+
+
+@pytest.fixture
+def aged(project: _Project) -> _Project:
+    """A project with one check, in an account that keeps its runs for ten days."""
+    project.check('ok')
+    _config('store_keep_days = 10\n')
+    return project
+
+
+def _left(report: dict[str, Any]) -> dict[str, str]:
+    return {Path(each['path']).name: each['reason'] for each in report['left']}
+
+
+def test_prune_removes_the_run_folders_older_than_the_limit(aged: _Project) -> None:
+    old, young = _run(aged, 10.1), _run(aged, 9.9)
+    code, report, stderr = _prune()
+    assert (code, report['ok'], report['outcome']) == (EXIT_OK, True, 'pruned')
+    assert report['exit_code'] == EXIT_OK
+    assert report['removed'] == [str(old)]
+    assert (report['kept'], report['left']) == (1, [])
+    assert report['store'] == str(_store())
+    assert str(old) in stderr
+    assert list(_store().iterdir()) == [young]
+
+    result = CliRunner().invoke(cli.app, ['store', 'prune'])
+    assert (result.exit_code, result.stdout) == (EXIT_OK, 'pruned\n')
+
+
+def test_a_gate_and_a_hook_remove_nothing(aged: _Project) -> None:
+    old = _run(aged, 5000)
+    aged.gate()
+    aged.call()
+    aged.fire()
+    assert (old / 'envelope.json').is_file()
+    assert len(list(_store().iterdir())) == 4
+
+
+def test_the_age_of_a_run_is_that_of_its_newest_line(aged: _Project, tmp_path: Path) -> None:
+    aged.check('two')
+    folder = _run(aged, 50)
+    lines = _lines(folder)
+    lines[0]['ts'] = datetime.now(UTC).isoformat()
+    (folder / 'results.jsonl').write_text(
+        ''.join(json.dumps(line) + '\n' for line in lines), encoding='utf-8'
+    )
+    os.utime(folder, (0, 0))
+    _, report, _ = _prune()
+    assert (report['removed'], report['kept']) == ([], 1)
+
+
+@pytest.mark.parametrize('lines', ['none', 'of an earlier version', 'one cut short'])
+def test_a_run_without_a_time_of_its_own_has_that_of_its_folder(aged: _Project, lines: str) -> None:
+    folder = _run(aged)
+    (line,) = _lines(folder)
+    del line['ts']
+    text = {
+        'none': '',
+        'of an earlier version': json.dumps(line) + '\n',
+        'one cut short': '{"schema_version": 2, "ts": "20',
+    }[lines]
+    (folder / 'results.jsonl').write_text(text, encoding='utf-8')
+    (folder / 'envelope.json').unlink()
+    assert _prune()[1]['kept'] == 1
+    then = time.time() - 11 * 86400
+    os.utime(folder, (then, then))
+    assert _prune()[1]['removed'] == [str(folder)]
+
+
+def test_every_run_of_a_repeated_check_goes_with_its_folder(aged: _Project, tmp_path: Path) -> None:
+    aged.check('flaky', _fails_once(tmp_path / 'mark'), extra='reruns = 1\n')
+    folder = _run(aged, 11)
+    assert len(list((folder / 'checks').iterdir())) == 3
+    assert _prune()[1]['removed'] == [str(folder)]
+    assert list(_store().iterdir()) == []
+
+
+def test_what_is_no_run_folder_stays_whatever_its_age(aged: _Project, tmp_path: Path) -> None:
+    run = _run(aged, 400)
+    store = _store()
+    kept = tmp_path / 'kept'
+    (kept / 'checks').mkdir(parents=True)
+    (kept / 'results.jsonl').touch()
+    (store / 'acceptances.jsonl').write_text('{}\n', encoding='utf-8')
+    (store / 'notes').mkdir()
+    (store / 'notes' / 'results.jsonl').touch()
+    (store / 'convoy-gate-nolines0').mkdir()
+    (store / 'convoy-gate-afile000').touch()
+    _link(store / 'convoy-gate-alink000', kept)
+    nested = store / 'more'
+    nested.mkdir()
+    run.rename(nested / run.name)
+    for path in store.iterdir():
+        if path.name != 'convoy-gate-alink000':
+            os.utime(path, (0, 0))
+    before = sorted(store.iterdir())
+
+    code, report, _ = _prune()
+    assert (code, report['removed'], report['kept']) == (EXIT_OK, [], 0)
+    assert sorted(store.iterdir()) == before
+    assert (nested / run.name / 'envelope.json').is_file()
+    assert sorted(path.name for path in kept.iterdir()) == ['checks', 'results.jsonl']
+    left = _left(report)
+    assert sorted(left) == [path.name for path in before]
+    assert 'link' in left['convoy-gate-alink000']
+    assert 'results.jsonl' in left['convoy-gate-nolines0']
+    assert 'not a folder' in left['convoy-gate-afile000']
+
+
+@pytest.mark.parametrize('where', ['.', 'checks'])
+@pytest.mark.parametrize('what', ['file', 'folder', 'link'])
+def test_a_run_folder_that_holds_something_else_stays(
+    aged: _Project, tmp_path: Path, where: str, what: str
+) -> None:
+    folder = _run(aged, 400)
+    target = tmp_path / 'target'
+    target.mkdir()
+    (target / 'precious.txt').write_text('precious', encoding='utf-8')
+    strange = folder / where / 'strange'
+    if what == 'file':
+        strange.write_text('mine', encoding='utf-8')
+    elif what == 'folder':
+        strange.mkdir()
+    else:
+        _link(strange, target)
+    _, report, _ = _prune()
+    assert report['removed'] == []
+    assert "'strange'" in _left(report)[folder.name]
+    assert (folder / 'envelope.json').is_file()
+    assert (target / 'precious.txt').is_file()
+
+
+@pytest.mark.parametrize('name', ['checks', 'results.jsonl', 'checks/01-ok.log'])
+def test_a_link_in_the_place_of_a_part_of_a_run_is_not_followed(
+    aged: _Project, tmp_path: Path, name: str
+) -> None:
+    folder = _run(aged, 400)
+    target = tmp_path / 'target'
+    target.mkdir()
+    (target / '01-ok.log').write_text('precious', encoding='utf-8')
+    part = folder / name
+    if part.is_dir():
+        (part / '01-ok.log').unlink()
+        part.rmdir()
+    else:
+        part.unlink()
+    _link(part, target)
+    _, report, _ = _prune()
+    assert report['removed'] == []
+    assert 'link' in _left(report)[folder.name]
+    assert (target / '01-ok.log').read_text(encoding='utf-8') == 'precious'
+    assert (folder / 'envelope.json').is_file()
+
+
+@pytest.mark.parametrize(
+    'line', ['not JSON', '[]', '{"ts": 5}', '{"ts": "yesterday"}', '{"ts": "2020-01-01T00:00:00"}']
+)
+def test_a_run_whose_lines_cannot_be_read_stays(aged: _Project, line: str) -> None:
+    folder = _run(aged, 400)
+    with (folder / 'results.jsonl').open('a', encoding='utf-8') as results:
+        results.write(f'{line}\n')
+    os.utime(folder, (0, 0))
+    _, report, _ = _prune()
+    assert report['removed'] == []
+    assert 'line 2 of results.jsonl' in _left(report)[folder.name]
+
+
+def test_a_run_still_being_written_stays_whatever_its_age(aged: _Project, tmp_path: Path) -> None:
+    """Its first check ended long ago, and the second has not."""
+    ready, over = tmp_path / 'ready', tmp_path / 'over'
+    aged.check(
+        'two',
+        f'import pathlib, time\npathlib.Path({str(ready)!r}).touch()\n'
+        f'end = time.monotonic() + {HANG_GUARD_SECONDS}\n'
+        f'while not pathlib.Path({str(over)!r}).exists() and time.monotonic() < end:\n'
+        '    time.sleep(0.05)\n',
+    )
+    process = subprocess.Popen(
+        [sys.executable, '-m', 'convoy', *aged.arguments()],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for_file(ready, process)
+        (folder,) = _store().iterdir()
+        _age(folder, 400)
+        _, report, _ = _prune()
+        assert report['removed'] == []
+        assert 'still' in _left(report)[folder.name]
+        over.touch()
+        assert process.wait(HANG_GUARD_SECONDS) == EXIT_OK
+    finally:
+        over.touch()
+        process.kill()
+        process.wait(HANG_GUARD_SECONDS)
+    assert [line['name'] for line in _lines(folder)] == ['ok', 'two']
+    _age(folder, 400)
+    assert _prune()[1]['removed'] == [str(folder)]
+
+
+def test_the_run_of_a_gate_that_was_killed_can_be_pruned(aged: _Project, tmp_path: Path) -> None:
+    """The system gives its lock back, and the file of the lock goes with the folder."""
+    ready = tmp_path / 'ready'
+    aged.check('two', f'import pathlib, time\npathlib.Path({str(ready)!r}).touch()\ntime.sleep(20)')
+    process = subprocess.Popen(
+        [sys.executable, '-m', 'convoy', *aged.arguments()],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for_file(ready, process)
+    finally:
+        process.kill()
+        process.wait(HANG_GUARD_SECONDS)
+    (folder,) = _store().iterdir()
+    assert (folder / 'running.lock').is_file()
+    _age(folder, 400)
+    assert _prune()[1]['removed'] == [str(folder)]
+
+
+def test_a_store_that_is_a_link_is_refused(aged: _Project, tmp_path: Path) -> None:
+    target = tmp_path / 'target'
+    folder = _run(aged, 400)
+    _store().rename(target)
+    _link(_store(), target)
+    code, report, stderr = _prune()
+    assert (code, report['outcome']) == (EXIT_USAGE, 'usage')
+    assert str(_store()) in report['error']
+    assert 'link' in report['error']
+    assert report['error'] in stderr
+    assert (target / folder.name / 'envelope.json').is_file()
+
+
+def test_without_a_limit_of_its_own_an_account_loses_nothing(aged: _Project) -> None:
+    """The default is told and not applied: what goes is gone for good."""
+    folder = _run(aged, 5000)
+    for text in (None, 'record = true\n'):
+        if text is None:
+            (_home() / 'config.toml').unlink()
+        else:
+            _config(text)
+        code, report, _ = _prune()
+        assert (code, report['outcome']) == (EXIT_USAGE, 'usage')
+        assert 'store_keep_days' in report['error']
+        assert '90' in report['error']
+        assert folder.is_dir()
+
+
+def test_a_limit_of_more_days_than_a_clock_can_count_keeps_every_run(aged: _Project) -> None:
+    folder = _run(aged, 5000)
+    _config(f'store_keep_days = {"9" * 400}\n')
+    code, report, _ = _prune()
+    assert (code, report['removed'], report['kept']) == (EXIT_OK, [], 1)
+    assert folder.is_dir()
+
+
+def test_an_account_that_keeps_its_runs_forever_loses_none(aged: _Project) -> None:
+    folder = _run(aged, 5000)
+    _config('store_keep_days = "forever"\n')
+    code, report, _ = _prune()
+    assert (code, report['outcome'], report['removed']) == (EXIT_OK, 'pruned', [])
+    assert (report['store_keep_days'], report['kept']) == ('forever', 1)
+    assert folder.is_dir()
+
+
+@pytest.mark.parametrize('store', ['absent', 'a file'])
+def test_a_store_that_is_not_there_and_one_that_cannot_be_read(aged: _Project, store: str) -> None:
+    if store == 'a file':
+        _store().write_text('mine', encoding='utf-8')
+    code, report, _ = _prune()
+    if store == 'absent':
+        assert (code, report['outcome'], report['removed']) == (EXIT_OK, 'pruned', [])
+        assert not _store().exists()
+        return
+    assert (code, report['outcome']) == (EXIT_USAGE, 'usage')
+    assert str(_store()) in report['error']
+    assert _store().read_text(encoding='utf-8') == 'mine'
+
+
+@pytest.mark.skipif(
+    sys.platform == 'win32' or not hasattr(os, 'geteuid') or os.geteuid() == 0,
+    reason='needs a folder that its own account may not read',
+)
+def test_a_folder_that_cannot_be_read_stays(aged: _Project) -> None:
+    hidden, old = _run(aged, 400), _run(aged, 400)
+    hidden.chmod(0)
+    try:
+        _, report, _ = _prune()
+        assert report['removed'] == [str(old)]
+        assert list(_left(report)) == [hidden.name]
+        _store().chmod(0)
+        code, report, _ = _prune()
+        assert (code, report['outcome']) == (EXIT_USAGE, 'usage')
+    finally:
+        _store().chmod(0o700)
+        hidden.chmod(0o700)
+    assert (hidden / 'envelope.json').is_file()
+
+
+def test_a_folder_that_could_not_be_deleted_is_told_and_keeps_its_lines(
+    aged: _Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, other = _run(aged, 400), _run(aged, 401)
+    unlink = Path.unlink
+
+    def refused(path: Path, *arguments: Any, **options: Any) -> None:
+        if path == folder / 'envelope.json':
+            raise PermissionError(13, 'Permission denied', str(path))
+        unlink(path, *arguments, **options)
+
+    # Not ``undo``, which would take the home of the test away too, before something is pruned.
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, 'unlink', refused)
+        code, report, _ = _prune()
+    assert code == EXIT_OK
+    assert 'Permission denied' in _left(report)[folder.name]
+    assert report['removed'] == [str(other)]
+    assert (folder / 'results.jsonl').is_file(), 'the next pruning still knows it'
+    assert _prune()[1]['removed'] == [str(folder)]
+
+
+def test_prune_looks_where_gates_record(
+    aged: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    own = _run(aged, 400)
+    monkeypatch.setenv('CONVOY_GATE_LOG_ROOT', str(tmp_path / 'variable'))
+    other = _run(aged, 400)
+    _, report, _ = _prune()
+    assert report['removed'] == [str(other)]
+    assert own.is_dir()

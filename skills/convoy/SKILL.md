@@ -359,7 +359,7 @@ its output, kept on a pass as on a red), `output_truncated` (that tail leaves ou
 file instead) and `output_path` (the file with all of it, or `null`); the list is capped at 50 with
 a `truncated` report), `log_dir` (the run's folder, outside the workspace, or `null`: those files
 under `checks/`, `results.jsonl` with a line for every finished run of a check and `envelope.json`. No
-gate deletes one. It holds all that the checks
+gate deletes one; the operator does, with `convoy store prune`. It holds all that the checks
 printed, which may be a secret: quote the lines you need, and do not copy it into the repository; see
 [docs/design/02-formats.md](../../docs/design/02-formats.md)), `run_id` (the folder's name),
 `blocking_red`,
