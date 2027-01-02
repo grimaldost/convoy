@@ -373,7 +373,7 @@ Keys that choose a rule.
 | `[[prs]] tier` | a tier name | none | the tier of one PR |
 | `[[prs]] effort` | `low`, `medium`, `high`, `xhigh`, `max` | none: the `[governance]` value applies | the effort of one PR |
 
-#### Settings of the machine
+#### Settings of the machine, `machine.toml`
 
 The keys of `machine.toml`, which is no series file and whose keys no series file takes ("One gate
 at a time" below). Nothing written in it refuses a gate: a key convoy does not know, or a value that
@@ -386,7 +386,7 @@ is none of these, is told in an advisory, and the default applies.
 | `[gate] wait_seconds` | a whole number, 0 or more | none: a gate waits without a limit | how long a gate waits for a slot |
 | `[gate] hook_waits_for_slot` | `true`, `false` | `true` | whether a gate of the hook takes a slot at all |
 
-#### Settings of the account
+#### Settings of the account, `config.toml`
 
 The keys of `config.toml` in convoy's per-user directory (`CONVOY_HOME`, default `~/.convoy`), one
 file for each operating-system account. It is no series file, and no series file takes its keys. It

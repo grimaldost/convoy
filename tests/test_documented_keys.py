@@ -3,9 +3,8 @@
 The three lists of docs/design/02-formats.md (``### Settings``, ``### Declarations`` and
 ``### Structural keys``) name every key a loader accepts, with the values it may take and the
 default the loader applies. A key on one side alone is a red, and so is a value or a default
-that differs. Two more, inside ``### Settings``, do the same for the files that are no series file:
-``#### Settings of the machine`` for ``machine.toml`` and what reads it, and
-``#### Settings of the account`` for the account's ``config.toml``.
+that differs. Two more lists, inside ``### Settings``, do the same for the files that are no series
+file, ``machine.toml`` and ``config.toml``, each under a heading that names its file.
 """
 
 import copy
@@ -443,7 +442,7 @@ def test_a_loader_looks_up_no_key_that_is_not_known(
 
 # --- the file of the machine ----------------------------------------------------------------
 
-_MACHINE = ('#### Settings of the machine',)
+_MACHINE = ('#### Settings of the machine, `machine.toml`',)
 # What reads each key of ``machine.toml``, from the settings a gate gets.
 _MACHINE_READS: dict[Key, Callable[[SlotSettings], object]] = {
     ('[gate]', 'slots'): lambda settings: settings.slots,
@@ -500,7 +499,7 @@ def test_each_key_of_the_machines_file_is_read_as_it_is_documented(
 
 # --- the file of the account ----------------------------------------------------------------
 
-_ACCOUNT = ('#### Settings of the account',)
+_ACCOUNT = ('#### Settings of the account, `config.toml`',)
 _KEEP = 'store_keep_days'
 # What reads each key of ``config.toml``, a folder as the document writes one.
 _ACCOUNT_READS: dict[str, Callable[[AccountSettings], object]] = {
