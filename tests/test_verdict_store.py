@@ -1733,6 +1733,25 @@ def test_the_runs_of_a_tree_go_in_the_order_in_which_they_ended(
     assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
 
 
+def test_of_two_runs_that_ended_together_the_green_one_goes_first(
+    project: _Project, judged: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The red one decides then, and the green one alone would pass the tree."""
+    green = _named(judged(100), 'zzzzzzzz')
+    red = _named(judged(100, red=True), 'aaaaaaaa')
+    then = time.time() - 100 * 86400
+    _end(green, then)
+    _end(red, then)
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+    with monkeypatch.context() as patched:
+        _refuse(patched, 'rename', lambda path: path == green)
+        _, report, _ = _prune()
+    assert report['removed'] == []
+    assert f'held back by {green.name}' in _left(report)[red.name]
+    assert _verified(project) == (EXIT_BLOCKED, {'ok': 'red'})
+    assert _prune()[1]['removed'] == [str(green), str(red)]
+
+
 def test_a_name_that_is_taken_gives_way_to_a_new_one(judged: Callable[..., Path]) -> None:
     run = judged(100)
     taken = _pruned(run)
@@ -1994,6 +2013,10 @@ def test_no_prune_changes_an_answer_but_to_never_run(
         told = json.loads(envelope.read_text(encoding='utf-8'))
         envelope.write_text(json.dumps({**told, 'tree': tree}), encoding='utf-8')
         ended, last_line = now - chance.uniform(0.7, 1.6) * limit, chance.uniform(0, limit / 5)
+        if ends and chance.random() < 0.3:
+            ended = chance.choice(ends)
+            seen['ended together'] += 1
+        ends.append(ended)
         _end(folder, ended, lines=chance.random() < 0.5, last_line=last_line)
         return ended, ended - last_line >= now - limit, tree, folder
 
@@ -2019,6 +2042,7 @@ def test_no_prune_changes_an_answer_but_to_never_run(
         shutil.rmtree(store)
         store.mkdir()
         locks: list[int] = []
+        ends: list[float] = []
         now = time.time()
         made = [make(now) for _ in range(9)]
         for *_, folder in chance.sample(made, 2):
@@ -2051,11 +2075,11 @@ def test_no_prune_changes_an_answer_but_to_never_run(
         assert not list(store.glob('convoy-pruned-*'))
         for tree in {*_TREES} - odd:
             # What is young stays, and what ended after it: no run that lost a part passes for one.
-            runs = sorted(run for run in made if run[2] == tree)
-            first = next((at for at, run in enumerate(runs) if run[1]), len(runs))
-            assert recorded(tree)[1] == {run[3].name for run in runs[first:]}
+            runs = [run for run in made if run[2] == tree]
+            first = min((ended for ended, young, *_ in runs if young), default=now)
+            assert recorded(tree)[1] == {run[3].name for run in runs if run[0] >= first}
             seen['whole trees'] += 1
-    for each in (*_OBSTACLES, 'killed twice', 'two at once', 'whole trees'):
+    for each in (*_OBSTACLES, 'killed twice', 'two at once', 'whole trees', 'ended together'):
         assert seen[each], seen
     for state in ('red', 'green'):
         assert seen[f'{state} to {state}'] > 20, seen

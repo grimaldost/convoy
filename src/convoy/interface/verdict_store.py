@@ -249,9 +249,9 @@ _BETWEEN_TRIES_SECONDS = 0.1
 # The file of the store whose lock a pruning holds. It is gone when none is at work.
 PRUNING = 'prune.lock'
 
-# The trees that results in a folder are of, each with the time of its earliest one; ``None`` is
-# for what cannot be read, and may be of any tree.
-type _Trees = list[tuple[str | None, float]]
+# The tree and the end of each gate recorded in a folder, and whether it is red. ``None`` is for
+# what cannot be read, and may be of any tree.
+type _Trees = list[tuple[str | None, float, bool]]
 
 
 @dataclass(frozen=True)
@@ -340,7 +340,7 @@ def _prune(
     staying: dict[str | None, tuple[float, Path]] = {}
 
     def stay(folder: Path, trees: _Trees, why: object = None) -> None:
-        for tree, end in trees:
+        for tree, end, _ in trees:
             if tree not in staying or end < staying[tree][0]:
                 staying[tree] = end, folder
         if why is not None:
@@ -349,11 +349,11 @@ def _prune(
 
     def held_back(trees: _Trees) -> str:
         """Why a run with *trees* has to stay for the sake of another; ``''`` when it has not."""
-        for tree, end in trees:
+        for tree, end, _ in trees:
             for other in staying if tree is None else (tree, None):
                 since, folder = staying.get(other, (math.inf, place))
                 if since <= end:
-                    has = 'has an older result of its tree' if other else 'cannot be read whole'
+                    has = 'has as old a result of its tree' if other else 'cannot be read whole'
                     return f'it is held back by {folder.name}, which stays and {has}'
         return ''
 
@@ -398,7 +398,7 @@ def _prune(
             removed.append(was)
             tell(f'deleted {was}')
 
-    old: list[tuple[float, Path, _Trees]] = []
+    old: list[tuple[float, bool, Path, _Trees]] = []
     for folder in (place / name for name in names):
         if PRUNED_FOLDER.fullmatch(folder.name):
             delete(folder, folder)
@@ -410,11 +410,13 @@ def _prune(
             why = _reason(exc)
         trees = _trees_in(folder, place, then)
         if why is None and then < oldest:
-            old.append((min((end for _, end in trees), default=then), folder, trees))
+            # Of two that ended together the red one decides, so it goes last.
+            end, red = min((each[1:] for each in trees), default=(then, False))
+            old.append((end, red, folder, trees))
             continue
         stay(folder, trees, why)
         kept += why is None
-    for _, folder, trees in sorted(old):
+    for *_, folder, trees in sorted(old):
         try:
             if why := held_back(trees):
                 raise _StaysError(why)
@@ -483,7 +485,7 @@ def _trees_in(folder: Path, place: Path, then: float) -> _Trees:
         # What is in the store is looked at in its own place. Links in a circle lead nowhere.
         if target.is_relative_to(place) and not _is_link(target):
             return []
-    return [(None, then) if end is None else end for end in ends_in(folder)]
+    return [(None, then, False) if end is None else end for end in ends_in(folder)]
 
 
 def _is_link(path: Path) -> bool:

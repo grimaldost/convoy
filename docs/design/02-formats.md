@@ -1082,14 +1082,17 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
   cannot be renamed, as on Windows while a program has a file in it open or works in it, is tried a few times
   within half a second and then stays as it was. A command that is killed between the two renames leaves a
   run without an envelope, which answers nothing.
-- **What stays holds back the newer runs of its tree.** The runs go in the order in which they ended, and
-  none goes while something in the store stays that has an older result of the same tree: a run that could
+- **What stays holds back the newer runs of its tree.** The runs go in the order in which they ended, of
+  two that ended in the same instant the green one first, and none goes while something in the store stays
+  that has a result of the same tree that is older or of that instant: a run that could
   not be renamed, one that the next two rules leave, a young one, a folder or a `.json` file of another name,
   or what a link leads to. A file or folder that cannot be opened may have a result of any tree, and so may a
   link whose target is away, as on a drive that is not connected. It holds back every newer run, and every
   one when its age is not known either. The command names with each run
   that it leaves so the folder that holds it back. A run without an envelope, or whose envelope names no
-  tree, answers nothing: it holds back no other and is not held back.
+  tree, answers nothing: it holds back no other and is not held back. One thing no order settles: two runs of one
+  tree that ended in the same instant, each with a red of a check that is green in the other. When the
+  command is stopped between them, or only the first can go, the check that was red in that one is green.
 - **A run folder** is one a gate made: it lies directly in the store, has the name `convoy-gate-` with
   eight letters, digits or `_` after it, and holds `results.jsonl` and nothing else than the files
   listed above. Whatever else is in the store stays, whatever its age: a file, a folder of another

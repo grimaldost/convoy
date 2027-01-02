@@ -307,8 +307,8 @@ def read_results(
     return tuple(reader.gates), tuple(sorted(reader.aside, key=lambda each: each.path))
 
 
-def ends_in(path: Path) -> list[tuple[str, float] | None]:
-    """The tree and the end of each gate that *path*, a file or a folder, may be evidence of.
+def ends_in(path: Path) -> list[tuple[str, float, bool] | None]:
+    """The tree, the end and whether it is red, of each gate that *path* may be evidence of.
 
     Found and read as :func:`read_results` does. ``None`` when something there cannot be opened, as
     a link whose target is away.
@@ -322,8 +322,10 @@ def ends_in(path: Path) -> list[tuple[str, float] | None]:
         reader.read()
     elif stat.S_ISREG(mode) and _is_json(path.name):
         reader.read_envelope('', path.name, beside=False)
-    ends: list[tuple[str, float] | None] = [
-        (gate.tree, gate.ended.timestamp()) for gate in reader.gates if isinstance(gate.tree, str)
+    ends: list[tuple[str, float, bool] | None] = [
+        (gate.tree, gate.ended.timestamp(), gate.blocked)
+        for gate in reader.gates
+        if isinstance(gate.tree, str)
     ]
     return [*ends, None] if reader.unopened else ends
 
