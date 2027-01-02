@@ -3325,14 +3325,21 @@ def test_an_unforeseen_error_once_the_trust_is_known_is_logged(
     assert told.exit_code == HOOK_EXIT_FEEDBACK and 'nobody-foresaw-this' in told.stderr
 
 
-def test_an_event_whose_folder_no_system_takes_is_refused_once(tmp_path: Path) -> None:
+@pytest.mark.skipif(sys.platform == 'win32', reason='Windows finds the project above such a path')
+def test_an_event_whose_folder_no_system_takes_is_refused_once(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     root, env = _red_project(tmp_path)
     nowhere = root / 'sub\x00'
 
     first = run_hook(_writer_stop(tmp_path, nowhere, 'agent-a'), env)
+    refused = capsys.readouterr().err
     retry = run_hook(_writer_stop(tmp_path, nowhere, 'agent-a', stop_hook_active=True), env)
+    released = capsys.readouterr().err
 
     assert (first, retry) == (HOOK_EXIT_FEEDBACK, HOOK_EXIT_SILENT)
+    for said in (refused, released):
+        assert 'could not run' in said and 'embedded null' in said
 
 
 def test_a_line_that_cannot_be_written_for_any_reason_is_told_and_not_raised(
