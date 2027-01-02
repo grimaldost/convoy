@@ -1646,30 +1646,11 @@ def test_a_subagent_stopped_twice_while_another_project_holds_the_slot_is_not_ju
     assert message['waited_for'] == 'slot'
 
 
-@pytest.mark.parametrize(
-    ('first', 'reason'),
-    [
-        (
-            'busy',
-            "red on the retry with no repair round: the first stop ended 'busy', so the "
-            'subagent was not told of this red; the subagent may stop',
-        ),
-        ('blocked', 'residual red after the repair round; the subagent may stop'),
-        (
-            'completed',
-            "red on the retry with no repair round: the first stop ended 'completed', so the "
-            'subagent was not told of this red; the subagent may stop',
-        ),
-        (
-            '',
-            'residual red on the retry, with no first stop in the log; the subagent may stop',
-        ),
-    ],
-)
-def test_a_red_at_the_second_stop_says_whether_there_was_a_repair_round(
-    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str], first: str, reason: str
+@pytest.mark.parametrize('first', ['busy', 'blocked', 'completed', ''])
+def test_a_red_at_the_retry_is_logged_by_the_fact_alone(
+    tmp_path: Path, clock: LockClock, capsys: pytest.CaptureFixture[str], first: str
 ) -> None:
-    """A first stop that got no slot has used up the one stop that is refused."""
+    """The stops before it have lines of their own, so its reason does not tell of them."""
     root, red = tmp_path / 'proj', tmp_path / 'red'
     looks = f'"{sys.executable}" -c "import os, sys; sys.exit(os.path.exists(sys.argv[1]))"'
     _project(root, _check('looks', f'{looks} "{red}"'))
@@ -1679,74 +1660,12 @@ def test_a_red_at_the_second_stop_says_whether_there_was_a_repair_round(
     if first:
         with _another_gate(env) if first == 'busy' else nullcontext():
             run_hook(_writer_stop(tmp_path, root, 'agent-a'), env)
-        # What another agent was told is not what this one was.
-        run_hook(_writer_stop(tmp_path, root, 'agent-b'), env)
         assert _log_lines(root)[0]['outcome'] == first
     red.touch()
-    capsys.readouterr()
     code = run_hook(_writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True), env)
     last = _log_lines(root)[-1]
     assert (code, last['outcome'], last['blocked_stop']) == (HOOK_EXIT_SILENT, 'blocked', False)
-    assert last['reason'] == reason
-
-
-@pytest.mark.parametrize('second', ['blocked', 'not_judged'])
-def test_a_red_after_more_than_one_retry_still_counts_the_repair_round(
-    tmp_path: Path, clock: LockClock, second: str
-) -> None:
-    """Another hook may refuse the second stop, so the first one alone showed the brief."""
-    root = tmp_path / 'proj'
-    _project(root, _check('bad', _RED))
-    env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_WAIT_SECONDS': '0'}
-    retry = _writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True)
-    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_FEEDBACK
-    with _another_gate(env) if second == 'not_judged' else nullcontext():
-        run_hook(retry, env)
-    run_hook(retry, env)
-    first, between, last = _log_lines(root)
-    assert (first['outcome'], first['blocked_stop'], between['outcome']) == (
-        'blocked',
-        True,
-        second,
-    )
-    assert last['reason'] == 'residual red after the repair round; the subagent may stop'
-
-
-@pytest.mark.parametrize(
-    ('stamped', 'blocked_stop', 'reason'),
-    [
-        # A subagent may take longer over a repair than a verdict is reused for.
-        ('2020-01-01T00:00:00+00:00', True, 'residual red after the repair round'),
-        (
-            '',
-            False,
-            "red on the retry with no repair round: the first stop ended 'blocked', so the "
-            'subagent was not told of this red',
-        ),
-    ],
-    ids=['older than the age limit', 'blocked and refused nothing'],
-)
-def test_a_red_on_the_retry_goes_by_what_the_first_stop_did(
-    tmp_path: Path, stamped: str, blocked_stop: bool, reason: str
-) -> None:
-    root = tmp_path / 'proj'
-    _project(root, _check('bad', _RED))
-    env = _env_trusting(tmp_path, root)
-    transcript = _transcript(tmp_path / 't.jsonl', 'Implement the thing', 'Write')
-    retry = _stop_payload(root, transcript, stop_hook_active=True)
-    first = {
-        'ts': stamped or datetime.now(UTC).isoformat(timespec='seconds'),
-        'event': 'SubagentStop',
-        'agent_id': retry['agent_id'],
-        'session_id': retry['session_id'],
-        'stop_hook_active': False,
-        'outcome': 'blocked',
-        'blocked_stop': blocked_stop,
-    }
-    (root / '.convoy' / 'hook.log').write_text(json.dumps(first) + '\n', encoding='utf-8')
-    result = decide(retry, env)
-    assert result.record is not None
-    assert result.record['reason'] == f'{reason}; the subagent may stop'
+    assert last['reason'] == 'red on the retry; the subagent may stop'
 
 
 def test_a_messenger_whose_own_gate_gets_no_slot_says_so(
@@ -2868,7 +2787,7 @@ def test_a_product_red_at_the_second_stop_is_a_residual_red(tmp_path: Path) -> N
     assert 'Repair it' in first.stderr
     assert second.record is not None
     assert second.record['outcome'] == 'blocked'
-    assert second.record['reason'].startswith('residual red')
+    assert second.record['reason'].startswith('red on the retry')
 
 
 def test_the_hook_s_log_names_the_checks_it_did_not_run(tmp_path: Path) -> None:

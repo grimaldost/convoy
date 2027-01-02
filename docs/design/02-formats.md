@@ -1369,8 +1369,8 @@ another one waits for none of the others.
 - **What it does not prevent.** An account that may take a slot may keep it. On Windows one may also
   turn `slots/` into a junction while it is empty; in the system's place a gate then finds a link, and
   takes turns with the gates of its own account alone until an administrator removes it and runs the command again.
-  Any account may also put a folder or a file of its own where the lock file of a slot goes; the
-  gates then run without a slot and say so in an advisory.
+  Any account may also put a folder where a slot's lock file goes, and no gate can then take that
+  slot; when it is the only one, the gates run without a slot and say so in an advisory.
 
 ### The queue
 
