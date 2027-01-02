@@ -116,7 +116,7 @@ import json
 import re
 import sys
 import time
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
@@ -550,19 +550,33 @@ def latest_stop_record(
 ) -> dict[str, Any] | None:
     """The judge's most recent verdict for *agent_id* in *session_id*, if the log has one.
 
-    It has to be fresh, as :func:`_latest_stop` says.
+    It has to be fresh: one older than the reuse window is none.
     """
-    return _latest_stop(log_path, agent_id, session_id, _VERDICTS)
+    latest = _latest_stop(
+        log_path, agent_id, session_id, lambda entry: entry.get('outcome') in _VERDICTS
+    )
+    if latest is None:
+        return None
+    try:
+        stamped = datetime.fromisoformat(str(latest.get('ts')))
+        if stamped.tzinfo is None:
+            return None
+        age = datetime.now(UTC) - stamped
+    except TypeError, ValueError:
+        return None
+    return latest if age.total_seconds() <= _REUSE_WINDOW_SECONDS else None
 
 
 def _latest_stop(
-    log_path: Path, agent_id: str, session_id: str, outcomes: tuple[str, ...] | None = None
+    log_path: Path,
+    agent_id: str,
+    session_id: str,
+    wanted: Callable[[Mapping[str, Any]], bool],
 ) -> dict[str, Any] | None:
-    """The judge's most recent line for *agent_id* in *session_id*, of *outcomes* when given.
+    """The judge's most recent line for *agent_id* in *session_id* that is *wanted*, of any age.
 
-    ``None`` when there is none, or none that is fresh. Keyed on the session as well as the agent:
-    a ``hook.log`` is in-tree state, and a committed one cannot know the session id Claude Code
-    assigned this run.
+    ``None`` when there is none. Keyed on the session as well as the agent: a ``hook.log`` is
+    in-tree state, and a committed one cannot know the session id Claude Code assigned this run.
     """
     if not agent_id or not log_path.is_file():
         return None
@@ -581,19 +595,10 @@ def _latest_stop(
             and entry.get('event') == 'SubagentStop'
             and entry.get('agent_id') == agent_id
             and entry.get('session_id') == session_id
-            and (outcomes is None or entry.get('outcome') in outcomes)
+            and wanted(entry)
         ):
             latest = entry
-    if latest is None:
-        return None
-    try:
-        stamped = datetime.fromisoformat(str(latest.get('ts')))
-        if stamped.tzinfo is None:
-            return None
-        age = datetime.now(UTC) - stamped
-    except TypeError, ValueError:
-        return None
-    return latest if age.total_seconds() <= _REUSE_WINDOW_SECONDS else None
+    return latest
 
 
 def _gate(
@@ -805,16 +810,23 @@ def _who_acts(record: Mapping[str, Any]) -> str:
 def _red_on_the_retry(payload: Mapping[str, Any], tree: JudgedTree) -> str:
     """What a red on the retry is: what a repair round left, or the first the subagent's work got.
 
-    A stop before it that found no slot, or that another hook refused, showed the subagent no red.
+    Only the first stop, the latest one with ``stop_hook_active`` false, can have shown the
+    subagent a brief and so given it a repair round; every stop after it is a retry, whatever
+    refused the one before. It counts at any age, since a repair may take long.
     """
-    before = _latest_stop(tree.log, _string(payload, 'agent_id'), _string(payload, 'session_id'))
-    if before is None:
-        return 'residual red on the retry, with no stop before it in the log'
-    if before.get('outcome') == 'blocked' and before.get('blocked_stop'):
+    first = _latest_stop(
+        tree.log,
+        _string(payload, 'agent_id'),
+        _string(payload, 'session_id'),
+        lambda entry: entry.get('stop_hook_active') is False,
+    )
+    if first is None:
+        return 'residual red on the retry, with no first stop in the log'
+    if first.get('blocked_stop'):
         return 'residual red after the repair round'
     return (
-        f'red on the retry with no repair round: the stop before it ended '
-        f'{before.get("outcome")!r}, so the subagent was not told of this red'
+        f'red on the retry with no repair round: the first stop ended '
+        f'{first.get("outcome")!r}, so the subagent was not told of this red'
     )
 
 

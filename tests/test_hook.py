@@ -1631,18 +1631,18 @@ def test_a_subagent_stopped_twice_while_another_project_holds_the_slot_is_not_ju
     [
         (
             'busy',
-            "red on the retry with no repair round: the stop before it ended 'busy', so the "
+            "red on the retry with no repair round: the first stop ended 'busy', so the "
             'subagent was not told of this red; the subagent may stop',
         ),
         ('blocked', 'residual red after the repair round; the subagent may stop'),
         (
             'completed',
-            "red on the retry with no repair round: the stop before it ended 'completed', so the "
+            "red on the retry with no repair round: the first stop ended 'completed', so the "
             'subagent was not told of this red; the subagent may stop',
         ),
         (
             '',
-            'residual red on the retry, with no stop before it in the log; the subagent may stop',
+            'residual red on the retry, with no first stop in the log; the subagent may stop',
         ),
     ],
 )
@@ -1668,6 +1668,65 @@ def test_a_red_at_the_second_stop_says_whether_there_was_a_repair_round(
     last = _log_lines(root)[-1]
     assert (code, last['outcome'], last['blocked_stop']) == (HOOK_EXIT_SILENT, 'blocked', False)
     assert last['reason'] == reason
+
+
+@pytest.mark.parametrize('second', ['blocked', 'not_judged'])
+def test_a_red_after_more_than_one_retry_still_counts_the_repair_round(
+    tmp_path: Path, clock: LockClock, second: str
+) -> None:
+    """Another hook may refuse the second stop, so the first one alone showed the brief."""
+    root = tmp_path / 'proj'
+    _project(root, _check('bad', _RED))
+    env = {**_env_trusting(tmp_path, root), 'CONVOY_GATE_WAIT_SECONDS': '0'}
+    retry = _writer_stop(tmp_path, root, 'agent-a', stop_hook_active=True)
+    assert run_hook(_writer_stop(tmp_path, root, 'agent-a'), env) == HOOK_EXIT_FEEDBACK
+    with _another_gate(env) if second == 'not_judged' else nullcontext():
+        run_hook(retry, env)
+    run_hook(retry, env)
+    first, between, last = _log_lines(root)
+    assert (first['outcome'], first['blocked_stop'], between['outcome']) == (
+        'blocked',
+        True,
+        second,
+    )
+    assert last['reason'] == 'residual red after the repair round; the subagent may stop'
+
+
+@pytest.mark.parametrize(
+    ('stamped', 'blocked_stop', 'reason'),
+    [
+        # A subagent may take longer over a repair than a verdict is reused for.
+        ('2020-01-01T00:00:00+00:00', True, 'residual red after the repair round'),
+        (
+            '',
+            False,
+            "red on the retry with no repair round: the first stop ended 'blocked', so the "
+            'subagent was not told of this red',
+        ),
+    ],
+    ids=['older than the age limit', 'blocked and refused nothing'],
+)
+def test_a_red_on_the_retry_goes_by_what_the_first_stop_did(
+    tmp_path: Path, stamped: str, blocked_stop: bool, reason: str
+) -> None:
+    root = tmp_path / 'proj'
+    _project(root, _check('bad', _RED))
+    env = _env_trusting(tmp_path, root)
+    transcript = _transcript(tmp_path / 't.jsonl', 'Implement the thing', 'Write')
+    retry = _stop_payload(root, transcript, stop_hook_active=True)
+    first = {
+        'ts': stamped or datetime.now(UTC).isoformat(timespec='seconds'),
+        'event': 'SubagentStop',
+        'agent_id': retry['agent_id'],
+        'session_id': retry['session_id'],
+        'stop_hook_active': False,
+        'outcome': 'blocked',
+        'blocked_stop': blocked_stop,
+    }
+    (root / '.convoy' / 'hook.log').write_text(json.dumps(first) + '\n', encoding='utf-8')
+    result = decide(retry, env)
+    assert result.record is not None
+    assert result.record['reason'] == f'{reason}; the subagent may stop'
 
 
 def test_a_messenger_whose_own_gate_gets_no_slot_says_so(
