@@ -939,9 +939,9 @@ account writes one, not even one that `--log-dir` names, and an advisory of kind
 - The names convoy makes have a longest length, whatever a check is called and however often it is
   repeated. The name of a run folder in the store has 20 characters, and that of a log never more than
   80, for which the check's name is cut further if need be. So no path in the store is more than
-  109 characters longer than that of the store, and two more in a folder that is being pruned. One that the system does not take all the same, as
-  Windows takes none of 260 or more unless long paths are switched on, is a file that could not be
-  written: a `record` advisory names it and says how long its path is.
+  109 characters longer than that of the store, in a folder that is being pruned neither. One that the
+  system does not take all the same, as Windows takes none of 260 or more unless long paths are switched
+  on, is a file that could not be written: a `record` advisory names it and says how long its path is.
 - All three are UTF-8 with `\n` line endings on every platform. A check's output is decoded as
   UTF-8 with replacement, `\r\n` and `\r` are read as `\n`, and it is otherwise unaltered; a stdout
   that ends inside a line gets a line break before `stderr:`. For a check that timed out, the file
@@ -1075,7 +1075,7 @@ good and not to a bin, each run folder that is older than `store_keep_days` of t
   command stops, and by two rules, the next two. Ask `verify` before or after a pruning, not during one.
 - **A run goes whole or not at all.** Right before its turn a folder is looked at again, and one that is no
   longer older than the limit is kept. Then its `envelope.json` is renamed to `envelope.json.tmp` and the
-  folder to `convoy-pruned-` with the same eight letters, or others where that name is taken. From there on
+  folder to `convoy-gone-` with the same eight letters, or others where that name is taken. From there on
   it is no run: no command of convoy reads it, and an earlier version, which reads every `.json` file in the
   store, finds none. Its content is deleted after that. What cannot be deleted stays under that name, is
   told with its path, and is deleted by the next pruning whatever its age and the limit. A folder that
@@ -1233,7 +1233,7 @@ gone and an older green of the same tree stays, the tree is `covered`. `convoy s
 that this does not happen by it, in the store: it deletes no run while an older one of the same tree
 stays ("Pruning the store" above). A red that it deletes no longer stands beside a green of another
 platform, as a platform without results does not count. What lies in a folder that a pruning took out of
-the store and has yet to delete, `convoy-pruned-` and eight letters, digits or `_`, is neither read nor
+the store and has yet to delete, `convoy-gone-` and eight letters, digits or `_`, is neither read nor
 reported.
 
 In an envelope that counts, an entry is evidence for the check of the same `name` and `definition`, with

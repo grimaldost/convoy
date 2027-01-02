@@ -46,8 +46,9 @@ _NAME_LETTERS = f'{string.ascii_lowercase}{string.digits}_'
 _RANDOM_LETTERS = 8
 # The name of a run folder in the store.
 RUN_FOLDER = re.compile(f'{re.escape(_FOLDER_PREFIX)}[{_NAME_LETTERS}]{{{_RANDOM_LETTERS}}}')
-# The name of one that a pruning took out of the store and has yet to delete. Nobody reads it.
-_PRUNED_PREFIX = 'convoy-pruned-'
+# The name of one that a pruning took out of the store and has yet to delete. Nobody reads it. It is
+# no longer than the other, or Windows might not delete a file in it whose path it only just takes.
+_PRUNED_PREFIX = 'convoy-gone-'
 PRUNED_FOLDER = re.compile(f'{re.escape(_PRUNED_PREFIX)}[{_NAME_LETTERS}]{{{_RANDOM_LETTERS}}}')
 # How often another name is tried for one that is taken.
 _NAME_TRIES = 5

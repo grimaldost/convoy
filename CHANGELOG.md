@@ -30,7 +30,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   holds nothing but what a gate puts in one, or nothing at all, leaves a run that is still being
   written, deletes nothing behind a link, and tells each folder as it deletes it, and what it left and
   why. Wherever it stops, no answer of `convoy verify` for a check on a platform changes but to
-  `never_run`: a folder leaves the store in one step, under the name `convoy-pruned-…`, which `verify`
+  `never_run`: a folder leaves the store in one step, under the name `convoy-gone-…`, which `verify`
   passes over and `--log-dir` refuses, before anything in it is deleted, and no run goes while an
   older one of the same tree stays. A second pruning of the store waits for the first. It prints `pruned`, also as `--json`
   (`removed`, `kept`, `left`), and refuses with exit 3, deleting nothing, a store that is a link,

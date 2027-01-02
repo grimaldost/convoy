@@ -331,6 +331,9 @@ def test_the_names_convoy_makes_in_the_store_have_a_longest_length(
     project.gate()
     (folder,) = _store().iterdir()
     assert gate_record.RUN_FOLDER.fullmatch(folder.name)
+    # Nor does the name of a pruned one make a path too long that was not.
+    assert len(gate_record.pruned_name(folder.name)) == len(folder.name)
+    assert len(gate_record.pruned_name()) == len(folder.name)
     longest = len(f'/{folder.name}/checks/') + gate_record.LONGEST_LOG_NAME
     assert longest == 109
     document = Path(__file__).resolve().parents[1] / 'docs' / 'design' / '02-formats.md'
@@ -1371,7 +1374,7 @@ def test_a_run_folder_whose_files_cannot_be_made_keeps_no_lock_file(
         ('replace', 'envelope.json'),
         ('rename', 'convoy-gate-named123'),
         ('unlink', 'results.jsonl'),
-        ('rmdir', 'convoy-pruned-named123'),
+        ('rmdir', 'convoy-gone-named123'),
     ],
 )
 def test_what_is_refused_for_a_moment_is_tried_again(
@@ -1509,7 +1512,7 @@ def _end(folder: Path, then: float, *, lines: bool = True, last_line: float = 0)
 
 
 def _pruned(run: Path) -> Path:
-    return run.with_name(run.name.replace('convoy-gate-', 'convoy-pruned-'))
+    return run.with_name(run.name.replace('convoy-gate-', 'convoy-gone-'))
 
 
 def _adds_up(report: dict[str, Any], entries: int) -> None:
@@ -1818,7 +1821,7 @@ import os, sys, time
 from convoy.interface import cli
 unlink = os.unlink
 def slow(path, *arguments, **options):
-    if 'convoy-pruned-' in str(path):
+    if 'convoy-gone-' in str(path):
         time.sleep(0.2)
     unlink(path, *arguments, **options)
 os.unlink = slow
@@ -1879,9 +1882,9 @@ def test_nobody_reads_a_folder_that_was_pruned(
     other = aside.rename(_store().parent / 'other')
     _link(aside, other)
     assert _verified(project) == (EXIT_BLOCKED, {'ok': 'never_run'})
-    code, told = project.gate('--log-dir', _store() / 'convoy-pruned-named123')
+    code, told = project.gate('--log-dir', _store() / 'convoy-gone-named123')
     assert (code, told['outcome']) == (EXIT_USAGE, 'usage')
-    assert 'convoy-pruned-named123' in told['error']
+    assert 'convoy-gone-named123' in told['error']
 
 
 class _Killed(BaseException):
@@ -2072,7 +2075,7 @@ def test_no_prune_changes_an_answer_but_to_never_run(
         strange.clear()
         steps.refused.clear()
         steps.prune()
-        assert not list(store.glob('convoy-pruned-*'))
+        assert not list(store.glob('convoy-gone-*'))
         for tree in {*_TREES} - odd:
             # What is young stays, and what ended after it: no run that lost a part passes for one.
             runs = [run for run in made if run[2] == tree]

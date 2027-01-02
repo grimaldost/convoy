@@ -1648,7 +1648,7 @@ def store_prune(
     behind a link is deleted. Stderr names each folder as soon as it is deleted, or left and why.
 
     No answer of ``convoy verify`` for a check on a platform changes but to never_run, wherever
-    this is stopped. A run folder is renamed to ``convoy-pruned-...``, which ``verify`` passes over,
+    this is stopped. A run folder is renamed to ``convoy-gone-...``, which ``verify`` passes over,
     before anything in it is deleted; what cannot be deleted then goes with the next pruning. And a
     run that is old stays while an older one of the same tree does, or something that cannot be
     read: stderr names what holds it back. A second pruning of the store waits for the first.
