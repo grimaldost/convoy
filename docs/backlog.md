@@ -1919,6 +1919,40 @@ older than `store_keep_days`, 90 days by default.
 
 **Effort** M · **Source** [review]
 
+### CONV-B109 — The hook waited for ever, ended in an error or lost its verdict, by what the judged agent left or by an error. (consumer-affecting)
+
+**Cause / evidence.** On Windows the question whether a process runs went to `tasklist`, with no
+limit, and a query that failed read as "gone", so a second gate took the judge lock of a live one. On
+POSIX a pipe at `hook.log` or at a lock kept the hook until the harness ended it. A NUL in `asset`, a
+text nested very deep and any error nobody foresaw ended it with exit 1, which lets the agent stop
+unjudged, and a verdict whose text held U+2028 was no line for the messenger.
+
+**Change.** The system itself is asked whether a process runs. Only regular files are opened as the
+hook's log and locks. A NUL in `run` or `asset`, and a file nested too deep, are refused at load. The
+log is split at line feeds alone. Any other error is a gate that could not run: the first stop is
+refused and the next is `not_judged`. The release of the run lock waits for a reader to close the file.
+
+**Status.** Built; unreleased.
+
+**Effort** M · **Source** [review]
+
+### CONV-B110 — Two waits without an end stay in the frozen runner.
+
+**Cause / evidence.** `config_isolation.py` makes a spawn's folder with `tempfile.mkdtemp`, which on
+Windows tries about two thousand million names where the temporary folder takes files and refuses a
+new folder; the run holds its lock by then. And no git call of `git.py` has a limit: a commit that
+asks for the passphrase of a signature in a window nobody sees, or a git hook that never ends, keeps
+the run for ever. [review: 2026-12 reading of the waits of the gate and the hook]
+
+**Change.** None yet. ADR-0011 freezes the runner and excepts neither. The first takes a bounded
+search for a name, the second a limit that ends git with its whole process tree and is a `GitError`.
+
+**Done when.** Both end by themselves, before anything that runs unattended uses these two modules.
+
+**Status.** Open; waits on ADR-0011.
+
+**Effort** S · **Source** [review]
+
 ## Later
 
 ### CONV-B18 — Measure whether per-PR governance overrides are used, before keeping the machinery that serves them.
@@ -2523,6 +2557,7 @@ the one thing not to do is discover the answer from a broken scored arm. [cross-
 | CONV-B104 | A check is judged where its file says, and a gate can judge named tasks. Cause: a scope check could not pass on a joined commit, and nothing told a check which base or task it judged. Change: `judged_at`, `reads`, `[[prs]] ungated`, `--at`, `--task`, `--members` and `--base`, with a named task that no blocking check gates refused. | unreleased |
 | CONV-B107 | The gates of every account take turns, and a killed check takes its processes with it. Cause: two accounts of one machine did not wait for each other, a hook whose wait ended judged beside another suite, and a process whose parent had gone outlived the kill. Change: `convoy machine init` and its folder, `hook_waits_for_slot`, the `busy` end of a hook, `silence_seconds` with the class `silent`, a job object or a control group for each check, `killed_by` and `survivor`. | unreleased |
 | CONV-B108 | What a gate printed is kept until its owner says otherwise. Cause: the default record lay in a temporary folder that the system cleans, the hook left none, and a repeated check had one line for all its runs. Change: a store for each account, `config.toml` with `record`, `store` and `store_keep_days`, a line for each run with its `run_id` and `ts`, the run folder named in the hook log, and `convoy store prune`, which leaves all that is not a run folder by its name and content. | unreleased |
+| CONV-B109 | The hook no longer waits for ever at its log, its locks or `tasklist`, and keeps its verdict. Cause: a question to `tasklist` with no limit whose failure read as a dead process, an open of whatever the judged agent had put at the log or a lock, and errors that ended the hook with exit 1, which lets the agent stop unjudged. Change: `process_is_alive` asks the system, `fs_probe.open_regular`, a refusal at load of a NUL in `run` or `asset` and of a file nested too deep, a log split at line feeds alone, and one answer to every error nobody foresaw. | unreleased |
 
 ### Built in the 2026-12-25 round (served by 0.21.0)
 

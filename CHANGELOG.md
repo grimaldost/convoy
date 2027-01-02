@@ -222,6 +222,12 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
 
 ### Fixed
 
+- **(consumer-affecting) An error that convoy did not foresee no longer lets an agent stop unjudged
+  (CONV-B109).** Such an error ended the hook with exit 1, which Claude Code does not read as a
+  refusal, and left no line in the log. It is now a gate that could not run: the first stop is refused
+  with exit 2 and a `usage` line, and the next one is let through as `not_judged`, which the messenger
+  reports with exit 2. A project that is not trusted still gets no file. A line of the log that cannot
+  be written, for whatever reason, is told on stderr and changes no verdict.
 - **A pipe, a device or a folder in the place of a file of `.convoy/` no longer costs a verdict
   (CONV-B109).** On POSIX the hook opened a pipe that the judged agent had put at `hook.log`,
   `hook.log.lock` or `judge.lock`, and waited until Claude Code ended it with nothing said. Such a
@@ -233,8 +239,7 @@ discipline in [docs/design/02-formats.md](docs/design/02-formats.md).
   the file (CONV-B109)**, naming the check and the key, by `convoy gate`, `convoy gate --trust`,
   `convoy_gate`, `convoy verify`, `convoy validate` and the hook. In `asset` it ended a gate,
   `convoy validate` and the hook in an error, and the exit 1 of the hook let the agent stop
-  unjudged. `convoy run` takes such a
-  file as before.
+  unjudged. `convoy run` takes such a file as before.
 - **A TOML file nested too deep is refused as one that is no TOML (CONV-B109)**, a series file, also
   by `convoy run`, and the trust list, where it ended the command or the hook in an error. So is a
   trust list that is no text, or holds a number longer than Python reads.

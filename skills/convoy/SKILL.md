@@ -475,8 +475,8 @@ both legs exit 0.
 
 A payload that is not a hook event — empty, malformed, or not a JSON object on stdin — exits
 2 with a one-line reason on stderr, the same code as a gate that could not run; it is never
-read as silence. So does an error that convoy did not foresee, at the first stop; at the next one
-the agent may stop, recorded as `not_judged`, which the messenger reports.
+read as silence. An error that convoy did not foresee exits 2 as well, at the first stop; at the
+next one the agent may stop, recorded as `not_judged`, which the messenger reports.
 
 Three switches, all before anything executes. The project spec is the per-project
 switch — `$CONVOY_GATE_SPEC`, then `.convoy/gate.toml` from the event's `cwd` upward,
